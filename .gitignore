@@ -285,3 +285,6 @@ Thumbs.db
 *.swp
 *.swo
 .worktrees/
+
+# Sensitive challenge source material
+.reference-materials/
