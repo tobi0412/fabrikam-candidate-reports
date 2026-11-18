@@ -221,3 +221,67 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# === Environment & Secrets ===
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+secrets/
+
+# === Challenge Sensitive Documents & Uploads ===
+*.pdf
+*.docx
+*.doc
+*.zip
+*.tar.gz
+uploads/
+outputs/
+generated/
+reference-material/
+cvs/
+
+# === Databases & Local Storage ===
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+data/
+
+# === Next.js / Node / Frontend ===
+node_modules/
+.next/
+out/
+dist/
+build/
+.turbo/
+.vercel/
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# === Python / Testing / Tooling ===
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# === OS & IDE / Worktree Artifacts ===
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+.worktrees/
