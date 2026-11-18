@@ -1,0 +1,4 @@
+set -e
+node .husky/check-staged.mjs
+./node_modules/.bin/lint-staged
+node .husky/check-staged.mjs

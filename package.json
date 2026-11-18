@@ -1,0 +1,24 @@
+{
+  "name": "fabrikam-candidate-reports",
+  "private": true,
+  "lint-staged": {
+    "*": "prettier --ignore-unknown --write"
+  },
+  "prettier": {
+    "useTabs": false,
+    "tabWidth": 2,
+    "printWidth": 80,
+    "singleQuote": false,
+    "trailingComma": "es5",
+    "semi": true,
+    "arrowParens": "always"
+  },
+  "devDependencies": {
+    "husky": "^9.1.7",
+    "lint-staged": "^17.6.1",
+    "prettier": "^3.10.1"
+  },
+  "scripts": {
+    "prepare": "husky"
+  }
+}
