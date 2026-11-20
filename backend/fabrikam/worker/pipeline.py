@@ -1,0 +1,97 @@
+import json
+from dataclasses import dataclass
+
+from psycopg import Error as DatabaseError
+from psycopg.rows import DictRow
+from starlette.concurrency import run_in_threadpool
+
+from fabrikam.contracts.extraction import ExtractionError
+from fabrikam.contracts.model import (
+    ModelExecutionError,
+    ModelProvider,
+    ModelRateLimited,
+)
+from fabrikam.contracts.render import PositionValues, RenderError
+from fabrikam.contracts.word import MappingReview
+from fabrikam.engines import PdfEngine, WordEngine
+from fabrikam.worker.queue import Analysis, Claim, ClaimLost, Executor, Queue, Report
+
+
+class AnalysisFailed(Exception):
+    pass
+
+
+@dataclass
+class Worker:
+    queue: Queue
+    word: WordEngine
+    pdf: PdfEngine
+    provider: ModelProvider
+
+    async def analyze(self, row: DictRow, executor: Executor) -> Analysis:
+        docx = row["source_docx"]
+        try:
+            review = await self.word.analyze_template(docx, executor=executor)
+            summary = await run_in_threadpool(self.word.describe_mapping, docx, review)
+        except (ClaimLost, ModelRateLimited, ModelExecutionError, DatabaseError):
+            raise
+        except Exception:  # noqa: BLE001
+            raise AnalysisFailed() from None
+        return Analysis(review, summary)
+
+    async def generate(self, row: DictRow, executor: Executor) -> Report:
+        docx = row["source_docx"]
+        mapping = MappingReview.model_validate_json(json.dumps(row["review"])).mapping
+        request = self.word.build_extraction_request(row["version_id"], mapping)
+        extraction = await self.pdf.extract_cv(row["pdf"], request, executor=executor)
+        position = PositionValues(
+            job_title=row["job_title"], hiring_company=row["hiring_company"]
+        )
+        rendered = await run_in_threadpool(
+            self.word.render_report,
+            docx,
+            mapping,
+            position,
+            extraction,
+            frozenset(row["keep_label_field_ids"]),
+        )
+        return Report(rendered, extraction)
+
+    async def run_claim(self, claim: Claim) -> None:
+        try:
+            await self._run_claim(claim)
+        except ClaimLost:
+            # Deletion or cancellation won the race.
+            return
+
+    async def _run_claim(self, claim: Claim) -> None:
+        executor = Executor(self.queue, claim, self.provider)
+        try:
+            row = await self.queue.inputs(claim)
+            if row["proposal_id"] is not None:
+                outcome = await self.analyze(row, executor)
+            else:
+                outcome = await self.generate(row, executor)
+        except (ClaimLost, DatabaseError):
+            raise
+        except ModelRateLimited as error:
+            await self.queue.rate_limit(claim, error)
+        except ModelExecutionError as error:
+            await self.queue.fail(claim, error.code)
+        except AnalysisFailed:
+            await self.queue.fail(claim, "template_analysis_failed")
+        except ExtractionError:
+            await self.queue.fail(claim, "invalid_extraction_result")
+        except RenderError:
+            await self.queue.fail(claim, "report_render_failed")
+        except Exception:  # noqa: BLE001
+            await self.queue.fail(claim, "internal_error")
+        else:
+            await self.queue.succeed(claim, outcome)
+
+    async def run_once(self) -> bool:
+        claim = await self.queue.claim_next()
+        if claim is None:
+            return False
+        await self.run_claim(claim)
+        return True

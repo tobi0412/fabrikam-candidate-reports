@@ -287,3 +287,10 @@ Thumbs.db
 *.swp
 *.swo
 .worktrees/
+
+# Next.js TypeScript workspace
+!/web/lib/
+/web/next-env.d.ts
+*.tsbuildinfo
+/web/test-results/
+/web/playwright-report/
