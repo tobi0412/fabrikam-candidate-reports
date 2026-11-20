@@ -8,28 +8,28 @@ Fabrikam’s Consultants prepare a Word report for each candidate on a shortlist
 
 A Consultant creates a Position with the job title and hiring company, then uploads one or more candidate PDFs. The system prepares a separate report for each Candidate, shows its progress, and provides an editable Word download. Consultants complete their assessment in Word before sharing the shortlist. Managers review and activate new versions of the Word template, including versions that ask for fields the system has never seen.
 
-The approved engineering choices and the prototype behaviors awaiting Fabrikam’s confirmation are recorded in the [decision log](DECISIONS.md).
+The decision log records Fabrikam’s answers and the adopted delivery and engineering decisions. [Decision log](DECISIONS.md)
 
 ## User Stories
 
 1. As a Consultant, I want to sign in with my own account, so that I can access candidate material securely.
 2. As a Consultant, I want to see the Positions I can work on, so that I can pick up the right shortlist.
 3. As a Consultant, I want to create a Position with its job title and hiring company, so that each report carries the correct assignment details.
-4. As a Consultant, I want to set which missing fields should keep their labels, so that I can follow up on the information that matters for this Position.
+4. As a Consultant, I want missing CV details handled consistently for each template field, so that the report contains no unsupported facts and is ready for review in Word.
 5. As a Consultant, I want to upload several candidate PDFs at once, so that I can prepare a shortlist in one operation.
 6. As a Consultant, I want each new upload to create a Candidate, so that candidates with similar names stay distinct.
 7. As a Consultant, I want a clear message when an upload exceeds the file limit or cannot be read, so that I can correct the upload.
 8. As a Consultant, I want a separate status for each report, so that I can see which Candidates still need attention.
 9. As a Consultant, I want to see when work is waiting for the model, so that a queued report remains distinguishable from a failed one.
-10. As a Consultant, I want a clear warning when an application letter yields a partial report, so that I can request the full CV.
+10. As a Consultant, I want a clear request for the full CV when another document is rejected, so that I can replace the file and generate the report.
 11. As a Consultant, I want to upload a replacement CV on an existing Candidate, so that I can update the report and keep the Candidate’s identity.
-12. As a Consultant, I want to generate another report for a Candidate, so that I can use a revised CV or updated Position settings.
+12. As a Consultant, I want to generate another report for a Candidate, so that I can use a revised CV or the current template.
 13. As a Consultant, I want the previous successful report to stay downloadable during a rerun, so that I can keep working while the replacement is prepared.
 14. As a Consultant, I want to download an editable Word document for each Candidate, so that I can finish the report in Word.
 15. As a Consultant, I want the report to preserve Fabrikam’s wording and design, so that the shortlist is ready for client review after I complete it.
 16. As a Consultant, I want reports to include supported evidence from the PDF, so that the report does not introduce unsupported personal or career facts.
 17. As a Consultant, I want career entries to show employers and the roles held at each employer, so that the hiring company can follow the Candidate’s progression.
-18. As a Consultant, I want the reports for a Position to use a consistent layout, so that the hiring company can review them together.
+18. As a Consultant, I want new and regenerated reports to use the active template, so that I can bring any report up to date when the layout changes.
 19. As a Manager, I want to perform the same reporting work as a Consultant, so that I can help prepare a shortlist.
 20. As a Manager, I want to upload the Word template as Fabrikam authors it, so that the team can keep working in Word.
 21. As a Manager, I want to review how fields, fixed wording, and repeated sections were interpreted, so that I can catch problems before anyone uses the template.
@@ -43,21 +43,20 @@ The approved engineering choices and the prototype behaviors awaiting Fabrikam�
 
 ### Roles and workflow
 
-- A Manager inherits Consultant capabilities. Template upload, confirmation, activation, and deletion of Positions or Candidate data are Manager-only operations. The backend enforces access on protected endpoints, including status and download requests.
+- A Manager inherits Consultant capabilities. Template upload, confirmation, activation, and deletion of Positions or Candidate data are Manager-only operations. Authenticated Consultants and Managers can collaborate across Positions. The backend enforces access on protected endpoints, including status and download requests.
 - A Position stores a job title, a hiring company, and its creator. Each new PDF upload creates a Candidate with an initial CV revision. A replacement upload creates a revision on the same Candidate. A single upload action can submit multiple PDFs. The per-file upload limit is 15 MiB (15,728,640 bytes) for PDFs and Word templates. Measure the uploaded file contents.
-- Validate each PDF in a batch independently. Queue a first report for each valid PDF and show each rejected file with its reason. The Consultant can correct and resubmit the rejected files while the accepted reports progress.
-- Uploading a replacement CV saves a revision on the same Candidate. The Consultant selects **Generate again** to queue a new generation. The new job uses the latest CV revision and the Position settings resolved when it is queued.
+- Validate the PDF format and size of each file independently. Queue a first generation for files that pass and show upload errors by file. The worker then checks whether each accepted document is a CV.
+- Uploading a replacement CV saves a revision on the same Candidate. The Consultant selects **Generate again** to queue a new generation. The new job uses the latest CV revision and the template active at enqueue time.
 - Require a request key for Position creation, batch CV uploads, replacement CV uploads, report regeneration, and template uploads. For 24 hours after a successful write, replaying the same request with the same key returns the original IDs to the authorized account. An intentional new submission uses a fresh key.
-- Report status distinguishes queued, running, waiting to retry, succeeded, and failed work. Show the latest attempt’s status alongside the available download. A clearly identified cover letter yields a best-effort report with the agreed warning and a replacement action.
-- Each generation has a Candidate-linked job and snapshots the exact CV revision, pinned template version, and Position missing-field settings. The snapshot and any completed artifact are immutable. A successful job can advance the available download only to a higher generation sequence. An earlier successful report remains available through a pending or failed rerun. A deleted Candidate stays deleted if a job was in flight.
+- Report status distinguishes queued, running, waiting to retry, succeeded, and failed work. Show the latest attempt’s status alongside the available download. If the worker cannot verify that the document is a CV, it fails the generation and asks for the full CV. The Consultant can replace the PDF on the same Candidate.
+- Each generation has a Candidate-linked job and snapshots the exact CV revision, active template version, and Position values at enqueue time. The snapshot and any completed artifact are immutable. A successful job can advance the available download only to a higher generation sequence. An earlier successful report remains available through a pending or failed rerun. A deleted Candidate stays deleted if a job was in flight.
 
 ### Template and report behavior
 
 - A Manager uploads a `.docx` and reviews the proposed mapping. The mapping identifies fixed wording, fields and their sources, consultant prompts, and repeatable paragraph or table structures, including nested entries. Surface ambiguous or unsupported mappings before confirmation. The Manager can cancel the upload.
 - For an ambiguous field target, show the Manager the validated locations in their Word context and let them select one. Save the choice to the current proposal and refresh its validation without running analysis again. Block confirmation while any blocking issue remains. For an unsupported Word structure, show where it occurs so the Manager can revise the file in Word and upload it again.
-- Keep every confirmed template as a version and allow one active version at a time. A Manager can activate any confirmed version. Generation requires a confirmed version. The prototype pins the active version to a Position when its first generation is requested. Activation and rollback affect which version an unstarted Position will pin.
-- Keep checklist choices with the template version they describe. If a checklist save or batch upload uses an outdated effective version, reject the write and refresh the checklist. Retain the selected PDFs so the Consultant can review and resubmit.
-- Derive the structured extraction request from the approved mapping. Preserve the supported facts in the source, including partial dates and multiple roles at one employer. Every CV-derived value has supporting source evidence. Unsupported values remain missing and follow the Position’s missing-field settings.
+- Keep every confirmed template as a version and allow one active version at a time. A Manager can activate any confirmed version. Generation requires a confirmed version. Activation and rollback determine the template for new generations across all Positions. A queued job or retry uses its saved version.
+- Derive the structured extraction request from the approved mapping. Preserve the supported facts in the source, including partial dates and multiple roles at one employer. Every CV-derived value has supporting source evidence. For a missing CV value, remove a safely removable line or blank the value in place according to the confirmed mapping. Apply that rule across Positions.
 - Render from a copy of the original Word package using deterministic replacements across runs and cloning for repeated blocks. Preserve fixed wording, formatting, page layout settings, tab stops, and headers and footers. Fill named assignment fields from their approved sources. Preserve the template’s Comments section as authored, including the wording and formatting of any consultant prompt.
 
 ### Runtime and deployment
@@ -80,9 +79,9 @@ and API outputs, and cross-branch acceptance cases.
 [Synthetic fixtures](docs/contracts.md#synthetic-fixtures-and-expected-results) ·
 [Cross-branch acceptance](docs/contracts.md#acceptance-cases-across-branches)
 
-- **API integration.** Use `pytest` against PostgreSQL and stub Azure OpenAI. Exercise sign-in and the role matrix, template upload and activation, Position creation, batch upload and CV revision, queue processing, HTTP 429 retries, promotion order, and Word download. Verify active template rollback and Position pinning through the same workflow. Assert externally visible behavior and persisted outcomes.
+- **API integration.** Use `pytest` against PostgreSQL and stub Azure OpenAI. Exercise sign-in and the role matrix, template upload and activation, Position creation, batch upload and CV revision, queue processing, HTTP 429 retries, promotion order, and Word download. Verify active template changes and rollback on an existing Position. Assert externally visible behavior and persisted outcomes.
 - **Unit and document fidelity.** Use synthetic fixtures with no real candidate PII. Inspect the generated Word package for preserved fonts, navy rules, headers and footers, tab stops, and nested career blocks. Check line removal, blank-label retention, and the verbatim comments prompt. Cover wrapped tokens, multi-column extraction, selective image fallback, partial dates, missing evidence, and concurrent roles.
-- **Manual demo.** Use the six supplied PDFs locally to verify the full workflow, including the updated CV and the application letter. Automated tests consume no model tokens. The repository has no existing application test suite.
+- **Manual demo.** Use the six supplied PDFs locally to verify the full workflow, including the updated CV and rejection of the application letter. Automated tests consume no model tokens.
 
 ### Upload size limit
 
@@ -95,15 +94,26 @@ and API outputs, and cross-branch acceptance cases.
 - Submit a batch containing only unreadable files. Verify that the response identifies the rejected files and that no Candidates, revisions, or jobs are created.
 - In the portal, verify that the accepted Candidates show their progress and the rejected file displays its error. Replace the rejected file and submit it alone. Verify that exactly one more Candidate and first generation are created.
 
-### Template changes before submission
+### Active template at generation
 
-- Open an unstarted Position while template v1 is active. Edit its checklist and select synthetic PDFs. Activate v2 as a Manager. Submit the old checklist and the old batch. Verify that both writes return `409 template_version_changed` with v2, save no selections, and create no Candidates or jobs.
-- Verify that the portal retains the selected PDFs and shows v2's checklist without carrying over v1's selections. Save the v2 choices and resubmit. Verify that the jobs use v2 and the saved choices. Under the prototype pinning policy, activate a different template and verify that further batches on this Position still use v2.
+- Queue a batch while v1 is active, then activate v2 before the worker runs. Verify that the queued jobs use v1. On the same Position, submit another batch and regenerate the first Candidate's report. Verify that the new jobs use v2 and that the previous download stays available until a new report succeeds.
+- Prepare a batch while v1 is active and submit it after switching to v2. Verify that the batch succeeds with v2. Replay a committed v1 batch with the same key after activation. Verify that it returns the original IDs and creates no new work. Roll back to v1 and verify that the next generation uses v1.
+
+### Missing fields
+
+- Generate reports from the same synthetic CV in two Positions with the same active template. In both downloads, verify that a missing standalone Location line disappears and a missing inline Membership value leaves its label blank. Verify that the Comments prompt remains verbatim.
+
+### Documents that are not CVs
+
+- Upload a CV and an application letter in the same batch. Verify that the CV produces a Word report. The letter's generation ends with `not_a_cv`, asks for the full CV, and offers replacement. Verify that its report route returns `404 report_not_available`.
+- Replace a previously successful Candidate's CV with an invoice or a document whose type cannot be verified. Regenerate and verify that the attempt fails with `not_a_cv`, creates no artifact, and leaves the last successful CV report available. Replace the PDF with a valid CV and verify that regeneration succeeds on the same Candidate.
+- Submit a sparse but identifiable CV with few supported template values. Verify that it produces a report and uses the missing-field rules. Submit a PDF with an introductory letter followed by a CV. Verify that the report uses facts supported by the CV.
+- Upgrade prototype data with a previously published cover-letter artifact. Verify that the old attempt shows `not_a_cv`. If an earlier CV report exists, verify that it becomes available. If the cover-letter artifact was the only report, verify that its download returns `404 report_not_available`.
 
 ### Replacement CVs and regeneration
 
 - Start with a Candidate whose first report is downloadable. Upload a replacement CV. Verify that the Candidate ID stays the same, the latest CV revision changes, and there is no new job. Verify that the original report is still downloadable.
-- After saving the replacement CV, change the Position's missing-field settings and select **Generate again**. Verify that the new job snapshots the replacement revision and the updated settings. While it runs, verify that the download still contains the first report. Complete the job and verify that the new download reflects the replacement CV and settings.
+- After saving the replacement CV, activate a new version and select **Generate again**. Verify that the new job snapshots the replacement revision and the newly active template. While it runs, verify that the download still contains the first report. Complete the job and verify that the new download reflects the replacement CV and template.
 
 ### Request deduplication
 
@@ -120,8 +130,7 @@ and API outputs, and cross-branch acceptance cases.
 
 ### Session and Position payloads
 
-- Sign in with either role. Verify that Position creation uses the signed-in account as creator and stores the trimmed title and company. Inspect the saved Position as the other Consultant under the shared-access fallback.
-- On an unstarted Position with a template active, save a keep-label choice, reload the Position, and verify that the choice persists. Submit an invalid ID and verify that the selection is unchanged. Save an empty list and verify that the selection clears.
+- Sign in with either role. Verify that Position creation uses the signed-in account as creator and stores the trimmed title and company. Inspect the saved Position as the other Consultant under the shared-access policy.
 
 ### Shared model budget
 
@@ -131,7 +140,7 @@ and API outputs, and cross-branch acceptance cases.
 
 ### Worker recovery and retry
 
-- Stop the worker after the text call succeeds and before the image call starts in a synthetic report job. Change the Position settings or upload a new CV revision while the worker is down. Start a replacement worker. Verify that it repeats the text call, runs the image call, and publishes one artifact for the same job using the saved settings and CV revision.
+- Stop the worker after the text call succeeds and before the image call starts in a synthetic report job. Activate another template or upload a new CV revision while the worker is down. Start a replacement worker. Verify that it repeats the text call, runs the image call, and publishes one artifact for the same job using the saved template and CV revision.
 - Hold a stubbed provider response until the worker loses its advisory-lock connection and a replacement claims the same job. Submit a completion with the old token in one test and a retry update in another. Verify that neither changes the job or creates an artifact. Complete the job with the new token and verify that one report is available to download.
 - Stub a success for the text call and an HTTP 429 for the image call. Advance the fake clock to the scheduled retry time with enough budget for both calls. Verify that the same job runs the text and image calls in that order and records a new reservation for each. Verify that the job succeeds when both calls succeed.
 - Stub HTTP 429 for the initial attempt and both retries. Restart the worker while the second retry is waiting. Verify that the status still shows the same scheduled time, the second retry runs at or after that time, and its HTTP 429 fails the job without scheduling a third retry.
@@ -148,7 +157,7 @@ and API outputs, and cross-branch acceptance cases.
 
 - Editing extracted values or consultant comments in the web UI.
 - Sending candidate reports to hiring companies from the application.
-- Production identity-provider integration while Fabrikam’s requirements are pending.
+- Production identity-provider integration.
 
 ## Further Notes
 

@@ -1,6 +1,88 @@
 # Fabrikam Candidate Reports — Decision Log
 
-## Adopted Engineering Decisions
+## Client clarifications and delivery decisions
+
+Fabrikam answered the six questions in writing. Where Fabrikam delegated the
+choice, the decision below applies to this delivery.
+
+### Q1 · Missing fields
+
+**Client answer.** Position-specific settings would be useful in the future.
+For this delivery, use one rule per field across Positions.
+
+**Decision and rationale.** The approved Word mapping defines the rule.
+Remove a missing field's standalone line when that line can be removed
+safely. Leave the label and surrounding text in place if the target shares
+a line or other Word structure. Blank the target in that case. This keeps
+reports free of empty standalone lines and preserves surrounding content.
+Apply the same rule whenever a given template version is used. A revised
+template can introduce fields and their rules through the existing review.
+
+### Q2 · Template changes mid-search
+
+**Client answer.** New and regenerated reports use the template in use.
+
+**Decision and rationale.** Resolve the active confirmed template inside
+the transaction that queues each generation. Save that version with the job.
+Activation changes what the next generation uses on every Position.
+Queued work and retries use the saved version so a job stays reproducible.
+A Consultant can use **Generate again** to bring an existing report onto the
+active layout. [Generation acceptance cases](SPEC.md#active-template-at-generation)
+
+### Q8 · Demo sign-in
+
+**Client answer.** Account creation and sign-in are delegated to the delivery.
+
+**Decision and rationale.** Provision named Consultant and Manager accounts
+with the backend account command. Use the app-managed sessions in Q9. The
+named accounts let reviewers exercise both roles and let the server revoke
+individual access. Keep production single sign-on outside this delivery.
+
+### Q11 · Position access
+
+**Client answer.** Position visibility and collaboration are delegated to the
+delivery.
+
+**Decision and rationale.** Authenticated Consultants and Managers can
+collaborate across Positions and their Candidate reports. Keep Manager-only
+template and deletion permissions. Record each Position's creator for
+attribution. Shared access supports shortlist handoffs in the internal demo
+with named accounts.
+
+### Q12 · Non-CV documents
+
+**Client answer.** Generate reports exclusively from CVs. Reject any
+other document with a clear message.
+
+**Decision and rationale.** Validate the PDF format at upload and classify
+its contents in the existing asynchronous generation job. Generate only
+after positive CV classification, including for sparse CVs. A cover letter,
+another non-CV, or an unverified document type results in `not_a_cv` and
+the message **Upload the candidate's full CV to generate a report.** Show
+the replacement action on that Candidate. This keeps a mixed batch moving
+and gives the Consultant a recovery path. A previously generated report
+from a verified CV remains available through a rejected replacement.
+Apply the same eligibility rule when upgrading the prototype. Exclude
+previously generated non-CV reports from download while retaining their
+stored history.
+[CV rejection acceptance cases](SPEC.md#documents-that-are-not-cvs)
+
+### Q16 · Report filenames
+
+**Client answer.** Fabrikam has no standard filename and delegated the choice.
+
+**Decision and rationale.** Use `CandidateName_JobTitle_Fabrikam.docx` for
+individual downloads. It identifies the Candidate, assignment, and firm
+after the report leaves the portal. Use the downloaded report's own metadata
+and the documented fallback if the Candidate name is unavailable.
+[Download contract](docs/contracts.md#status-and-downloads)
+
+### Open for a later rollout
+
+- Whether to offer missing-field settings per Position.
+- Which identity provider to use if production sign-in requires single sign-on.
+
+## Adopted engineering decisions
 
 ### Q3 · Consultant comments in Word drafts
 
@@ -60,7 +142,7 @@ Provision individual demo accounts through a backend command that prompts for pa
 
 **Consequence**
 
-Logout and revocation take effect server-side. The prototype owns password handling and the session lifecycle. Fabrikam’s production identity requirements remain a client clarification.
+Logout and revocation take effect server-side. The application owns password handling, session issuance, and revocation for the demo.
 
 ### Q10 · Azure deployment and operating cost
 
@@ -86,7 +168,7 @@ The API and worker can share validation, database access, and business rules. Th
 
 **Decision**
 
-Record each generation as a Candidate-linked job and, on success, a separate artifact. Snapshot `cv_revision_id`, `template_version_id`, and the Position’s missing-field policy when the job is queued. Keep those inputs and the completed artifact immutable. Promote a successful artifact to the active download only if its generation sequence exceeds that of the active artifact. Keep the most recent successful report available while a newer attempt is queued, running, or failed.
+Record each generation as a Candidate-linked job and, on success, a separate artifact. Snapshot `cv_revision_id`, `template_version_id`, and the Position values when the job is queued. The saved template version contains the mapping and its missing-field rules. Keep those inputs and the completed artifact immutable. Promote a successful artifact to the active download only if its generation sequence exceeds that of the active artifact. Keep the most recent successful report available while a newer attempt is queued, running, or failed.
 
 **Consequence**
 
@@ -106,7 +188,7 @@ Automated testing is deterministic and uses zero model tokens. Tests need a Post
 
 **Decision**
 
-Validate each PDF independently. Create a Candidate and CV revision and enqueue the first generation for each valid file. Report each rejected file with its position in the batch and a reason.
+Validate each PDF independently. Create a Candidate and CV revision and enqueue the first generation for each file that passes PDF validation. Check whether it is a CV during generation under Q12. Report each rejected file with its position in the batch and a reason.
 
 **Consequence**
 
@@ -116,21 +198,21 @@ The Consultant can track the accepted Candidates immediately and resubmit only c
 
 **Decision**
 
-Save a replacement CV as a new revision of the existing Candidate. The Consultant selects **Generate again** to queue a report from the latest saved revision and the Position settings resolved at enqueue time.
+Save a replacement CV as a new revision of the existing Candidate. The Consultant selects **Generate again** to queue a report from the latest saved revision and the template active at enqueue time.
 
 **Consequence**
 
-The Consultant can adjust the Position's missing-field settings before starting generation. The previous successful report remains downloadable while the new CV is saved and through a pending or failed rerun. [Replacement CV acceptance](SPEC.md#replacement-cvs-and-regeneration)
+The Consultant can save a replacement and choose when to generate. The most recent successful CV report remains downloadable through a pending or failed rerun. [Replacement CV acceptance](SPEC.md#replacement-cvs-and-regeneration)
 
-### Q19 · Refresh before writing against a changed template
+### Q19 · Template changes before upload
 
-**Decision**
-
-Scope keep-label selections to the template version. If the effective version changes after a Consultant opens the checklist or prepares a batch, reject the stale write. Reload the current checklist and keep the selected PDFs available for resubmission. Apply the current prototype policy to select the effective version. [Template selection clarification](#q2--template-changes-mid-position)
-
-**Consequence**
-
-The Consultant reviews the current fields before saving choices or starting the first reports. Selections for an older version remain associated with that version. [Template refresh acceptance](SPEC.md#template-changes-before-submission)
+Fabrikam's answers to Q1 and Q2 supersede the earlier checklist refresh
+decision. A batch uses the version active when the API queues its jobs.
+A matching replay under the current upload contract returns the original
+result. Keep live keys from the prototype through expiry so retries
+across the request format change cannot create duplicate Candidates.
+[Active template contract](docs/contracts.md#active-template-at-enqueue) ·
+[Request key contract](docs/contracts.md#mutations-and-repeats)
 
 ### Q20 · Resolving template mapping ambiguities in the portal
 
@@ -191,65 +273,3 @@ When Azure OpenAI returns HTTP 429 with a valid `Retry-After`, persist the provi
 **Consequence**
 
 Both workflows wait through a worker restart until the provider's minimum passes. The affected job still follows its own backoff and jitter schedule. Waiting for the shared pause uses none of the waiting job's retries. [Shared pause acceptance](SPEC.md#shared-model-pause)
-
-## Pending Client Clarifications
-
-### Q1 · Missing fields
-
-**Client question**
-
-Should Consultants choose which missing fields to leave blank once per Position for a consistent shortlist, or toggle that behavior per Candidate before generating the Word report?
-
-**Prototype fallback**
-
-Remove the entire labeled line when its field is missing. Offer a per-Position **Keep label if missing** checklist. For a checked field, retain the label and leave its value blank.
-
-### Q2 · Template changes mid-Position
-
-**Client question**
-
-Should an in-progress Position keep the template it started with for a uniform shortlist, or use the newly activated version for subsequent or regenerated reports?
-
-**Prototype fallback**
-
-Pin the active version to the Position when its first report generation is requested. Use that version for all Candidates and CV revisions within the Position. A new or unstarted Position uses the active version at its first generation.
-
-### Q8 · Identity for evaluation and production
-
-**Client question**
-
-Are individually assigned demo accounts with Consultant and Manager roles acceptable for the hosted evaluation, and does Fabrikam have a specific identity provider or single sign-on requirement for production?
-
-**Prototype fallback**
-
-Pre-seed individual Consultant and Manager accounts. Enforce authentication and role-based access at the server, including on Candidate report downloads.
-
-### Q11 · Position access
-
-**Client question**
-
-Should all Consultants be able to view and collaborate on all Positions across Fabrikam, or should a Position and its candidate reports be accessible only to the Consultant who created it and to Managers?
-
-**Prototype fallback**
-
-Allow all authenticated Consultants and Managers to view and work across all Positions, subject to role-specific operations. Record `created_by` on each Position so creator-only access can be enabled if Fabrikam confirms that policy.
-
-### Q12 · Cover letters uploaded as CVs
-
-**Client question**
-
-Should a cover or application letter be rejected with a **Full CV required** prompt, or accepted for a best-effort partial report with a warning?
-
-**Prototype fallback**
-
-Generate a report from evidence-supported facts. Show the warning badge **Document appears to be a cover letter — partial data extracted; upload full CV to replace**. Allow the Consultant to upload a replacement CV on the same Candidate record.
-
-### Q16 · Report filenames
-
-**Client question**
-
-Does Fabrikam already use a standard filename format for candidate reports shared with hiring companies, or would it like to introduce one such as `CandidateName_JobTitle_Fabrikam.docx`?
-
-**Prototype fallback**
-
-Use `CandidateName_JobTitle_Fabrikam.docx` for individual Word downloads.
