@@ -51,6 +51,8 @@ that loses supported text facts or citations fails with
 Use `AzureOpenAIProvider(endpoint=..., deployment=..., api_key=...)` with
 the server-side Azure variables in `.env.example`. The deployment must
 support images and JSON mode through Azure's v1 Chat Completions endpoint.
+The worker also accepts Azure v1 Responses and Chat Completions URLs as
+resource configuration and sends its Chat Completions payload to the same host.
 The provider supplies the engine's schema in the system prompt. The engine
 validates the returned JSON against its own contract.
 [Azure JSON mode](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/json-mode) ·

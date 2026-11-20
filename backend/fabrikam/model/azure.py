@@ -113,7 +113,13 @@ class AzureOpenAIProvider:
             or endpoint_url.userinfo
             or endpoint_url.query
             or endpoint_url.fragment
-            or endpoint_url.path.rstrip("/") not in ("", "/openai/v1")
+            or endpoint_url.path.rstrip("/")
+            not in (
+                "",
+                "/openai/v1",
+                "/openai/v1/responses",
+                "/openai/v1/chat/completions",
+            )
             or not deployment.strip()
             or not api_key.strip()
         ):

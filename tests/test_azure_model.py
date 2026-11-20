@@ -41,9 +41,9 @@ def _image(width: int = 850, height: int = 1120, page: int = 2) -> ModelImage:
     return ModelImage(page=page, png_bytes=png)
 
 
-def _provider(transport: httpx.MockTransport) -> AzureOpenAIProvider:
+def _provider(transport: httpx.MockTransport, path: str = "") -> AzureOpenAIProvider:
     return AzureOpenAIProvider(
-        endpoint="https://azure-model.example.test",
+        endpoint="https://azure-model.example.test" + path,
         deployment="example-deployment",
         api_key="example-test-key",
         transport=transport,
@@ -51,9 +51,13 @@ def _provider(transport: httpx.MockTransport) -> AzureOpenAIProvider:
     )
 
 
+@pytest.mark.parametrize(
+    "path", ["", "/openai/v1/responses", "/openai/v1/chat/completions/"]
+)
 @pytest.mark.parametrize("purpose", ["template_analysis", "cv_extraction"])
 async def test_sends_schema_and_multimodal_payload_once(
     purpose: Literal["template_analysis", "cv_extraction"],
+    path: str,
 ) -> None:
     image = _image()
     model_request = _request(purpose, (image,) if purpose == "cv_extraction" else ())
@@ -73,7 +77,7 @@ async def test_sends_schema_and_multimodal_payload_once(
             },
         )
 
-    provider = _provider(httpx.MockTransport(handle))
+    provider = _provider(httpx.MockTransport(handle), path)
     result = await provider.send(model_request)
     assert json.loads(result.output_json) == {"synthetic_field": "value"}
     (request,) = requests
