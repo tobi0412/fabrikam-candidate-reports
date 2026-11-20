@@ -32,120 +32,16 @@ import {
 } from "../../../lib/ui";
 import { useSubmit } from "../../../lib/use-submit";
 
-const coverLetter =
-  "Document appears to be a cover letter — partial data extracted; upload full CV to replace.";
 type Refresh = () => Promise<void>;
-
-function KeepFields({
-  position,
-  onSave,
-  onConflict,
-}: {
-  position: Position;
-  onSave: (value: Position) => void;
-  onConflict: Refresh;
-}) {
-  const [fields, setFields] = useState(
-    () => new Set(position.keep_label_field_ids)
-  );
-  const [error, setError] = useState("");
-  const submission = useSubmit();
-
-  function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    void submission.run(async () => {
-      setError("");
-      try {
-        onSave(
-          await mutate(
-            `/positions/${position.position_id}/missing-fields`,
-            positionDetail,
-            {
-              method: "PATCH",
-              body: {
-                expected_template_version_id:
-                  position.effective_template_version_id,
-                keep_label_field_ids: Array.from(fields),
-              },
-            }
-          )
-        );
-      } catch (failure) {
-        setError(message(failure));
-        if (
-          failure instanceof PortalError &&
-          failure.code === "template_version_changed"
-        ) {
-          await onConflict();
-        }
-      }
-    });
-  }
-
-  const noFields = position.available_keep_label_fields.length === 0;
-  const dirty =
-    fields.size !== position.keep_label_field_ids.length ||
-    position.keep_label_field_ids.some((id) => !fields.has(id));
-  return (
-    <section className="surface">
-      <h2>Keep label if missing</h2>
-      {noFields ? (
-        <p className="muted">
-          {position.effective_template_version_id
-            ? "This template has no optional labels."
-            : "A Manager must activate a template before you can upload CVs."}
-        </p>
-      ) : (
-        <form onSubmit={save} className="form-stack">
-          <p className="muted">
-            Checked labels stay in Word with a blank value for follow-up.
-          </p>
-          <fieldset className="checklist" disabled={submission.busy}>
-            <legend className="sr-only">Fields to keep</legend>
-            {position.available_keep_label_fields.map((item) => (
-              <label key={item.field_id} className="check-option">
-                <input
-                  type="checkbox"
-                  checked={fields.has(item.field_id)}
-                  onChange={(event) => {
-                    const checked = event.currentTarget.checked;
-                    setFields((current) => {
-                      const updated = new Set(current);
-                      if (checked) updated.add(item.field_id);
-                      else updated.delete(item.field_id);
-                      return updated;
-                    });
-                  }}
-                />
-                <span>
-                  {item.label}
-                  {item.group_path.length > 0 && (
-                    <small>{item.group_path.join(" / ")}</small>
-                  )}
-                </span>
-              </label>
-            ))}
-          </fieldset>
-          <ErrorMessage>{error}</ErrorMessage>
-          <div>
-            <button disabled={!dirty || submission.busy}>Save checklist</button>
-          </div>
-        </form>
-      )}
-    </section>
-  );
-}
 
 type PdfDraft = { id: number; file: File; issue?: FileIssue["code"] };
 
 function BatchUpload({
   position,
   refresh,
-  onConflict,
 }: {
   position: Position;
   refresh: Refresh;
-  onConflict: Refresh;
 }) {
   const [files, setFiles] = useState<PdfDraft[]>([]);
   const [error, setError] = useState("");
@@ -175,12 +71,8 @@ function BatchUpload({
 
   function upload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!files.length || !position.effective_template_version_id) return;
+    if (!files.length) return;
     const data = new FormData();
-    data.append(
-      "expected_template_version_id",
-      position.effective_template_version_id
-    );
     for (const { file } of files) data.append("files", file);
     void submission.run(async () => {
       setError("");
@@ -207,10 +99,6 @@ function BatchUpload({
         setError(message(failure));
         if (!(failure instanceof PortalError)) return;
         if (failure.code === "invalid_batch") applyIssues(failure.issues);
-        if (failure.code === "template_version_changed") {
-          submission.reset("batch");
-          await onConflict();
-        }
       }
     });
   }
@@ -219,6 +107,11 @@ function BatchUpload({
     <section className="surface">
       <h2>Upload CVs</h2>
       <p className="muted">PDF · 15 MiB per file</p>
+      {!position.active_template_version_id && (
+        <p className="muted">
+          A Manager must activate a template before reports can be generated.
+        </p>
+      )}
       <form onSubmit={upload} className="form-stack">
         <label className="file-zone">
           Add PDF files
@@ -297,11 +190,7 @@ function BatchUpload({
         <div>
           <button
             className="primary"
-            disabled={
-              submission.busy ||
-              !files.length ||
-              !position.effective_template_version_id
-            }
+            disabled={submission.busy || !files.length}
           >
             Upload PDFs
           </button>
@@ -366,14 +255,13 @@ function CandidateCard({
             <small>
               Generation {artifact.generation_number} · {artifact.filename}
             </small>
-            {artifact.warning_code && (
-              <p className="notice warning">{coverLetter}</p>
-            )}
           </div>
         ) : (
-          <p className="muted">
-            The Word report will appear here after generation succeeds.
-          </p>
+          isPending(attempt.state) && (
+            <p className="muted">
+              The Word report will appear here after generation succeeds.
+            </p>
+          )
         )}
       </div>
       <div className="candidate-actions">
@@ -469,16 +357,10 @@ function CandidateCard({
 function PositionView({ id, manager }: { id: string; manager: boolean }) {
   const [position, setPosition] = useState<Position>();
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
   const sequence = useRef(0);
   const submission = useSubmit();
   const router = useRouter();
   const path = `/positions/${encodeURIComponent(id)}`;
-
-  function accept(value: Position) {
-    sequence.current += 1;
-    setPosition(value);
-  }
 
   async function refresh(signal?: AbortSignal) {
     const request = ++sequence.current;
@@ -514,24 +396,12 @@ function PositionView({ id, manager }: { id: string; manager: boolean }) {
     refresh
   );
 
-  async function conflict() {
-    setNotice(
-      "The active template changed. Review the current checklist before resubmitting. Any selected PDFs are still here."
-    );
-    await refresh();
-  }
-
   return (
     <>
       <Link className="back-link" href="/">
         ← Positions
       </Link>
       <ErrorMessage>{error}</ErrorMessage>
-      {notice && (
-        <p className="notice warning" role="status">
-          {notice}
-        </p>
-      )}
       {position ? (
         <>
           <header className="page-heading">
@@ -564,22 +434,7 @@ function PositionView({ id, manager }: { id: string; manager: boolean }) {
               </button>
             )}
           </header>
-          <div className="position-tools">
-            <KeepFields
-              key={position.effective_template_version_id ?? "no-template"}
-              position={position}
-              onSave={(value) => {
-                accept(value);
-                setNotice("");
-              }}
-              onConflict={conflict}
-            />
-            <BatchUpload
-              position={position}
-              refresh={refresh}
-              onConflict={conflict}
-            />
-          </div>
+          <BatchUpload position={position} refresh={refresh} />
           <section className="candidate-list">
             <h2>
               Candidate reports{" "}

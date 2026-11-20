@@ -26,6 +26,7 @@ const jobErrors: Record<string, string> = {
   model_request_over_budget: "A model request exceeded the processing budget.",
   model_call_failed: "The model request failed.",
   invalid_extraction_result: "The CV extraction could not be validated.",
+  not_a_cv: "Upload the candidate's full CV to generate a report.",
   report_render_failed: "The Word report could not be generated.",
   template_analysis_failed: "The template mapping could not be analyzed.",
 };

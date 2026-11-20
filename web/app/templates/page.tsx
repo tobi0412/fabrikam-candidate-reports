@@ -305,8 +305,8 @@ function Templates() {
         <div>
           <h1>Templates</h1>
           <p className="muted">
-            Review Word templates and choose the active version for new
-            Positions.
+            Review Word templates and choose the active version for new reports
+            across all Positions.
           </p>
         </div>
       </header>

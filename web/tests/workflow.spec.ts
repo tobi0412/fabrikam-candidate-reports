@@ -1,7 +1,6 @@
-import { expect, test, type Route } from "@playwright/test";
+import { expect, test, type Page, type Route } from "@playwright/test";
 import type {
   Candidate,
-  JobState,
   Position,
   Proposal,
   Session,
@@ -15,10 +14,7 @@ const position: Position = {
   hiring_company: "Example Hiring",
   created_by: "account",
   created_at: created,
-  effective_template_version_id: "v1",
-  pinned_template_version_id: null,
-  available_keep_label_fields: [],
-  keep_label_field_ids: [],
+  active_template_version_id: "v1",
   candidates: [],
 };
 
@@ -43,121 +39,105 @@ async function respond(route: Route, data: unknown, status = 200) {
   await route.fulfill({ status, json: data });
 }
 
-test("a Consultant retains rejected files, reviews a changed template, and keeps the previous download", async ({
-  page,
-}) => {
-  const detail = structuredClone(position);
-  let batchRequests = 0;
-  const batchKeys: string[] = [];
-  let attemptState: JobState = "queued";
+async function multipart(route: Route) {
+  const request = route.request();
+  const body = request.postDataBuffer();
+  if (!body) throw new Error("Expected a multipart request.");
+  return new Response(Uint8Array.from(body), {
+    headers: { "Content-Type": request.headers()["content-type"] },
+  }).formData();
+}
 
-  const candidate: Candidate = {
-    candidate_id: "candidate",
-    position_id: "pos",
-    latest_cv_revision_id: "revision-1",
-    latest_cv_filename: "cv.pdf",
+function candidateCard(page: Page, filename: string) {
+  return page.getByRole("article").filter({
+    has: page.getByRole("heading", { name: filename, exact: true }),
+  });
+}
+
+function firstCandidate(
+  candidateId: string,
+  filename: string,
+  positionId = position.position_id
+): Candidate {
+  const cvRevisionId = `${candidateId}-revision-1`;
+  return {
+    candidate_id: candidateId,
+    position_id: positionId,
+    latest_cv_revision_id: cvRevisionId,
+    latest_cv_filename: filename,
     latest_attempt: {
-      job_id: "job-1",
+      job_id: `${candidateId}-job-1`,
       generation_number: 1,
-      cv_revision_id: "revision-1",
+      cv_revision_id: cvRevisionId,
       state: "queued",
       next_attempt_at: null,
-      warning_code: null,
       error_code: null,
     },
     available_artifact: null,
   };
+}
+
+function acceptedFile(candidate: Candidate, index: number) {
+  return {
+    file_index: index,
+    candidate_id: candidate.candidate_id,
+    cv_revision_id: candidate.latest_cv_revision_id,
+    job_id: candidate.latest_attempt.job_id,
+  };
+}
+
+const fullCvInstruction =
+  "Upload the candidate's full CV to generate a report.";
+
+test("a Consultant can retry a mixed batch across activation and replace a rejected file", async ({
+  page,
+}) => {
+  const detail: Position = {
+    ...position,
+    active_template_version_id: null,
+    candidates: [],
+  };
+  const cv = firstCandidate("candidate", "cv.pdf");
+  const letter = firstCandidate("letter", "letter.pdf");
+  const corrected = firstCandidate("corrected", "fixed.pdf");
+  letter.latest_attempt.state = "failed";
+  letter.latest_attempt.error_code = "not_a_cv";
+  const batchKeys: string[] = [];
 
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname.replace("/api/v1", "");
     if (path === "/session") return respond(route, account("Consultant"));
-    if (path === "/positions/pos") {
-      candidate.latest_attempt.state = attemptState;
-      return respond(route, detail);
-    }
+    if (path === "/positions/pos") return respond(route, detail);
     if (path === "/positions/pos/candidates") {
-      batchRequests += 1;
       const key = request.headers()["idempotency-key"];
       expect(key).toBeTruthy();
       batchKeys.push(key);
-      const body = request.postData() ?? "";
-      if (batchRequests === 1) return route.abort();
-      if (batchRequests === 2) {
-        expect(body).toContain("v1");
-        detail.effective_template_version_id = "v2";
-        detail.available_keep_label_fields = [
-          { field_id: "location", label: "Location", group_path: [] },
-        ];
+      const body = await multipart(route);
+      const names = body
+        .getAll("files")
+        .map((part) => (typeof part === "string" ? part : part.name));
+      if (batchKeys.length <= 2) {
+        expect([...body.keys()]).toEqual(["files", "files", "files"]);
+        expect(names).toEqual(["cv.pdf", "broken.pdf", "letter.pdf"]);
+        if (batchKeys.length === 1) return route.abort();
+        detail.candidates.push(cv, letter);
         return respond(
           route,
           {
-            code: "template_version_changed",
-            message: "Review the current template.",
-          },
-          409
-        );
-      }
-      if (batchRequests === 3) {
-        expect(body).toContain("v2");
-        detail.candidates = [candidate];
-        detail.pinned_template_version_id = "v2";
-        return respond(
-          route,
-          {
-            accepted: [
-              {
-                file_index: 0,
-                candidate_id: "candidate",
-                cv_revision_id: "revision-1",
-                job_id: "job-1",
-              },
-            ],
+            accepted: [acceptedFile(cv, 0), acceptedFile(letter, 2)],
             issues: [{ file_index: 1, code: "invalid_pdf" }],
           },
           201
         );
       }
-      expect(body).toContain("fixed.pdf");
-      expect(body).not.toContain("broken.pdf");
-      expect(body).not.toContain('filename="cv.pdf"');
+      expect([...body.keys()]).toEqual(["files"]);
+      expect(names).toEqual(["fixed.pdf"]);
+      detail.candidates.push(corrected);
       return respond(
         route,
-        {
-          accepted: [
-            {
-              file_index: 0,
-              candidate_id: "corrected",
-              cv_revision_id: "other",
-              job_id: "job-2",
-            },
-          ],
-          issues: [],
-        },
+        { accepted: [acceptedFile(corrected, 0)], issues: [] },
         201
-      );
-    }
-    if (path === "/candidates/candidate/cv-revisions") {
-      candidate.latest_cv_revision_id = "revision-2";
-      candidate.latest_cv_filename = "replacement.pdf";
-      return respond(
-        route,
-        { candidate_id: "candidate", cv_revision_id: "revision-2" },
-        201
-      );
-    }
-    if (path === "/candidates/candidate/generations") {
-      candidate.latest_attempt = {
-        ...candidate.latest_attempt,
-        job_id: "job-3",
-        generation_number: 2,
-        cv_revision_id: "revision-2",
-      };
-      attemptState = "queued";
-      return respond(
-        route,
-        { job_id: "job-3", generation_number: 2, cv_revision_id: "revision-2" },
-        202
       );
     }
     return route.abort();
@@ -171,73 +151,196 @@ test("a Consultant retains rejected files, reviews a changed template, and keeps
   await expect(
     page.getByRole("button", { name: "Delete Position" })
   ).toHaveCount(0);
+  await expect(
+    page.getByRole("heading", { name: "Keep label if missing" })
+  ).toHaveCount(0);
   await expect(page.getByText("PDF · 15 MiB per file")).toBeVisible();
+  await expect(
+    page.getByText(/A Manager must activate a template/)
+  ).toBeVisible();
   await page
     .getByLabel("Add PDF files")
-    .setInputFiles([file("cv.pdf"), file("broken.pdf")]);
+    .setInputFiles([file("cv.pdf"), file("broken.pdf"), file("letter.pdf")]);
   const submit = page.getByRole("button", { name: "Upload PDFs" });
   await submit.click();
   await expect(
     page.getByText("The request could not be completed. Try again.")
   ).toBeVisible();
+
+  detail.active_template_version_id = "v2";
   await submit.click();
+  const cvCard = candidateCard(page, "cv.pdf");
+  const letterCard = candidateCard(page, "letter.pdf");
+  await expect(cvCard.getByText("Queued", { exact: true })).toBeVisible();
   expect(batchKeys[1]).toBe(batchKeys[0]);
-  await expect(page.getByRole("checkbox", { name: "Location" })).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "Remove broken.pdf" })
-  ).toBeVisible();
-  await expect(page.getByText(/active template changed/)).toBeVisible();
-  await submit.click();
-  await expect(
-    page.getByRole("heading", { name: "cv.pdf", exact: true })
-  ).toBeVisible();
-  expect(batchKeys[2]).not.toBe(batchKeys[1]);
-  await expect(page.getByText("Queued", { exact: true })).toBeVisible();
   await expect(page.getByText("This PDF could not be read.")).toBeVisible();
+  await expect(letterCard.getByText("Failed", { exact: true })).toBeVisible();
+  await expect(
+    letterCard.getByText(fullCvInstruction, { exact: true })
+  ).toBeVisible();
+  await expect(letterCard.getByLabel("Replacement CV")).toBeVisible();
+  await expect(
+    letterCard.getByRole("link", { name: "Download Word report" })
+  ).toHaveCount(0);
+
   await page.getByLabel("Replace broken.pdf").setInputFiles(file("fixed.pdf"));
   await submit.click();
+  await expect(candidateCard(page, "fixed.pdf")).toBeVisible();
+  expect(batchKeys[2]).not.toBe(batchKeys[1]);
   await expect(
     page.getByRole("button", { name: "Remove fixed.pdf" })
   ).toHaveCount(0);
 
-  attemptState = "retry_wait";
-  candidate.latest_attempt.next_attempt_at = "2026-11-20T12:00:07Z";
+  cv.latest_attempt.state = "retry_wait";
+  cv.latest_attempt.next_attempt_at = "2026-11-20T12:00:07Z";
   await expect(
-    page.getByText("Waiting to retry", { exact: true })
+    cvCard.getByText("Waiting to retry", { exact: true })
   ).toBeVisible();
-  await expect(page.getByText(/Next attempt/)).toBeVisible();
-
-  attemptState = "succeeded";
-  candidate.latest_attempt.next_attempt_at = null;
-  candidate.available_artifact = {
-    artifact_id: "artifact",
-    cv_revision_id: "revision-1",
-    generation_number: 1,
-    filename: "Alex_Example_Platform_Lead_Fabrikam.docx",
-    warning_code: "cover_letter_partial",
-  };
-  const download = page.getByRole("link", { name: "Download Word report" });
-  await expect(download).toHaveAttribute(
-    "href",
-    "/api/v1/candidates/candidate/report"
-  );
-  await expect(page.getByText(/partial data extracted/)).toBeVisible();
-  await page
-    .getByLabel("Replacement CV")
-    .setInputFiles(file("replacement.pdf"));
-  await page.getByRole("button", { name: "Save replacement" }).click();
-  await expect(page.getByText(/A newer CV is saved/)).toBeVisible();
-  await page.getByRole("button", { name: "Generate again" }).click();
-  await expect(page.getByText("Queued", { exact: true })).toBeVisible();
-  await expect(download).toBeVisible();
-  attemptState = "failed";
-  candidate.latest_attempt.error_code = "model_call_failed";
-  await expect(page.getByText("Failed", { exact: true })).toBeVisible();
-  await expect(download).toBeVisible();
-  await expect(page.getByText(/Generation 1 · Alex/)).toBeVisible();
+  await expect(cvCard.getByText(/Next attempt/)).toBeVisible();
 });
 
-test("a Manager reloads stale mapping, confirms the choice, then activates and rolls back", async ({
+test("a failed replacement keeps the previous report until a valid CV succeeds on the same Candidate", async ({
+  page,
+}) => {
+  const cv = firstCandidate("candidate", "cv.pdf");
+  cv.latest_attempt.state = "succeeded";
+  cv.available_artifact = {
+    artifact_id: "artifact-1",
+    cv_revision_id: cv.latest_cv_revision_id,
+    generation_number: 1,
+    filename: "Alex_Example_Platform_Lead_Fabrikam.docx",
+  };
+  const oldFilename = cv.available_artifact.filename;
+  const detail = { ...position, candidates: [cv] };
+  const replacements = ["invoice.pdf", "updated-cv.pdf"];
+  let savedRevisions = 1;
+  const generationKeys: string[] = [];
+
+  await page.route("**/api/v1/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.replace("/api/v1", "");
+    if (path === "/session") return respond(route, account("Consultant"));
+    if (path === "/positions/pos") return respond(route, detail);
+    if (path === "/candidates/candidate/cv-revisions") {
+      expect(request.headers()["idempotency-key"]).toBeTruthy();
+      const body = await multipart(route);
+      expect([...body.keys()]).toEqual(["file"]);
+      const replacement = body.get("file");
+      const filename = replacements[savedRevisions - 1];
+      expect(replacement).toHaveProperty("name", filename);
+      savedRevisions += 1;
+      cv.latest_cv_revision_id = `candidate-revision-${savedRevisions}`;
+      cv.latest_cv_filename = filename;
+      return respond(
+        route,
+        {
+          candidate_id: cv.candidate_id,
+          cv_revision_id: cv.latest_cv_revision_id,
+        },
+        201
+      );
+    }
+    if (path === "/candidates/candidate/generations") {
+      expect(request.postData()).toBeNull();
+      const key = request.headers()["idempotency-key"];
+      expect(key).toBeTruthy();
+      generationKeys.push(key);
+      cv.latest_attempt = {
+        job_id: `job-${savedRevisions}`,
+        generation_number: savedRevisions,
+        cv_revision_id: cv.latest_cv_revision_id,
+        state: "queued",
+        next_attempt_at: null,
+        error_code: null,
+      };
+      const { job_id, generation_number, cv_revision_id } = cv.latest_attempt;
+      return respond(route, { job_id, generation_number, cv_revision_id }, 202);
+    }
+    if (path === "/candidates/candidate/report" && cv.available_artifact) {
+      return route.fulfill({
+        headers: {
+          "Content-Type":
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          "Content-Disposition": `attachment; filename="${cv.available_artifact.filename}"`,
+        },
+        body: "synthetic report",
+      });
+    }
+    return route.abort();
+  });
+
+  await page.goto("/positions/pos");
+  const originalCard = candidateCard(page, "cv.pdf");
+  await originalCard
+    .getByLabel("Replacement CV")
+    .setInputFiles(file("invoice.pdf"));
+  await originalCard.getByRole("button", { name: "Save replacement" }).click();
+  const invoiceCard = candidateCard(page, "invoice.pdf");
+  await expect(
+    invoiceCard.getByText(
+      "Generation 1 used an earlier CV. A newer CV is saved."
+    )
+  ).toBeVisible();
+  expect(generationKeys).toHaveLength(0);
+  detail.active_template_version_id = "v2";
+  await invoiceCard.getByRole("button", { name: "Generate again" }).click();
+  await expect(invoiceCard.getByText("Queued", { exact: true })).toBeVisible();
+  const priorReport = invoiceCard.getByRole("link", {
+    name: "Download Word report",
+  });
+  await expect(priorReport).toBeVisible();
+  await expect(
+    invoiceCard.getByText(`Generation 1 · ${oldFilename}`)
+  ).toBeVisible();
+
+  cv.latest_attempt.state = "failed";
+  cv.latest_attempt.error_code = "not_a_cv";
+  await expect(invoiceCard.getByText("Failed", { exact: true })).toBeVisible();
+  await expect(
+    invoiceCard.getByText(fullCvInstruction, { exact: true })
+  ).toBeVisible();
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    priorReport.click(),
+  ]);
+  expect(download.suggestedFilename()).toBe(oldFilename);
+
+  await invoiceCard
+    .getByLabel("Replacement CV")
+    .setInputFiles(file("updated-cv.pdf"));
+  await invoiceCard.getByRole("button", { name: "Save replacement" }).click();
+  const updatedCard = candidateCard(page, "updated-cv.pdf");
+  await expect(
+    updatedCard.getByText(
+      "Generation 2 used an earlier CV. A newer CV is saved."
+    )
+  ).toBeVisible();
+  expect(generationKeys).toHaveLength(1);
+  await updatedCard.getByRole("button", { name: "Generate again" }).click();
+  await expect(updatedCard.getByText("Queued", { exact: true })).toBeVisible();
+  expect(generationKeys[1]).not.toBe(generationKeys[0]);
+
+  cv.latest_attempt.state = "succeeded";
+  cv.available_artifact = {
+    artifact_id: "artifact-3",
+    cv_revision_id: cv.latest_cv_revision_id,
+    generation_number: 3,
+    filename: "Alex_Example_Updated_Platform_Lead_Fabrikam.docx",
+  };
+  await expect(
+    updatedCard.getByText("Succeeded", { exact: true })
+  ).toBeVisible();
+  await expect(
+    updatedCard.getByText(fullCvInstruction, { exact: true })
+  ).toHaveCount(0);
+  await expect(
+    updatedCard.getByText(`Generation 3 · ${cv.available_artifact.filename}`)
+  ).toBeVisible();
+  await expect(page.getByRole("article")).toHaveCount(1);
+});
+
+test("a Manager resolves a mapping conflict, then activates and rolls back across Positions", async ({
+  context,
   page,
 }) => {
   const review: Proposal = {
@@ -284,12 +387,55 @@ test("a Manager reloads stale mapping, confirms the choice, then activates and r
       },
     ],
   };
+  const details = new Map<string, Position>([
+    ["pos", structuredClone(position)],
+    [
+      "other",
+      {
+        ...position,
+        position_id: "other",
+        job_title: "Data Lead",
+        candidates: [],
+      },
+    ],
+  ]);
   let selected = false;
-  await page.route("**/api/v1/**", async (route) => {
+  await context.route("**/api/v1/**", async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname.replace("/api/v1", "");
     if (path === "/session") return respond(route, account("Manager"));
     if (path === "/templates") return respond(route, data);
+    const [, resource, resourceId, action] = path.split("/");
+    const detail = details.get(resourceId);
+    if (resource === "positions" && detail) {
+      if (!action) {
+        return respond(route, {
+          ...detail,
+          active_template_version_id: data.active_version_id,
+        });
+      }
+      if (action === "candidates") {
+        const body = await multipart(route);
+        expect([...body.keys()]).toEqual(["files"]);
+        expect(request.headers()["idempotency-key"]).toBeTruthy();
+        expect(data.active_version_id).toBe(
+          resourceId === "pos" ? "new" : "older"
+        );
+        const filename = resourceId === "pos" ? "platform.pdf" : "data.pdf";
+        expect(body.get("files")).toHaveProperty("name", filename);
+        const cv = firstCandidate(
+          `${resourceId}-candidate`,
+          filename,
+          resourceId
+        );
+        detail.candidates.push(cv);
+        return respond(
+          route,
+          { accepted: [acceptedFile(cv, 0)], issues: [] },
+          201
+        );
+      }
+    }
     if (path.endsWith("/mapping")) {
       if (!selected) {
         expect(request.postDataJSON().expected_revision).toBe(1);
@@ -326,6 +472,7 @@ test("a Manager reloads stale mapping, confirms the choice, then activates and r
     }
     if (path.endsWith("/activate")) {
       const id = path.split("/")[2];
+      data.active_version_id = id;
       for (const version of data.versions)
         version.is_active = version.template_version_id === id;
       return respond(
@@ -359,8 +506,24 @@ test("a Manager reloads stale mapping, confirms the choice, then activates and r
     .getByRole("listitem")
     .filter({ hasText: "new-template.docx" });
   await expect(older.getByText("Active", { exact: true })).toBeVisible();
+  const platform = await context.newPage();
+  const engineering = await context.newPage();
+  await Promise.all([
+    platform.goto("/positions/pos"),
+    engineering.goto("/positions/other"),
+  ]);
+  await platform
+    .getByLabel("Add PDF files")
+    .setInputFiles(file("platform.pdf"));
   await newer.getByRole("button", { name: "Activate" }).click();
   await expect(newer.getByText("Active", { exact: true })).toBeVisible();
+  await platform.getByRole("button", { name: "Upload PDFs" }).click();
+  await expect(candidateCard(platform, "platform.pdf")).toBeVisible();
+
+  await engineering.reload();
+  await engineering.getByLabel("Add PDF files").setInputFiles(file("data.pdf"));
   await older.getByRole("button", { name: "Activate" }).click();
   await expect(older.getByText("Active", { exact: true })).toBeVisible();
+  await engineering.getByRole("button", { name: "Upload PDFs" }).click();
+  await expect(candidateCard(engineering, "data.pdf")).toBeVisible();
 });

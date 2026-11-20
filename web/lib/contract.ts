@@ -8,7 +8,6 @@ const state = z.enum([
   "succeeded",
   "failed",
 ]);
-const warning = z.nullable(z.literal("cover_letter_partial"));
 const errorCode = z.nullable(z.string());
 
 export const issue = z.object({
@@ -45,7 +44,6 @@ const attempt = z.object({
   cv_revision_id: id,
   state,
   next_attempt_at: z.nullable(z.string()),
-  warning_code: warning,
   error_code: errorCode,
 });
 
@@ -54,7 +52,6 @@ const artifact = z.object({
   generation_number: z.int(),
   cv_revision_id: id,
   filename: z.string(),
-  warning_code: warning,
 });
 
 export const candidate = z.object({
@@ -67,16 +64,7 @@ export const candidate = z.object({
 });
 
 export const positionDetail = z.extend(positionSummary, {
-  pinned_template_version_id: z.nullable(id),
-  effective_template_version_id: z.nullable(id),
-  available_keep_label_fields: z.array(
-    z.object({
-      field_id: id,
-      label: z.string(),
-      group_path: z.array(id),
-    })
-  ),
-  keep_label_field_ids: z.array(id),
+  active_template_version_id: z.nullable(id),
   candidates: z.array(candidate),
 });
 
