@@ -72,24 +72,65 @@ def template_bytes(
     return stream.getvalue()
 
 
-def pdf_bytes(
-    variant: Literal["cv", "revised", "letter", "scan", "columns"] = "cv",
-) -> bytes:
+type CvVariant = Literal[
+    "cv",
+    "revised",
+    "letter",
+    "scan",
+    "columns",
+    "missing",
+    "sparse",
+    "combined",
+    "combined-scan",
+    "invoice",
+    "unverified",
+]
+
+_LETTER = (
+    "Application letter\nI am applying for the Platform Lead position.\n"
+    "Regards,\nAlex Example"
+)
+_CV_HEADER = "Alex Example\nExample Systems\nEngineer, 2021–Present"
+_MEMBERSHIP = "Member of the Synthetic Engineering Guild"
+_SPARSE_CV = "Curriculum Vitae\nAlex Example\nEducation\nExample Technical School"
+
+
+def _text_page(document: pymupdf.Document, text: str) -> pymupdf.Page:
+    page = document.new_page()
+    page.insert_font(fontname="Synthetic", fontbuffer=pymupdf.Font("helv").buffer)
+    page.insert_text((40, 70), text, fontname="Synthetic")
+    return page
+
+
+def _scan_page(document: pymupdf.Document, text: str) -> None:
+    with pymupdf.open() as source:
+        scanned = _text_page(source, text)
+        scan = scanned.get_pixmap(clip=pymupdf.Rect(34, 38, 272, 119))
+        document.new_page().insert_image(
+            pymupdf.Rect(30, 44, 268, 125), stream=scan.tobytes("png")
+        )
+
+
+def pdf_bytes(variant: CvVariant = "cv") -> bytes:
     with pymupdf.open() as doc:
-        page = doc.new_page()
-        page.insert_font(fontname="Synthetic", fontbuffer=pymupdf.Font("helv").buffer)
         if variant == "letter":
-            page.insert_text(
-                (40, 70),
-                "Application letter\nI am applying for the Platform Lead position.\nRegards,\nAlex Example",
-                fontname="Synthetic",
-            )
+            _text_page(doc, _LETTER)
+        elif variant == "invoice":
+            _text_page(doc, "Invoice 1001\nConsulting services\nTotal: 200")
+        elif variant == "unverified":
+            _text_page(doc, "Alex Example")
+        elif variant == "sparse":
+            _text_page(doc, _SPARSE_CV)
+        elif variant == "combined-scan":
+            _text_page(doc, _LETTER)
+            _scan_page(doc, _SPARSE_CV)
         else:
-            page.insert_text(
-                (40, 70),
-                "Alex Example\nExample Systems\nEngineer, 2021–Present",
-                fontname="Synthetic",
-            )
+            if variant == "combined":
+                _text_page(
+                    doc,
+                    "Application letter\nI am applying from London.\nRegards,\nAlex Example",
+                )
+            page = _text_page(doc, _CV_HEADER)
             if variant == "columns":
                 page.insert_text(
                     (320, 70),
@@ -97,31 +138,15 @@ def pdf_bytes(
                     fontname="Synthetic",
                 )
             else:
-                page.insert_text(
-                    (40, 140),
-                    "Member of the Synthetic Engineering Guild",
-                    fontname="Synthetic",
-                )
+                if variant != "missing":
+                    page.insert_text((40, 140), _MEMBERSHIP, fontname="Synthetic")
                 role = (
                     "Principal" if variant == "revised" else "Lead"
                 ) + " Engineer, Mar 2023–Present"
-                page = doc.new_page()
-                page.insert_font(
-                    fontname="Synthetic", fontbuffer=pymupdf.Font("helv").buffer
-                )
                 if variant == "scan":
-                    with pymupdf.open() as source:
-                        src = source.new_page(width=240, height=80)
-                        src.insert_font(
-                            fontname="Synthetic", fontbuffer=pymupdf.Font("helv").buffer
-                        )
-                        src.insert_text((6, 32), role, fontname="Synthetic")
-                        page.insert_image(
-                            pymupdf.Rect(30, 44, 268, 125),
-                            stream=src.get_pixmap().tobytes("png"),
-                        )
+                    _scan_page(doc, role)
                 else:
-                    page.insert_text((40, 70), role, fontname="Synthetic")
+                    _text_page(doc, role)
         return doc.tobytes()
 
 
@@ -134,6 +159,7 @@ def pdf_at_size(size: int) -> bytes:
 
 def template_at_size(size: int) -> bytes:
     from zipfile import ZIP_STORED, ZipFile
+
     from lxml import etree
 
     def build(padding: int) -> bytes:

@@ -16,7 +16,6 @@ from fabrikam.contracts.extraction import (
     ResultItem,
 )
 from fabrikam.contracts.render import (
-    KeepLabelField,
     PositionValues,
     RenderedReport,
     RenderError,
@@ -66,28 +65,6 @@ def build_extraction_request(
         fields=request_fields(mapping.fields),
         groups=tuple(request_group(group) for group in mapping.groups),
     )
-
-
-def keep_label_fields(mapping: TemplateMapping) -> tuple[KeepLabelField, ...]:
-    checklist: list[KeepLabelField] = []
-
-    def collect(
-        fields: tuple[Field, ...],
-        groups: tuple[RepeatGroup, ...],
-        path: tuple[str, ...],
-    ) -> None:
-        checklist.extend(
-            KeepLabelField(field_id=field.id, label=field.label, group_path=path)
-            for field in fields
-            if isinstance(field.source, CVSource)
-            and field.target is not None
-            and field.removable_block is not None
-        )
-        for group in groups:
-            collect(group.fields, group.groups, (*path, group.id))
-
-    collect(mapping.fields, mapping.groups, ())
-    return tuple(checklist)
 
 
 def _check_result(
@@ -147,7 +124,6 @@ def _remove(elements: tuple[Element, ...]) -> None:
 class Renderer:
     package: Package
     position: PositionValues
-    keep_labels: frozenset[str]
     changed_parts: set[str]
 
     def _block(self, block: BlockTarget) -> tuple[Element, ...]:
@@ -173,7 +149,7 @@ class Renderer:
                 value = getattr(self.position, field.source.key)
             elif extracted := result.fields.get(field.id):
                 value = extracted.value
-            elif field.removable_block is not None and field.id not in self.keep_labels:
+            elif field.removable_block is not None:
                 _remove(
                     tuple(
                         node(element) for element in self._block(field.removable_block)
@@ -263,17 +239,14 @@ def render_report(
     mapping: TemplateMapping,
     position: PositionValues,
     extraction: ExtractionResult,
-    keep_label_field_ids: frozenset[str],
 ) -> RenderedReport:
+    if extraction.document_kind != "cv":
+        raise RenderError("A report requires a verified CV.")
     try:
         package = Package(docx_bytes)
         check_approved(package, mapping)
-        if keep_label_field_ids - {
-            field.field_id for field in keep_label_fields(mapping)
-        }:
-            raise RenderError("The keep-label selection contains an unmapped field.")
         _check_result(extraction.root, mapping.fields, mapping.groups)
-        renderer = Renderer(package, position, keep_label_field_ids, set())
+        renderer = Renderer(package, position, set())
         renderer.prepare(mapping)
         renderer.apply(
             mapping.fields, mapping.groups, extraction.root, lambda element: element

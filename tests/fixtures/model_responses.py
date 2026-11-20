@@ -12,8 +12,13 @@ from fabrikam.contracts.model import (
     ModelResponse,
 )
 
-type CvVariant = Literal["cv", "revised", "letter", "columns", "scan"]
+from .documents import CvVariant
+
 type ProviderOutcome = ModelResponse | ModelRateLimited | ModelExecutionError
+
+
+def _text_region(page: int, last_line: int) -> dict[str, object]:
+    return {"kind": "text", "page": page, "first_line": 1, "last_line": last_line}
 
 
 def cv_response(
@@ -24,19 +29,54 @@ def cv_response(
 ) -> ModelResponse:
     result = json.loads(Path(__file__).with_name("v2-result.json").read_bytes())
     root = result["root"]
-    roles = root["groups"]["employment"][0]["groups"]["roles"]
-    if variant == "letter":
-        result["document_kind"] = "cover_letter"
-        root["fields"]["professional_membership"] = None
+    fields = root["fields"]
+    employer = root["groups"]["employment"][0]
+    roles = employer["groups"]["roles"]
+    regions: list[dict[str, object]] = [_text_region(1, 4), _text_region(2, 1)]
+    if variant in {"letter", "invoice", "unverified", "sparse", "combined-scan"}:
+        fields["professional_membership"] = None
         root["groups"]["employment"] = []
+        if variant == "invoice":
+            result["document_kind"] = "other"
+            fields["candidate_name"] = None
+            regions = []
+        elif variant == "unverified":
+            result["document_kind"] = "unknown"
+            regions = []
+        elif variant == "letter" or (variant == "combined-scan" and phase == "text"):
+            result["document_kind"] = "cover_letter"
+            regions = []
+        elif variant == "sparse":
+            regions = [_text_region(1, 4)]
+        else:
+            regions = [{"kind": "image", "page": 2, "bbox": [0, 0, 1, 1]}]
+            fields["candidate_name"]["evidence"] = [
+                {
+                    "kind": "image",
+                    "page": 2,
+                    "bbox": [0.06, 0.09, 0.20, 0.12],
+                    "transcription": "Alex Example",
+                }
+            ]
     elif variant == "columns" or (variant == "scan" and phase == "text"):
         roles.pop()
+        regions.pop()
+    elif variant == "missing":
+        fields["professional_membership"] = None
+        regions[0] = _text_region(1, 3)
+    elif variant == "combined":
+        regions = [_text_region(2, 4), _text_region(3, 1)]
+        for scope in (fields, employer["fields"], *(role["fields"] for role in roles)):
+            for value in scope.values():
+                if value:
+                    value["evidence"][0]["page"] += 1
     elif variant == "revised":
         title = roles[1]["fields"]["title"]
         title["value"] = "Principal Engineer"
         for field in roles[1]["fields"].values():
             field["evidence"][0]["quote"] = "Principal Engineer, Mar 2023–Present"
     elif variant == "scan":
+        regions[1] = {"kind": "image", "page": 2, "bbox": [0, 0, 1, 1]}
         for field in roles[1]["fields"].values():
             field["evidence"] = [
                 {
@@ -48,7 +88,8 @@ def cv_response(
             ]
     if version == "v1":
         for field in ("professional_membership", "location"):
-            del root["fields"][field]
+            del fields[field]
+    result["cv_regions"] = regions
     return ModelResponse(output_json=json.dumps(result, ensure_ascii=False))
 
 

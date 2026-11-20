@@ -13,11 +13,5 @@ class RenderedReport(ContractModel):
     candidate_name: str | None
 
 
-class KeepLabelField(ContractModel):
-    field_id: str
-    label: str
-    group_path: tuple[str, ...]
-
-
 class RenderError(ValueError):
     pass
