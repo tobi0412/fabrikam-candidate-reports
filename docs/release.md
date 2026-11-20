@@ -75,6 +75,12 @@ export WEB_IMAGE="$ACR_LOGIN_SERVER/fabrikam/web@$web_digest"
 
 ### Provision the database and migrate
 
+For an existing prototype running migration 001, stop the old API and worker
+before applying 002. An old worker could publish another non-CV report after
+the migration repairs the download pointers. Start the upgraded processes
+together after migration. Existing queued jobs keep their saved template and
+CV revision. Historical artifacts stay in PostgreSQL.
+
 On the first release, deploy the foundation. The PostgreSQL firewall starts with no allowlist entries. Set `RELEASE_IP` to the public IPv4 address of your authorized migration runner. Add a temporary rule for that address. Use the same temporary rule for migrations on later releases.
 
 ```bash

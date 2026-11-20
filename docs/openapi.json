@@ -11,7 +11,94 @@
   ],
   "paths": {
     "/session": {
+      "get": {
+        "summary": "Session Info",
+        "operationId": "session_info_api_v1_session_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Session"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Workflow error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-access": "Both",
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
       "post": {
+        "summary": "Sign In",
+        "operationId": "sign_in_api_v1_session_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$defs": {
+                  "TrimmedText": {
+                    "type": "string"
+                  }
+                },
+                "properties": {
+                  "username": {
+                    "$ref": "#/$defs/TrimmedText"
+                  },
+                  "password": {
+                    "type": "string",
+                    "minLength": 1,
+                    "title": "Password"
+                  }
+                },
+                "additionalProperties": false,
+                "type": "object",
+                "required": [
+                  "username",
+                  "password"
+                ],
+                "title": "SignIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Session"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Workflow error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
         "x-access": "Credentials",
         "security": [],
         "parameters": [
@@ -23,96 +110,26 @@
               "type": "string"
             }
           }
-        ],
+        ]
+      },
+      "delete": {
+        "summary": "Sign Out",
+        "operationId": "sign_out_api_v1_session_delete",
         "responses": {
-          "200": {
-            "description": "200 Session and cookie",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Session"
-                }
-              }
-            }
+          "204": {
+            "description": "Successful Response"
           },
           "default": {
-            "description": "Workflow error. See docs/contracts.md.",
+            "description": "Workflow error",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "code",
-                    "message"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  }
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           }
         },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SignIn"
-              }
-            }
-          }
-        }
-      },
-      "get": {
-        "x-access": "Both",
-        "security": [
-          {
-            "session": []
-          }
-        ],
-        "parameters": [],
-        "responses": {
-          "200": {
-            "description": "200 Session",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Session"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Workflow error. See docs/contracts.md.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "code",
-                    "message"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      },
-      "delete": {
         "x-access": "Both",
         "security": [
           {
@@ -128,120 +145,48 @@
               "type": "string"
             }
           }
-        ],
-        "responses": {
-          "204": {
-            "description": "204 and cleared cookie"
-          },
-          "default": {
-            "description": "Workflow error. See docs/contracts.md.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "code",
-                    "message"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
+        ]
       }
     },
     "/positions": {
       "get": {
-        "x-access": "Both",
-        "security": [
-          {
-            "session": []
-          }
-        ],
-        "parameters": [],
+        "summary": "List Positions",
+        "operationId": "list_positions_api_v1_positions_get",
         "responses": {
           "200": {
-            "description": "200 {\"positions\": PositionSummary[]}",
+            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "positions": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/PositionSummary"
-                      }
-                    }
-                  },
-                  "required": [
-                    "positions"
-                  ],
-                  "additionalProperties": false
+                  "$ref": "#/components/schemas/PositionList"
                 }
               }
             }
           },
           "default": {
-            "description": "Workflow error. See docs/contracts.md.",
+            "description": "Workflow error",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "code",
-                    "message"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  }
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           }
-        }
-      },
-      "post": {
+        },
         "x-access": "Both",
         "security": [
           {
             "session": []
           }
-        ],
-        "parameters": [
-          {
-            "in": "header",
-            "name": "Origin",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "header",
-            "name": "Idempotency-Key",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
+        ]
+      },
+      "post": {
+        "summary": "Create Position",
+        "operationId": "create_position_api_v1_positions_post",
         "responses": {
           "201": {
-            "description": "201 PositionSummary",
+            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
@@ -251,61 +196,91 @@
             }
           },
           "default": {
-            "description": "Workflow error. See docs/contracts.md.",
+            "description": "Workflow error",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "code",
-                    "message"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  }
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           }
         },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PositionValues"
-              }
-            }
-          }
-        }
-      }
-    },
-    "/positions/{id}": {
-      "get": {
-        "x-access": "Both",
-        "security": [
-          {
-            "session": []
-          }
-        ],
         "parameters": [
           {
-            "in": "path",
-            "name": "id",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          {
+            "in": "header",
+            "name": "Origin",
             "required": true,
             "schema": {
               "type": "string"
             }
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$defs": {
+                  "TrimmedText": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false,
+                "properties": {
+                  "job_title": {
+                    "$ref": "#/$defs/TrimmedText"
+                  },
+                  "hiring_company": {
+                    "$ref": "#/$defs/TrimmedText"
+                  }
+                },
+                "required": [
+                  "job_title",
+                  "hiring_company"
+                ],
+                "title": "PositionInput",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "x-access": "Both",
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/positions/{id}": {
+      "get": {
+        "summary": "Get Position",
+        "operationId": "get_position_api_v1_positions__id__get",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Id"
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "200 PositionDetail",
+            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
@@ -315,43 +290,34 @@
             }
           },
           "default": {
-            "description": "Workflow error. See docs/contracts.md.",
+            "description": "Workflow error",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "code",
-                    "message"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  }
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           }
-        }
-      },
-      "delete": {
-        "x-access": "Manager",
+        },
+        "x-access": "Both",
         "security": [
           {
             "session": []
           }
-        ],
+        ]
+      },
+      "delete": {
+        "summary": "Delete Position",
+        "operationId": "delete_position_api_v1_positions__id__delete",
         "parameters": [
           {
-            "in": "path",
             "name": "id",
+            "in": "path",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "title": "Id"
             }
           },
           {
@@ -365,133 +331,54 @@
         ],
         "responses": {
           "204": {
-            "description": "204"
+            "description": "Successful Response"
           },
           "default": {
-            "description": "Workflow error. See docs/contracts.md.",
+            "description": "Workflow error",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "code",
-                    "message"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/positions/{id}/missing-fields": {
-      "patch": {
-        "x-access": "Both",
-        "security": [
-          {
-            "session": []
-          }
-        ],
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "header",
-            "name": "Origin",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "200 PositionDetail",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PositionDetail"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Workflow error. See docs/contracts.md.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "code",
-                    "message"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  }
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           }
         },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/MissingFieldsInput"
-              }
-            }
-          }
-        }
-      }
-    },
-    "/positions/{id}/candidates": {
-      "post": {
-        "x-access": "Both",
+        "x-access": "Manager",
         "security": [
           {
             "session": []
           }
-        ],
+        ]
+      }
+    },
+    "/positions/{id}/candidates": {
+      "post": {
+        "summary": "Upload Batch",
+        "operationId": "upload_batch_api_v1_positions__id__candidates_post",
         "parameters": [
           {
-            "in": "path",
             "name": "id",
+            "in": "path",
             "required": true,
             "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "header",
-            "name": "Origin",
-            "required": true,
-            "schema": {
-              "type": "string"
+              "type": "string",
+              "title": "Id"
             }
           },
           {
             "in": "header",
             "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          {
+            "in": "header",
+            "name": "Origin",
             "required": true,
             "schema": {
               "type": "string"
@@ -500,7 +387,7 @@
         ],
         "responses": {
           "201": {
-            "description": "201 BatchResult",
+            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
@@ -510,23 +397,11 @@
             }
           },
           "default": {
-            "description": "Workflow error. See docs/contracts.md.",
+            "description": "Workflow error",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "code",
-                    "message"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  }
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -539,49 +414,49 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "expected_template_version_id": {
-                    "type": "string"
-                  },
                   "files": {
                     "type": "array",
                     "items": {
                       "type": "string",
                       "format": "binary"
-                    }
+                    },
+                    "minItems": 1
                   }
                 },
                 "required": [
-                  "expected_template_version_id",
                   "files"
                 ],
                 "additionalProperties": false
               }
             }
           }
-        }
-      }
-    },
-    "/candidates/{id}": {
-      "get": {
+        },
         "x-access": "Both",
         "security": [
           {
             "session": []
           }
-        ],
+        ]
+      }
+    },
+    "/candidates/{id}": {
+      "get": {
+        "summary": "Get Candidate",
+        "operationId": "get_candidate_api_v1_candidates__id__get",
         "parameters": [
           {
-            "in": "path",
             "name": "id",
+            "in": "path",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "title": "Id"
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "200 CandidateStatus",
+            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
@@ -591,43 +466,34 @@
             }
           },
           "default": {
-            "description": "Workflow error. See docs/contracts.md.",
+            "description": "Workflow error",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "code",
-                    "message"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  }
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           }
-        }
-      },
-      "delete": {
-        "x-access": "Manager",
+        },
+        "x-access": "Both",
         "security": [
           {
             "session": []
           }
-        ],
+        ]
+      },
+      "delete": {
+        "summary": "Delete Candidate",
+        "operationId": "delete_candidate_api_v1_candidates__id__delete",
         "parameters": [
           {
-            "in": "path",
             "name": "id",
+            "in": "path",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "title": "Id"
             }
           },
           {
@@ -641,48 +507,49 @@
         ],
         "responses": {
           "204": {
-            "description": "204"
+            "description": "Successful Response"
           },
           "default": {
-            "description": "Workflow error. See docs/contracts.md.",
+            "description": "Workflow error",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "code",
-                    "message"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  }
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           }
-        }
-      }
-    },
-    "/candidates/{id}/cv-revisions": {
-      "post": {
-        "x-access": "Both",
+        },
+        "x-access": "Manager",
         "security": [
           {
             "session": []
           }
-        ],
+        ]
+      }
+    },
+    "/candidates/{id}/cv-revisions": {
+      "post": {
+        "summary": "Replace Cv",
+        "operationId": "replace_cv_api_v1_candidates__id__cv_revisions_post",
         "parameters": [
           {
-            "in": "path",
             "name": "id",
+            "in": "path",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "title": "Id"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
             }
           },
           {
@@ -692,19 +559,11 @@
             "schema": {
               "type": "string"
             }
-          },
-          {
-            "in": "header",
-            "name": "Idempotency-Key",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
           }
         ],
         "responses": {
           "201": {
-            "description": "201 RevisionCreated",
+            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
@@ -714,23 +573,11 @@
             }
           },
           "default": {
-            "description": "Workflow error. See docs/contracts.md.",
+            "description": "Workflow error",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "code",
-                    "message"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  }
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -755,24 +602,37 @@
               }
             }
           }
-        }
-      }
-    },
-    "/candidates/{id}/generations": {
-      "post": {
+        },
         "x-access": "Both",
         "security": [
           {
             "session": []
           }
-        ],
+        ]
+      }
+    },
+    "/candidates/{id}/generations": {
+      "post": {
+        "summary": "Regenerate",
+        "operationId": "regenerate_api_v1_candidates__id__generations_post",
         "parameters": [
           {
-            "in": "path",
             "name": "id",
+            "in": "path",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "title": "Id"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
             }
           },
           {
@@ -782,19 +642,11 @@
             "schema": {
               "type": "string"
             }
-          },
-          {
-            "in": "header",
-            "name": "Idempotency-Key",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
           }
         ],
         "responses": {
           "202": {
-            "description": "202 GenerationQueued",
+            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
@@ -804,51 +656,42 @@
             }
           },
           "default": {
-            "description": "Workflow error. See docs/contracts.md.",
+            "description": "Workflow error",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "code",
-                    "message"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  }
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           }
-        }
-      }
-    },
-    "/candidates/{id}/report": {
-      "get": {
+        },
         "x-access": "Both",
         "security": [
           {
             "session": []
           }
-        ],
+        ]
+      }
+    },
+    "/candidates/{id}/report": {
+      "get": {
+        "summary": "Download Report",
+        "operationId": "download_report_api_v1_candidates__id__report_get",
         "parameters": [
           {
-            "in": "path",
             "name": "id",
+            "in": "path",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "title": "Id"
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "200 DOCX attachment",
+            "description": "Successful Response",
             "content": {
               "application/vnd.openxmlformats-officedocument.wordprocessingml.document": {
                 "schema": {
@@ -859,42 +702,31 @@
             }
           },
           "default": {
-            "description": "Workflow error. See docs/contracts.md.",
+            "description": "Workflow error",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "code",
-                    "message"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  }
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           }
-        }
-      }
-    },
-    "/templates": {
-      "get": {
-        "x-access": "Manager",
+        },
+        "x-access": "Both",
         "security": [
           {
             "session": []
           }
-        ],
-        "parameters": [],
+        ]
+      }
+    },
+    "/templates": {
+      "get": {
+        "summary": "List Templates",
+        "operationId": "list_templates_api_v1_templates_get",
         "responses": {
           "200": {
-            "description": "200 TemplateList",
+            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
@@ -904,57 +736,29 @@
             }
           },
           "default": {
-            "description": "Workflow error. See docs/contracts.md.",
+            "description": "Workflow error",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "code",
-                    "message"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  }
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           }
-        }
-      },
-      "post": {
+        },
         "x-access": "Manager",
         "security": [
           {
             "session": []
           }
-        ],
-        "parameters": [
-          {
-            "in": "header",
-            "name": "Origin",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "header",
-            "name": "Idempotency-Key",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
+        ]
+      },
+      "post": {
+        "summary": "Upload Template",
+        "operationId": "upload_template_api_v1_templates_post",
         "responses": {
           "202": {
-            "description": "202 TemplateProposal",
+            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
@@ -964,28 +768,36 @@
             }
           },
           "default": {
-            "description": "Workflow error. See docs/contracts.md.",
+            "description": "Workflow error",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "code",
-                    "message"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  }
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           }
         },
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -1005,30 +817,33 @@
               }
             }
           }
-        }
+        },
+        "x-access": "Manager",
+        "security": [
+          {
+            "session": []
+          }
+        ]
       }
     },
     "/templates/{id}": {
       "get": {
-        "x-access": "Manager",
-        "security": [
-          {
-            "session": []
-          }
-        ],
+        "summary": "Get Template",
+        "operationId": "get_template_api_v1_templates__id__get",
         "parameters": [
           {
-            "in": "path",
             "name": "id",
+            "in": "path",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "title": "Id"
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "200 TemplateProposal",
+            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
@@ -1038,45 +853,36 @@
             }
           },
           "default": {
-            "description": "Workflow error. See docs/contracts.md.",
+            "description": "Workflow error",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "code",
-                    "message"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  }
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           }
-        }
+        },
+        "x-access": "Manager",
+        "security": [
+          {
+            "session": []
+          }
+        ]
       }
     },
     "/templates/{id}/mapping": {
       "patch": {
-        "x-access": "Manager",
-        "security": [
-          {
-            "session": []
-          }
-        ],
+        "summary": "Select Target",
+        "operationId": "select_target_api_v1_templates__id__mapping_patch",
         "parameters": [
           {
-            "in": "path",
             "name": "id",
+            "in": "path",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "title": "Id"
             }
           },
           {
@@ -1090,7 +896,7 @@
         ],
         "responses": {
           "200": {
-            "description": "200 TemplateProposal",
+            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
@@ -1100,23 +906,11 @@
             }
           },
           "default": {
-            "description": "Workflow error. See docs/contracts.md.",
+            "description": "Workflow error",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "code",
-                    "message"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  }
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -1127,28 +921,56 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/MappingSelection"
+                "$defs": {
+                  "OpaqueId": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false,
+                "properties": {
+                  "expected_revision": {
+                    "minimum": 0,
+                    "title": "Expected Revision",
+                    "type": "integer"
+                  },
+                  "field_id": {
+                    "$ref": "#/$defs/OpaqueId"
+                  },
+                  "choice_id": {
+                    "$ref": "#/$defs/OpaqueId"
+                  }
+                },
+                "required": [
+                  "expected_revision",
+                  "field_id",
+                  "choice_id"
+                ],
+                "title": "MappingSelection",
+                "type": "object"
               }
             }
           }
-        }
+        },
+        "x-access": "Manager",
+        "security": [
+          {
+            "session": []
+          }
+        ]
       }
     },
     "/templates/{id}/confirm": {
       "post": {
-        "x-access": "Manager",
-        "security": [
-          {
-            "session": []
-          }
-        ],
+        "summary": "Confirm Template",
+        "operationId": "confirm_template_api_v1_templates__id__confirm_post",
         "parameters": [
           {
-            "in": "path",
             "name": "id",
+            "in": "path",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "title": "Id"
             }
           },
           {
@@ -1162,7 +984,7 @@
         ],
         "responses": {
           "200": {
-            "description": "200 TemplateVersion",
+            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
@@ -1172,23 +994,11 @@
             }
           },
           "default": {
-            "description": "Workflow error. See docs/contracts.md.",
+            "description": "Workflow error",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "code",
-                    "message"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  }
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -1199,28 +1009,43 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ConfirmTemplate"
+                "additionalProperties": false,
+                "properties": {
+                  "expected_revision": {
+                    "minimum": 0,
+                    "title": "Expected Revision",
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "expected_revision"
+                ],
+                "title": "ConfirmTemplate",
+                "type": "object"
               }
             }
           }
-        }
-      }
-    },
-    "/templates/{id}/activate": {
-      "post": {
+        },
         "x-access": "Manager",
         "security": [
           {
             "session": []
           }
-        ],
+        ]
+      }
+    },
+    "/templates/{id}/activate": {
+      "post": {
+        "summary": "Activate Template",
+        "operationId": "activate_template_api_v1_templates__id__activate_post",
         "parameters": [
           {
-            "in": "path",
             "name": "id",
+            "in": "path",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "title": "Id"
             }
           },
           {
@@ -1234,7 +1059,7 @@
         ],
         "responses": {
           "200": {
-            "description": "200 TemplateVersion",
+            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
@@ -1244,45 +1069,36 @@
             }
           },
           "default": {
-            "description": "Workflow error. See docs/contracts.md.",
+            "description": "Workflow error",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "code",
-                    "message"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  }
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           }
-        }
-      }
-    },
-    "/templates/{id}/cancel": {
-      "post": {
+        },
         "x-access": "Manager",
         "security": [
           {
             "session": []
           }
-        ],
+        ]
+      }
+    },
+    "/templates/{id}/cancel": {
+      "post": {
+        "summary": "Cancel Template",
+        "operationId": "cancel_template_api_v1_templates__id__cancel_post",
         "parameters": [
           {
-            "in": "path",
             "name": "id",
+            "in": "path",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "title": "Id"
             }
           },
           {
@@ -1296,632 +1112,125 @@
         ],
         "responses": {
           "204": {
-            "description": "204"
+            "description": "Successful Response"
           },
           "default": {
-            "description": "Workflow error. See docs/contracts.md.",
+            "description": "Workflow error",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "required": [
-                    "code",
-                    "message"
-                  ],
-                  "properties": {
-                    "code": {
-                      "type": "string"
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  }
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
           }
-        }
+        },
+        "x-access": "Manager",
+        "security": [
+          {
+            "session": []
+          }
+        ]
       }
     }
   },
   "components": {
     "schemas": {
-      "CVSource": {
-        "additionalProperties": false,
+      "AcceptedFile": {
         "properties": {
-          "kind": {
-            "const": "cv",
-            "title": "Kind",
-            "type": "string"
+          "file_index": {
+            "type": "integer",
+            "title": "File Index"
+          },
+          "candidate_id": {
+            "type": "string",
+            "title": "Candidate Id"
+          },
+          "cv_revision_id": {
+            "type": "string",
+            "title": "Cv Revision Id"
+          },
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
           }
         },
+        "type": "object",
+        "required": [
+          "file_index",
+          "candidate_id",
+          "cv_revision_id",
+          "job_id"
+        ],
+        "title": "AcceptedFile"
+      },
+      "AnalysisError": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/JobError"
+          },
+          {
+            "type": "string",
+            "const": "template_analysis_failed"
+          }
+        ]
+      },
+      "BatchResult": {
+        "properties": {
+          "accepted": {
+            "items": {
+              "$ref": "#/components/schemas/AcceptedFile"
+            },
+            "type": "array",
+            "title": "Accepted"
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/FileIssue"
+            },
+            "type": "array",
+            "title": "Issues"
+          }
+        },
+        "type": "object",
+        "required": [
+          "accepted",
+          "issues"
+        ],
+        "title": "BatchResult"
+      },
+      "CVSource": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "cv",
+            "title": "Kind"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
         "required": [
           "kind"
         ],
-        "title": "CVSource",
-        "type": "object"
-      },
-      "PositionKey": {
-        "enum": [
-          "job_title",
-          "hiring_company"
-        ],
-        "type": "string"
-      },
-      "PositionSource": {
-        "additionalProperties": false,
-        "properties": {
-          "kind": {
-            "const": "position",
-            "title": "Kind",
-            "type": "string"
-          },
-          "key": {
-            "$ref": "#/components/schemas/PositionKey"
-          }
-        },
-        "required": [
-          "kind",
-          "key"
-        ],
-        "title": "PositionSource",
-        "type": "object"
-      },
-      "ReviewField": {
-        "additionalProperties": false,
-        "properties": {
-          "field_id": {
-            "title": "Field Id",
-            "type": "string"
-          },
-          "label": {
-            "title": "Label",
-            "type": "string"
-          },
-          "description": {
-            "title": "Description",
-            "type": "string"
-          },
-          "source": {
-            "discriminator": {
-              "mapping": {
-                "cv": "#/components/schemas/CVSource",
-                "position": "#/components/schemas/PositionSource"
-              },
-              "propertyName": "kind"
-            },
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/CVSource"
-              },
-              {
-                "$ref": "#/components/schemas/PositionSource"
-              }
-            ],
-            "title": "Source"
-          },
-          "target_context": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Target Context"
-          },
-          "can_remove_line": {
-            "title": "Can Remove Line",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "field_id",
-          "label",
-          "description",
-          "source",
-          "target_context",
-          "can_remove_line"
-        ],
-        "title": "ReviewField",
-        "type": "object"
-      },
-      "ReviewGroup": {
-        "additionalProperties": false,
-        "properties": {
-          "group_id": {
-            "title": "Group Id",
-            "type": "string"
-          },
-          "context": {
-            "title": "Context",
-            "type": "string"
-          },
-          "fields": {
-            "items": {
-              "$ref": "#/components/schemas/ReviewField"
-            },
-            "title": "Fields",
-            "type": "array"
-          },
-          "groups": {
-            "items": {
-              "$ref": "#/components/schemas/ReviewGroup"
-            },
-            "title": "Groups",
-            "type": "array"
-          }
-        },
-        "required": [
-          "group_id",
-          "context",
-          "fields",
-          "groups"
-        ],
-        "title": "ReviewGroup",
-        "type": "object"
-      },
-      "ReviewRegion": {
-        "additionalProperties": false,
-        "properties": {
-          "kind": {
-            "enum": [
-              "fixed_text",
-              "comments"
-            ],
-            "title": "Kind",
-            "type": "string"
-          },
-          "context": {
-            "title": "Context",
-            "type": "string"
-          }
-        },
-        "required": [
-          "kind",
-          "context"
-        ],
-        "title": "ReviewRegion",
-        "type": "object"
-      },
-      "MappingSummary": {
-        "additionalProperties": false,
-        "properties": {
-          "fields": {
-            "items": {
-              "$ref": "#/components/schemas/ReviewField"
-            },
-            "title": "Fields",
-            "type": "array"
-          },
-          "groups": {
-            "items": {
-              "$ref": "#/components/schemas/ReviewGroup"
-            },
-            "title": "Groups",
-            "type": "array"
-          },
-          "protected_regions": {
-            "items": {
-              "$ref": "#/components/schemas/ReviewRegion"
-            },
-            "title": "Protected Regions",
-            "type": "array"
-          },
-          "candidate_name_field_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Candidate Name Field Id"
-          }
-        },
-        "required": [
-          "fields",
-          "groups",
-          "protected_regions",
-          "candidate_name_field_id"
-        ],
-        "title": "MappingSummary",
-        "type": "object"
-      },
-      "SignIn": {
-        "type": "object",
-        "properties": {
-          "username": {
-            "type": "string"
-          },
-          "password": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "username",
-          "password"
-        ],
-        "additionalProperties": false
-      },
-      "Session": {
-        "type": "object",
-        "properties": {
-          "account_id": {
-            "type": "string"
-          },
-          "username": {
-            "type": "string"
-          },
-          "role": {
-            "type": "string",
-            "enum": [
-              "Consultant",
-              "Manager"
-            ]
-          },
-          "expires_at": {
-            "type": "string",
-            "format": "date-time"
-          }
-        },
-        "required": [
-          "account_id",
-          "username",
-          "role",
-          "expires_at"
-        ],
-        "additionalProperties": false
-      },
-      "PositionValues": {
-        "type": "object",
-        "properties": {
-          "job_title": {
-            "type": "string"
-          },
-          "hiring_company": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "job_title",
-          "hiring_company"
-        ],
-        "additionalProperties": false
-      },
-      "PositionSummary": {
-        "type": "object",
-        "properties": {
-          "job_title": {
-            "type": "string"
-          },
-          "hiring_company": {
-            "type": "string"
-          },
-          "position_id": {
-            "type": "string"
-          },
-          "created_by": {
-            "type": "string"
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          }
-        },
-        "required": [
-          "job_title",
-          "hiring_company",
-          "position_id",
-          "created_by",
-          "created_at"
-        ],
-        "additionalProperties": false
-      },
-      "KeepLabelField": {
-        "type": "object",
-        "properties": {
-          "field_id": {
-            "type": "string"
-          },
-          "label": {
-            "type": "string"
-          },
-          "group_path": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        },
-        "required": [
-          "field_id",
-          "label",
-          "group_path"
-        ],
-        "additionalProperties": false
-      },
-      "PositionDetail": {
-        "type": "object",
-        "properties": {
-          "job_title": {
-            "type": "string"
-          },
-          "hiring_company": {
-            "type": "string"
-          },
-          "position_id": {
-            "type": "string"
-          },
-          "created_by": {
-            "type": "string"
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "effective_template_version_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "pinned_template_version_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "available_keep_label_fields": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/KeepLabelField"
-            }
-          },
-          "keep_label_field_ids": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "candidates": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/CandidateStatus"
-            }
-          }
-        },
-        "required": [
-          "job_title",
-          "hiring_company",
-          "position_id",
-          "created_by",
-          "created_at",
-          "effective_template_version_id",
-          "pinned_template_version_id",
-          "available_keep_label_fields",
-          "keep_label_field_ids",
-          "candidates"
-        ],
-        "additionalProperties": false
-      },
-      "MissingFieldsInput": {
-        "type": "object",
-        "properties": {
-          "expected_template_version_id": {
-            "type": "string"
-          },
-          "keep_label_field_ids": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        },
-        "required": [
-          "expected_template_version_id",
-          "keep_label_field_ids"
-        ],
-        "additionalProperties": false
-      },
-      "MappingSelection": {
-        "type": "object",
-        "properties": {
-          "expected_revision": {
-            "type": "integer"
-          },
-          "field_id": {
-            "type": "string"
-          },
-          "choice_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "expected_revision",
-          "field_id",
-          "choice_id"
-        ],
-        "additionalProperties": false
-      },
-      "ConfirmTemplate": {
-        "type": "object",
-        "properties": {
-          "expected_revision": {
-            "type": "integer"
-          }
-        },
-        "required": [
-          "expected_revision"
-        ],
-        "additionalProperties": false
-      },
-      "RevisionCreated": {
-        "type": "object",
-        "properties": {
-          "candidate_id": {
-            "type": "string"
-          },
-          "cv_revision_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "candidate_id",
-          "cv_revision_id"
-        ],
-        "additionalProperties": false
-      },
-      "GenerationQueued": {
-        "type": "object",
-        "properties": {
-          "job_id": {
-            "type": "string"
-          },
-          "cv_revision_id": {
-            "type": "string"
-          },
-          "generation_number": {
-            "type": "integer"
-          }
-        },
-        "required": [
-          "job_id",
-          "cv_revision_id",
-          "generation_number"
-        ],
-        "additionalProperties": false
-      },
-      "ReportAttempt": {
-        "type": "object",
-        "properties": {
-          "job_id": {
-            "type": "string"
-          },
-          "cv_revision_id": {
-            "type": "string"
-          },
-          "generation_number": {
-            "type": "integer"
-          },
-          "state": {
-            "type": "string",
-            "enum": [
-              "queued",
-              "running",
-              "retry_wait",
-              "succeeded",
-              "failed"
-            ]
-          },
-          "next_attempt_at": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "warning_code": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "cover_letter_partial"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "error_code": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "job_id",
-          "cv_revision_id",
-          "generation_number",
-          "state",
-          "next_attempt_at",
-          "warning_code",
-          "error_code"
-        ],
-        "additionalProperties": false
-      },
-      "ReportArtifact": {
-        "type": "object",
-        "properties": {
-          "artifact_id": {
-            "type": "string"
-          },
-          "generation_number": {
-            "type": "integer"
-          },
-          "cv_revision_id": {
-            "type": "string"
-          },
-          "filename": {
-            "type": "string"
-          },
-          "warning_code": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "cover_letter_partial"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "artifact_id",
-          "generation_number",
-          "cv_revision_id",
-          "filename",
-          "warning_code"
-        ],
-        "additionalProperties": false
+        "title": "CVSource"
       },
       "CandidateStatus": {
-        "type": "object",
         "properties": {
           "candidate_id": {
-            "type": "string"
+            "type": "string",
+            "title": "Candidate Id"
           },
           "position_id": {
-            "type": "string"
+            "type": "string",
+            "title": "Position Id"
           },
           "latest_cv_revision_id": {
-            "type": "string"
+            "type": "string",
+            "title": "Latest Cv Revision Id"
           },
           "latest_cv_filename": {
-            "type": "string"
+            "type": "string",
+            "title": "Latest Cv Filename"
           },
           "latest_attempt": {
             "$ref": "#/components/schemas/ReportAttempt"
@@ -1937,6 +1246,7 @@
             ]
           }
         },
+        "type": "object",
         "required": [
           "candidate_id",
           "position_id",
@@ -1945,63 +1255,664 @@
           "latest_attempt",
           "available_artifact"
         ],
-        "additionalProperties": false
+        "title": "CandidateStatus"
       },
-      "TemplateVersion": {
-        "type": "object",
+      "FileIssue": {
         "properties": {
-          "proposal_id": {
-            "type": "string"
+          "file_index": {
+            "type": "integer",
+            "title": "File Index"
           },
-          "template_version_id": {
-            "type": "string"
-          },
-          "filename": {
-            "type": "string"
-          },
-          "confirmed_at": {
+          "code": {
             "type": "string",
-            "format": "date-time"
-          },
-          "is_active": {
-            "type": "boolean"
+            "enum": [
+              "file_too_large",
+              "invalid_pdf"
+            ],
+            "title": "Code"
           }
         },
-        "required": [
-          "proposal_id",
-          "template_version_id",
-          "filename",
-          "confirmed_at",
-          "is_active"
-        ],
-        "additionalProperties": false
-      },
-      "TemplateProposal": {
         "type": "object",
+        "required": [
+          "file_index",
+          "code"
+        ],
+        "title": "FileIssue"
+      },
+      "GenerationQueued": {
         "properties": {
-          "proposal_id": {
-            "type": "string"
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "generation_number": {
+            "type": "integer",
+            "title": "Generation Number"
+          },
+          "cv_revision_id": {
+            "type": "string",
+            "title": "Cv Revision Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "generation_number",
+          "cv_revision_id"
+        ],
+        "title": "GenerationQueued"
+      },
+      "JobError": {
+        "type": "string",
+        "enum": [
+          "model_rate_limited",
+          "model_request_over_budget",
+          "model_call_failed",
+          "internal_error"
+        ]
+      },
+      "JobState": {
+        "type": "string",
+        "enum": [
+          "queued",
+          "running",
+          "retry_wait",
+          "succeeded",
+          "failed"
+        ]
+      },
+      "MappingIssueCode": {
+        "type": "string",
+        "enum": [
+          "ambiguous_target",
+          "target_not_found",
+          "overlapping_targets",
+          "unsupported_structure",
+          "no_removable_block"
+        ]
+      },
+      "MappingSummary": {
+        "properties": {
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewField"
+            },
+            "type": "array",
+            "title": "Fields"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewGroup"
+            },
+            "type": "array",
+            "title": "Groups"
+          },
+          "protected_regions": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewRegion"
+            },
+            "type": "array",
+            "title": "Protected Regions"
+          },
+          "candidate_name_field_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Name Field Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "fields",
+          "groups",
+          "protected_regions",
+          "candidate_name_field_id"
+        ],
+        "title": "MappingSummary"
+      },
+      "PositionDetail": {
+        "properties": {
+          "position_id": {
+            "type": "string",
+            "title": "Position Id"
+          },
+          "job_title": {
+            "type": "string",
+            "title": "Job Title"
+          },
+          "hiring_company": {
+            "type": "string",
+            "title": "Hiring Company"
+          },
+          "created_by": {
+            "type": "string",
+            "title": "Created By"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "active_template_version_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Template Version Id"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/CandidateStatus"
+            },
+            "type": "array",
+            "title": "Candidates"
+          }
+        },
+        "type": "object",
+        "required": [
+          "position_id",
+          "job_title",
+          "hiring_company",
+          "created_by",
+          "created_at",
+          "active_template_version_id",
+          "candidates"
+        ],
+        "title": "PositionDetail"
+      },
+      "PositionKey": {
+        "type": "string",
+        "enum": [
+          "job_title",
+          "hiring_company"
+        ]
+      },
+      "PositionList": {
+        "properties": {
+          "positions": {
+            "items": {
+              "$ref": "#/components/schemas/PositionSummary"
+            },
+            "type": "array",
+            "title": "Positions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "positions"
+        ],
+        "title": "PositionList"
+      },
+      "PositionSource": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "position",
+            "title": "Kind"
+          },
+          "key": {
+            "$ref": "#/components/schemas/PositionKey"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "key"
+        ],
+        "title": "PositionSource"
+      },
+      "PositionSummary": {
+        "properties": {
+          "position_id": {
+            "type": "string",
+            "title": "Position Id"
+          },
+          "job_title": {
+            "type": "string",
+            "title": "Job Title"
+          },
+          "hiring_company": {
+            "type": "string",
+            "title": "Hiring Company"
+          },
+          "created_by": {
+            "type": "string",
+            "title": "Created By"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "position_id",
+          "job_title",
+          "hiring_company",
+          "created_by",
+          "created_at"
+        ],
+        "title": "PositionSummary"
+      },
+      "ReportArtifact": {
+        "properties": {
+          "artifact_id": {
+            "type": "string",
+            "title": "Artifact Id"
+          },
+          "generation_number": {
+            "type": "integer",
+            "title": "Generation Number"
+          },
+          "cv_revision_id": {
+            "type": "string",
+            "title": "Cv Revision Id"
           },
           "filename": {
-            "type": "string"
+            "type": "string",
+            "title": "Filename"
+          }
+        },
+        "type": "object",
+        "required": [
+          "artifact_id",
+          "generation_number",
+          "cv_revision_id",
+          "filename"
+        ],
+        "title": "ReportArtifact"
+      },
+      "ReportAttempt": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "generation_number": {
+            "type": "integer",
+            "title": "Generation Number"
+          },
+          "cv_revision_id": {
+            "type": "string",
+            "title": "Cv Revision Id"
+          },
+          "state": {
+            "$ref": "#/components/schemas/JobState"
+          },
+          "next_attempt_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Attempt At"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "generation_number",
+          "cv_revision_id",
+          "state",
+          "next_attempt_at",
+          "error_code"
+        ],
+        "title": "ReportAttempt"
+      },
+      "ReportError": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/JobError"
+          },
+          {
+            "type": "string",
+            "enum": [
+              "invalid_extraction_result",
+              "report_render_failed",
+              "not_a_cv"
+            ]
+          }
+        ]
+      },
+      "ReviewChoice": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "context": {
+            "type": "string",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "context"
+        ],
+        "title": "ReviewChoice"
+      },
+      "ReviewField": {
+        "properties": {
+          "field_id": {
+            "type": "string",
+            "title": "Field Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CVSource"
+              },
+              {
+                "$ref": "#/components/schemas/PositionSource"
+              }
+            ],
+            "title": "Source",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "cv": "#/components/schemas/CVSource",
+                "position": "#/components/schemas/PositionSource"
+              }
+            }
+          },
+          "target_context": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Context"
+          },
+          "can_remove_line": {
+            "type": "boolean",
+            "title": "Can Remove Line"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "field_id",
+          "label",
+          "description",
+          "source",
+          "target_context",
+          "can_remove_line"
+        ],
+        "title": "ReviewField"
+      },
+      "ReviewGroup": {
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "title": "Group Id"
+          },
+          "context": {
+            "type": "string",
+            "title": "Context"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewField"
+            },
+            "type": "array",
+            "title": "Fields"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewGroup"
+            },
+            "type": "array",
+            "title": "Groups"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "group_id",
+          "context",
+          "fields",
+          "groups"
+        ],
+        "title": "ReviewGroup"
+      },
+      "ReviewIssue": {
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/MappingIssueCode"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "warning",
+              "blocking"
+            ],
+            "title": "Severity"
+          },
+          "field_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Field Id"
+          },
+          "group_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group Id"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location"
+          },
+          "choices": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewChoice"
+            },
+            "type": "array",
+            "title": "Choices"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "message",
+          "severity",
+          "field_id",
+          "group_id",
+          "location",
+          "choices"
+        ],
+        "title": "ReviewIssue"
+      },
+      "ReviewRegion": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "fixed_text",
+              "comments"
+            ],
+            "title": "Kind"
+          },
+          "context": {
+            "type": "string",
+            "title": "Context"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "context"
+        ],
+        "title": "ReviewRegion"
+      },
+      "RevisionCreated": {
+        "properties": {
+          "candidate_id": {
+            "type": "string",
+            "title": "Candidate Id"
+          },
+          "cv_revision_id": {
+            "type": "string",
+            "title": "Cv Revision Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "candidate_id",
+          "cv_revision_id"
+        ],
+        "title": "RevisionCreated"
+      },
+      "Role": {
+        "type": "string",
+        "enum": [
+          "Consultant",
+          "Manager"
+        ]
+      },
+      "Session": {
+        "properties": {
+          "account_id": {
+            "type": "string",
+            "title": "Account Id"
+          },
+          "username": {
+            "type": "string",
+            "title": "Username"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "expires_at": {
+            "type": "string",
+            "title": "Expires At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "account_id",
+          "username",
+          "role",
+          "expires_at"
+        ],
+        "title": "Session"
+      },
+      "TemplateList": {
+        "properties": {
+          "active_version_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Version Id"
+          },
+          "proposals": {
+            "items": {
+              "$ref": "#/components/schemas/TemplateProposal"
+            },
+            "type": "array",
+            "title": "Proposals"
+          },
+          "versions": {
+            "items": {
+              "$ref": "#/components/schemas/TemplateVersion"
+            },
+            "type": "array",
+            "title": "Versions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "active_version_id",
+          "proposals",
+          "versions"
+        ],
+        "title": "TemplateList"
+      },
+      "TemplateProposal": {
+        "properties": {
+          "proposal_id": {
+            "type": "string",
+            "title": "Proposal Id"
+          },
+          "filename": {
+            "type": "string",
+            "title": "Filename"
           },
           "revision": {
-            "type": "integer"
+            "type": "integer",
+            "title": "Revision"
           },
           "analysis_job_id": {
-            "type": "string"
+            "type": "string",
+            "title": "Analysis Job Id"
           },
           "analysis_state": {
             "anyOf": [
               {
-                "type": "string",
-                "enum": [
-                  "queued",
-                  "running",
-                  "retry_wait",
-                  "succeeded",
-                  "failed"
-                ]
+                "$ref": "#/components/schemas/JobState"
               },
               {
                 "type": "null"
@@ -2011,18 +1922,18 @@
           "next_attempt_at": {
             "anyOf": [
               {
-                "type": "string",
-                "format": "date-time"
+                "type": "string"
               },
               {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Next Attempt At"
           },
           "error_code": {
             "anyOf": [
               {
-                "type": "string"
+                "$ref": "#/components/schemas/AnalysisError"
               },
               {
                 "type": "null"
@@ -2036,7 +1947,8 @@
               "reviewable",
               "confirmed",
               "canceled"
-            ]
+            ],
+            "title": "Review State"
           },
           "confirmed_version_id": {
             "anyOf": [
@@ -2046,7 +1958,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Confirmed Version Id"
           },
           "mapping": {
             "anyOf": [
@@ -2059,86 +1972,14 @@
             ]
           },
           "issues": {
-            "type": "array",
             "items": {
-              "type": "object",
-              "properties": {
-                "code": {
-                  "type": "string"
-                },
-                "message": {
-                  "type": "string"
-                },
-                "severity": {
-                  "type": "string",
-                  "enum": [
-                    "warning",
-                    "blocking"
-                  ]
-                },
-                "field_id": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "group_id": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "location": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "choices": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "properties": {
-                      "id": {
-                        "type": "string"
-                      },
-                      "context": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "id",
-                      "context"
-                    ],
-                    "additionalProperties": false
-                  }
-                }
-              },
-              "required": [
-                "code",
-                "message",
-                "severity",
-                "field_id",
-                "group_id",
-                "location",
-                "choices"
-              ],
-              "additionalProperties": false
-            }
+              "$ref": "#/components/schemas/ReviewIssue"
+            },
+            "type": "array",
+            "title": "Issues"
           }
         },
+        "type": "object",
         "required": [
           "proposal_id",
           "filename",
@@ -2152,96 +1993,55 @@
           "mapping",
           "issues"
         ],
-        "additionalProperties": false
+        "title": "TemplateProposal"
       },
-      "TemplateList": {
-        "type": "object",
+      "TemplateVersion": {
         "properties": {
-          "active_version_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
+          "template_version_id": {
+            "type": "string",
+            "title": "Template Version Id"
           },
-          "versions": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/TemplateVersion"
-            }
+          "proposal_id": {
+            "type": "string",
+            "title": "Proposal Id"
           },
-          "proposals": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/TemplateProposal"
-            }
+          "filename": {
+            "type": "string",
+            "title": "Filename"
+          },
+          "confirmed_at": {
+            "type": "string",
+            "title": "Confirmed At"
+          },
+          "is_active": {
+            "type": "boolean",
+            "title": "Is Active"
           }
         },
-        "required": [
-          "active_version_id",
-          "versions",
-          "proposals"
-        ],
-        "additionalProperties": false
-      },
-      "BatchResult": {
         "type": "object",
-        "properties": {
-          "accepted": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "file_index": {
-                  "type": "integer"
-                },
-                "candidate_id": {
-                  "type": "string"
-                },
-                "cv_revision_id": {
-                  "type": "string"
-                },
-                "job_id": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "file_index",
-                "candidate_id",
-                "cv_revision_id",
-                "job_id"
-              ],
-              "additionalProperties": false
-            }
-          },
-          "issues": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "file_index": {
-                  "type": "integer"
-                },
-                "code": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "file_index",
-                "code"
-              ],
-              "additionalProperties": false
-            }
-          }
-        },
         "required": [
-          "accepted",
-          "issues"
+          "template_version_id",
+          "proposal_id",
+          "filename",
+          "confirmed_at",
+          "is_active"
         ],
-        "additionalProperties": false
+        "title": "TemplateVersion"
+      },
+      "Error": {
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
       }
     },
     "securitySchemes": {

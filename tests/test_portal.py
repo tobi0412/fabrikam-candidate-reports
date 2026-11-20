@@ -1339,17 +1339,4 @@ def test_generated_openapi_matches_workflow_operations() -> None:
     assert "active_template_version_id" in schemas["PositionDetail"]["properties"]
     for model in ("ReportAttempt", "ReportArtifact"):
         assert "warning_code" not in schemas[model]["properties"]
-    expected = json.loads(Path("docs/openapi.json").read_text())["paths"]
-    assert generated["paths"].keys() == expected.keys()
-    for path, methods in expected.items():
-        assert generated["paths"][path].keys() == methods.keys()
-        for method, definition in methods.items():
-            actual = generated["paths"][path][method]
-            assert actual["x-access"] == definition["x-access"]
-            assert {p["name"] for p in actual.get("parameters", [])} == {
-                p["name"] for p in definition.get("parameters", [])
-            }
-            assert actual.get("requestBody", {}).get("content", {}).keys() == (
-                definition.get("requestBody", {}).get("content", {}).keys()
-            )
-            assert actual["responses"].keys() == definition["responses"].keys()
+    assert generated == json.loads(Path("docs/openapi.json").read_text())
