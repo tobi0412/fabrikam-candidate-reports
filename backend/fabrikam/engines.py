@@ -3,7 +3,7 @@ from typing import Protocol
 from fabrikam import docx, extraction
 from fabrikam.contracts.extraction import ExtractionRequest, ExtractionResult
 from fabrikam.contracts.model import ModelExecutor
-from fabrikam.contracts.render import KeepLabelField, PositionValues, RenderedReport
+from fabrikam.contracts.render import PositionValues, RenderedReport
 from fabrikam.contracts.word import MappingReview, MappingSummary, TemplateMapping
 
 
@@ -21,9 +21,6 @@ class WordEngine(Protocol):
     def validate_approved_mapping(
         self, docx_bytes: bytes, mapping: TemplateMapping
     ) -> None: ...
-    def keep_label_fields(
-        self, mapping: TemplateMapping
-    ) -> tuple[KeepLabelField, ...]: ...
     def build_extraction_request(
         self, template_version_id: str, mapping: TemplateMapping
     ) -> ExtractionRequest: ...
@@ -33,7 +30,6 @@ class WordEngine(Protocol):
         mapping: TemplateMapping,
         position: PositionValues,
         extraction: ExtractionResult,
-        keep_label_field_ids: frozenset[str],
     ) -> RenderedReport: ...
 
 

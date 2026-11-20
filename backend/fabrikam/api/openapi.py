@@ -30,10 +30,7 @@ def transport(
         media = "multipart/form-data"
         file_schema = {"type": "string", "format": "binary"}
         properties = (
-            {
-                "expected_template_version_id": {"type": "string", "minLength": 1},
-                "files": {"type": "array", "items": file_schema, "minItems": 1},
-            }
+            {"files": {"type": "array", "items": file_schema, "minItems": 1}}
             if body == "batch"
             else {"file": file_schema}
         )

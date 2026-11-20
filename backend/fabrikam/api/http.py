@@ -76,11 +76,6 @@ class PositionInput(Input):
     hiring_company: TrimmedText
 
 
-class MissingFields(Input):
-    expected_template_version_id: OpaqueId
-    keep_label_field_ids: list[OpaqueId]
-
-
 class ConfirmTemplate(Input):
     expected_revision: int = Field(ge=0)
 
@@ -145,7 +140,7 @@ class UploadParser(MultiPartParser):
 @asynccontextmanager
 async def read_uploads(
     request: Request, *, batch: bool, extension: str
-) -> AsyncIterator[tuple[str, list["Upload"]]]:
+) -> AsyncIterator[list["Upload"]]:
     options = require_media(request, b"multipart/form-data")
     if not options.get(b"boundary"):
         raise malformed()
@@ -169,20 +164,9 @@ async def read_uploads(
             for name, value in parts
             if name == field and isinstance(value, UploadFile)
         ]
-        if not batch:
-            if len(parts) != 1 or len(files) != 1:
-                raise invalid()
-            yield "", [await read_file(files[0], extension)]
-            return
-        versions = [
-            value for name, value in parts if name == "expected_template_version_id"
-        ]
-        if not files or len(versions) != 1 or len(parts) != len(files) + 1:
+        if not files or len(parts) != len(files) or (not batch and len(files) != 1):
             raise invalid()
-        version = versions[0]
-        if not isinstance(version, str) or not version.strip() or "\x00" in version:
-            raise invalid()
-        yield version, [await read_file(file, extension) for file in files]
+        yield [await read_file(file, extension) for file in files]
     finally:
         await form.close()
 

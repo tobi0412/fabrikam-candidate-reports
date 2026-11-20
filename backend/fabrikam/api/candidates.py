@@ -12,7 +12,6 @@ from fabrikam.api.dependencies import Both, Database, Manager, PortalConfig
 from fabrikam.api.http import (
     ApiError,
     HttpData,
-    MissingFields,
     PositionInput,
     Submission,
     Upload,
@@ -67,28 +66,13 @@ async def candidate(connection: Connection, candidate_id: str) -> DictRow:
     return row
 
 
-def effective(row: DictRow, expected: str | None = None) -> str:
-    version_id = row["effective_version_id"]
+def active_version(row: DictRow) -> str:
+    version_id = row["active_version_id"]
     if version_id is None:
         raise ApiError(
             409, "no_active_template", "A Manager must activate a template first."
         )
-    if expected is not None and expected != version_id:
-        raise ApiError(
-            409,
-            "template_version_changed",
-            "Review the current template checklist.",
-            effective_template_version_id=version_id,
-        )
     return version_id
-
-
-async def ensure_pinned(connection: Connection, row: DictRow, version_id: str) -> None:
-    if row["pinned_version_id"] is None:
-        await connection.execute(
-            "UPDATE positions SET pinned_version_id = %s WHERE id = %s",
-            (version_id, row["id"]),
-        )
 
 
 async def validated_upload(
@@ -143,8 +127,8 @@ async def enqueue_report(
     await connection.execute(
         """
         INSERT INTO jobs (id, candidate_id, cv_revision_id, version_id, generation_number,
-                          job_title, hiring_company, keep_label_field_ids, created_at)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                          job_title, hiring_company, created_at)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
         """,
         (
             job_id,
@@ -154,7 +138,6 @@ async def enqueue_report(
             generation,
             position_row["job_title"],
             position_row["hiring_company"],
-            position_row["keep_label_field_ids"] or [],
             now,
         ),
     )
@@ -222,42 +205,6 @@ async def get_position(
         )
 
 
-@router.patch(
-    "/positions/{id}/missing-fields",
-    response_model=PositionDetail,
-    openapi_extra=transport(MissingFields),
-)
-async def set_missing_fields(
-    id: str, request: Request, _: Both, connection: Database
-) -> Response:
-    await position(connection, id)
-    body = await read_json(request, MissingFields)
-    async with connection.transaction():
-        await write_lock(connection)
-        row = await position(connection, id)
-        version_id = effective(row, body.expected_template_version_id)
-        available = [field["field_id"] for field in row["checklist"]]
-        selected = set(body.keep_label_field_ids)
-        if len(selected) != len(body.keep_label_field_ids) or not selected.issubset(
-            available
-        ):
-            raise ApiError(
-                422,
-                "invalid_keep_label_fields",
-                "Select only fields from this checklist.",
-            )
-        ordered = [field_id for field_id in available if field_id in selected]
-        await connection.execute(
-            """
-            INSERT INTO position_checklists (position_id, version_id, field_ids) VALUES (%s, %s, %s)
-            ON CONFLICT (position_id, version_id) DO UPDATE SET field_ids = EXCLUDED.field_ids
-            """,
-            (id, version_id, ordered),
-        )
-        row["keep_label_field_ids"] = ordered
-        return JSONResponse(await position_detail(connection, row))
-
-
 @router.post(
     "/positions/{id}/candidates",
     status_code=201,
@@ -268,23 +215,20 @@ async def upload_batch(
     id: str, request: Request, session: Both, config: PortalConfig, connection: Database
 ) -> JSONResponse:
     await position(connection, id)
-    async with read_uploads(request, batch=True, extension="pdf") as (
-        expected,
-        uploads,
-    ):
+    async with read_uploads(request, batch=True, extension="pdf") as uploads:
         repeat = submission(
             request,
             session,
             "position.batch",
             id,
-            (expected, [upload.fingerprint_parts() for upload in uploads]),
+            [upload.fingerprint_parts() for upload in uploads],
         )
         async with connection.transaction():
             await write_lock(connection)
             row = await position(connection, id)
             if saved := await repeat.replay(connection, config.clock()):
                 return reply(saved)
-            version_id = effective(row, expected)
+            version_id = active_version(row)
             accepted: list[HttpData] = []
             issues: list[HttpData] = []
             resources = [id]
@@ -330,7 +274,6 @@ async def upload_batch(
                 raise ApiError(
                     422, "invalid_batch", "No PDFs could be accepted.", issues=issues
                 )
-            await ensure_pinned(connection, row, version_id)
             return reply(
                 await repeat.remember(
                     connection,
@@ -363,7 +306,7 @@ async def replace_cv(
     id: str, request: Request, session: Both, config: PortalConfig, connection: Database
 ) -> JSONResponse:
     await candidate(connection, id)
-    async with read_uploads(request, batch=False, extension="pdf") as (_, (upload,)):
+    async with read_uploads(request, batch=False, extension="pdf") as (upload,):
         repeat = submission(
             request, session, "candidate.replace_cv", id, upload.fingerprint_parts()
         )
@@ -410,8 +353,7 @@ async def regenerate(
         if saved := await repeat.replay(connection, config.clock()):
             return reply(saved)
         row = await position(connection, record["position_id"])
-        version_id = effective(row)
-        await ensure_pinned(connection, row, version_id)
+        version_id = active_version(row)
         current = await fetch(
             connection,
             "SELECT max(generation_number) AS number FROM jobs WHERE candidate_id = %s",
