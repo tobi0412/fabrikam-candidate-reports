@@ -1,0 +1,250 @@
+import base64
+import json
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
+from typing import Literal
+
+import httpx
+import pymupdf
+import pytest
+from fabrikam.contracts.model import (
+    ModelExecutionError,
+    ModelImage,
+    ModelRateLimited,
+    ModelRequest,
+)
+from fabrikam.model import AzureOpenAIProvider
+
+_NOW = datetime(2026, 11, 20, 19, 30, tzinfo=UTC)
+
+
+def _request(
+    purpose: Literal["template_analysis", "cv_extraction"] = "cv_extraction",
+    images: tuple[ModelImage, ...] = (),
+) -> ModelRequest:
+    return ModelRequest(
+        purpose=purpose,
+        system_prompt="Respond with the requested data.",
+        input_text="Synthetic data",
+        images=images,
+        response_schema={
+            "type": "object",
+            "properties": {"synthetic_field": {"type": "string"}},
+        },
+        max_output_tokens=250,
+    )
+
+
+def _image(width: int = 850, height: int = 1120, page: int = 2) -> ModelImage:
+    with pymupdf.open() as pdf:
+        png = pdf.new_page(width=width, height=height).get_pixmap().tobytes("png")
+    return ModelImage(page=page, png_bytes=png)
+
+
+def _provider(transport: httpx.MockTransport) -> AzureOpenAIProvider:
+    return AzureOpenAIProvider(
+        endpoint="https://azure-model.example.test",
+        deployment="example-deployment",
+        api_key="example-test-key",
+        transport=transport,
+        clock=lambda: _NOW,
+    )
+
+
+@pytest.mark.parametrize("purpose", ["template_analysis", "cv_extraction"])
+async def test_sends_schema_and_multimodal_payload_once(
+    purpose: Literal["template_analysis", "cv_extraction"],
+) -> None:
+    image = _image()
+    model_request = _request(purpose, (image,) if purpose == "cv_extraction" else ())
+    requests: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"content": '{"synthetic_field":"value"}'},
+                    }
+                ]
+            },
+        )
+
+    provider = _provider(httpx.MockTransport(handle))
+    result = await provider.send(model_request)
+    assert json.loads(result.output_json) == {"synthetic_field": "value"}
+    (request,) = requests
+    assert request.method == "POST"
+    assert request.url == "https://azure-model.example.test/openai/v1/chat/completions"
+    header = "-".join(("api", "key"))  # noqa: FLY002
+    assert request.headers[header] == "example-test-key"
+    payload = json.loads(request.content)
+    assert payload["model"] == "example-deployment"
+    assert payload["response_format"] == {"type": "json_object"}
+    assert payload["max_completion_tokens"] == 250
+    system, user = payload["messages"]
+    assert "synthetic_field" in system["content"]
+    if purpose == "cv_extraction":
+        text, heading, attachment = user["content"]
+        assert text == {"type": "text", "text": "Synthetic data"}
+        assert heading == {"type": "text", "text": "PDF page 2 (image)"}
+        assert attachment["type"] == "image_url"
+        assert attachment["image_url"]["detail"] == "high"
+        uri = attachment["image_url"]["url"]
+        assert uri.startswith("data:image/png;base64,")
+        assert base64.b64decode(uri.split(",", 1)[1]) == image.png_bytes
+    else:
+        assert user["content"] == "Synthetic data"
+
+
+def test_estimate_counts_schema_prompt_and_all_images() -> None:
+    def unexpected(request: httpx.Request) -> httpx.Response:
+        pytest.fail("Estimating tokens must not contact the provider")
+
+    provider = _provider(httpx.MockTransport(unexpected))
+    plain = _request()
+    text_tokens = provider.estimate_input_tokens(plain)
+    assert (
+        provider.estimate_input_tokens(
+            plain.model_copy(update={"max_output_tokens": 500})
+        )
+        == text_tokens
+    )
+    assert (
+        provider.estimate_input_tokens(
+            plain.model_copy(update={"system_prompt": "large prompt " * 100})
+        )
+        > text_tokens
+    )
+    assert (
+        provider.estimate_input_tokens(
+            plain.model_copy(update={"input_text": "large input " * 100})
+        )
+        > text_tokens
+    )
+    schema_tokens = provider.estimate_input_tokens(
+        plain.model_copy(
+            update={"response_schema": {"description": "large description " * 100}}
+        )
+    )
+    assert schema_tokens > text_tokens
+    image = _image()
+    with_image = provider.estimate_input_tokens(_request(images=(image,)))
+    multi_image = provider.estimate_input_tokens(
+        _request(images=(image, image.model_copy(update={"page": 4})))
+    )
+    assert with_image - text_tokens >= 85 + 170 * 4
+    assert multi_image - with_image == with_image - text_tokens
+
+
+@pytest.mark.parametrize(
+    ("header", "delay"),
+    [
+        ("0", 0),
+        (" 35 ", 35),
+        ("1.5", 1.5),
+        (format_datetime(_NOW + timedelta(seconds=90), usegmt=True), 90),
+        (format_datetime(_NOW - timedelta(seconds=90), usegmt=True), 0),
+        (None, None),
+        ("-1", None),
+        ("NaN", None),
+        ("1e2", None),
+        ("20 Nov 2026 19:31:00 +0000", None),
+        ("9999999999999999999999999999999", None),
+        ("invalid", None),
+    ],
+)
+async def test_429_uses_provider_retry_after_without_retrying(
+    header: str | None, delay: float | None
+) -> None:
+    calls = 0
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            429,
+            headers={"Retry-After": header} if header is not None else None,
+            content=b"synthetic raw provider body",
+        )
+
+    provider = _provider(httpx.MockTransport(handle))
+    with pytest.raises(ModelRateLimited, match="^model_rate_limited$") as error:
+        await provider.send(_request())
+    assert calls == 1
+    assert error.value.rejected_at == _NOW
+    assert error.value.retry_not_before == (
+        _NOW + timedelta(seconds=delay) if delay is not None else None
+    )
+
+
+@pytest.mark.parametrize(
+    ("status", "payload"),
+    [
+        (403, {"error": "synthetic raw provider body"}),
+        (500, {"error": "synthetic raw provider body"}),
+        (307, {}),
+        (200, {"choices": []}),
+        (
+            200,
+            {
+                "choices": [
+                    {"finish_reason": "length", "message": {"content": "{partial"}}
+                ]
+            },
+        ),
+        (
+            200,
+            {
+                "choices": [
+                    {"finish_reason": "content_filter", "message": {"content": None}}
+                ]
+            },
+        ),
+    ],
+)
+async def test_provider_failures_are_typed_and_sanitized(
+    status: int, payload: dict[str, object], caplog: pytest.LogCaptureFixture
+) -> None:
+    history: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        history.append(request)
+        return httpx.Response(
+            status, headers={"location": "https://redirect.example.test"}, json=payload
+        )
+
+    provider = _provider(httpx.MockTransport(handle))
+    with pytest.raises(ModelExecutionError, match="^model_call_failed$") as error:
+        await provider.send(_request())
+    assert error.value.code == "model_call_failed"
+    assert len(history) == 1
+    assert "synthetic raw provider body" not in caplog.text
+
+
+async def test_transport_error_is_typed() -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("synthetic raw transport error", request=request)
+
+    provider = _provider(httpx.MockTransport(handle))
+    with pytest.raises(ModelExecutionError, match="^model_call_failed$"):
+        await provider.send(_request())
+
+
+@pytest.mark.parametrize("invalid", ["output", "page", "duplicate"])
+async def test_invalid_request_fails_before_send(invalid: str) -> None:
+    def unexpected(request: httpx.Request) -> httpx.Response:
+        pytest.fail("An invalid request must not contact the provider")
+
+    image = _image(page=0 if invalid == "page" else 2)
+    request = _request(images=(image, image) if invalid == "duplicate" else (image,))
+    if invalid == "output":
+        request = request.model_copy(update={"max_output_tokens": 0})
+    provider = _provider(httpx.MockTransport(unexpected))
+    with pytest.raises(ModelExecutionError, match="^model_call_failed$"):
+        provider.estimate_input_tokens(request)
+    with pytest.raises(ModelExecutionError, match="^model_call_failed$"):
+        await provider.send(request)

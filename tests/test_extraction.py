@@ -1,0 +1,433 @@
+import json
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from io import BytesIO
+from pathlib import Path
+from typing import Literal
+
+import pymupdf
+import pytest
+from fabrikam.contracts.extraction import (
+    ExtractionError,
+    ExtractionRequest,
+    ExtractionResult,
+    ImageEvidence,
+    RequestedField,
+    RequestedGroup,
+)
+from fabrikam.contracts.model import (
+    ModelProvider,
+    ModelRateLimited,
+    ModelRequest,
+    ModelResponse,
+)
+from fabrikam.contracts.uploads import UploadFormatError
+from fabrikam.extraction import extract_cv, validate_pdf_upload
+
+from tests.fixtures.documents import pdf_bytes
+from tests.fixtures.model_responses import CvVariant, ScriptedModelProvider, cv_response
+
+
+@dataclass
+class _Executor:
+    provider: ModelProvider
+
+    async def execute(self, request: ModelRequest) -> ModelResponse:
+        return await self.provider.send(request)
+
+
+def _request(version: Literal["v1", "v2"] = "v2") -> ExtractionRequest:
+    fields = (
+        RequestedField(
+            id="candidate_name", description="Full name shown on the document"
+        ),
+    )
+    if version == "v2":
+        fields += (
+            RequestedField(
+                id="professional_membership",
+                description="Name of the professional organization",
+            ),
+            RequestedField(id="location", description="Candidate's stated location"),
+        )
+    return ExtractionRequest(
+        template_version_id=version,
+        fields=fields,
+        groups=(
+            RequestedGroup(
+                id="employment",
+                fields=(RequestedField(id="employer", description="Employer name"),),
+                groups=(
+                    RequestedGroup(
+                        id="roles",
+                        fields=(
+                            RequestedField(
+                                id="title", description="Title at the employer"
+                            ),
+                            RequestedField(
+                                id="dates", description="Date range as written"
+                            ),
+                        ),
+                        groups=(),
+                    ),
+                ),
+            ),
+        ),
+    )
+
+
+@pytest.mark.parametrize("variant", ["cv", "revised", "columns", "letter"])
+async def test_text_extraction(variant: CvVariant) -> None:
+    provider = ScriptedModelProvider(cv_response(variant))
+    result = await extract_cv(
+        pdf_bytes(variant), _request(), executor=_Executor(provider)
+    )
+    assert result == ExtractionResult.model_validate_json(
+        cv_response(variant).output_json
+    )
+    assert len(provider.requests) == 1
+    call = provider.requests[0]
+    assert call.purpose == "cv_extraction"
+    assert not call.images
+    schema = json.dumps(call.response_schema)
+    assert "Name of the professional organization" in schema
+    assert '"assignment_title"' not in schema
+    if variant == "columns":
+        assert call.input_text.splitlines()[1:] == [
+            "Alex Example",
+            "Example Systems",
+            "Engineer, 2021–Present",
+            "Member of the Synthetic Engineering Guild",
+        ]
+    if variant == "cv":
+        expected = Path("tests/fixtures/v2-result.json").read_bytes()
+        assert result == ExtractionResult.model_validate_json(expected)
+
+
+async def test_v1_has_its_own_schema_and_mapped_fields() -> None:
+    provider = ScriptedModelProvider(cv_response(version="v1"))
+    result = await extract_cv(pdf_bytes(), _request("v1"), executor=_Executor(provider))
+    assert set(result.root.fields) == {"candidate_name"}
+    assert "professional_membership" not in json.dumps(
+        provider.requests[0].response_schema
+    )
+
+
+async def test_scan_fallback_keeps_text_and_same_employer_tree() -> None:
+    provider = ScriptedModelProvider(
+        cv_response("scan"), cv_response("scan", phase="image")
+    )
+    result = await extract_cv(
+        pdf_bytes("scan"), _request(), executor=_Executor(provider)
+    )
+    text_call, image_call = provider.requests
+    assert not text_call.images
+    (image,) = image_call.images
+    assert image.page == 2
+    with pymupdf.open(stream=image.png_bytes) as png:
+        assert png[0].rect.height > 800
+    assert image_call.input_text.startswith(text_call.input_text)
+    validated_text = ExtractionResult.model_validate_json(
+        cv_response("scan").output_json
+    )
+    assert validated_text.model_dump_json() in image_call.input_text
+    (employer,) = result.root.groups["employment"]
+    assert len(employer.groups["roles"]) == 2
+    title = employer.groups["roles"][1].fields["title"]
+    assert title is not None
+    (entry,) = title.evidence
+    assert isinstance(entry, ImageEvidence)
+    assert entry.page == 2
+    assert entry.bbox == (0.05, 0.05, 0.45, 0.20)
+    assert title.value == "Lead Engineer"
+    assert result.root.fields == validated_text.root.fields
+
+
+def _simple_pdf(*page_lines: str) -> bytes:
+    with pymupdf.open() as pdf:
+        for lines in page_lines:
+            page = pdf.new_page()
+            page.insert_font(
+                fontname="Synthetic", fontbuffer=pymupdf.Font("helv").buffer
+            )
+            page.insert_text((40, 70), lines, fontname="Synthetic")
+        return pdf.tobytes()
+
+
+def _empty_result() -> ModelResponse:
+    return ModelResponse(
+        output_json='{"document_kind":"unknown","root":{"fields":{},"groups":{}}}'
+    )
+
+
+@pytest.mark.parametrize("unusable", ["", "––", "(cid:85)"])
+async def test_no_usable_text_uses_images_only(unusable: str) -> None:
+    provider = ScriptedModelProvider(_empty_result())
+    result = await extract_cv(
+        _simple_pdf(unusable), _request(), executor=_Executor(provider)
+    )
+    (call,) = provider.requests
+    assert [image.page for image in call.images] == [1]
+    assert result.document_kind == "unknown"
+    assert result.root.groups["employment"] == ()
+
+
+async def test_text_overlaid_in_distinct_blocks_falls_back() -> None:
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((40, 70), "Example Systems", fontsize=20)
+        page.insert_text((60, 63), "Another company", fontsize=8)
+        source = pdf.tobytes()
+    provider = ScriptedModelProvider(_empty_result())
+    await extract_cv(source, _request(), executor=_Executor(provider))
+    assert [image.page for image in provider.requests[0].images] == [1]
+
+
+async def test_page_wide_heading_does_not_split_column_reading_order() -> None:
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        for position, line in [
+            ((40, 70), "Synthetic work history and professional memberships"),
+            ((320, 90), "Right column entry"),
+            ((40, 200), "Second left entry"),
+            ((40, 90), "First left entry"),
+        ]:
+            page.insert_text(position, line, fontsize=12)
+        source = pdf.tobytes()
+    provider = ScriptedModelProvider(_empty_result())
+    await extract_cv(source, _request(), executor=_Executor(provider))
+    assert provider.requests[0].input_text.splitlines()[1:] == [
+        "Synthetic work history and professional memberships",
+        "First left entry",
+        "Second left entry",
+        "Right column entry",
+    ]
+
+
+async def test_unknown_document_keeps_nfc_matched_value() -> None:
+    raw = {
+        "document_kind": "unknown",
+        "root": {
+            "fields": {
+                "candidate_name": {
+                    "value": "Jose\u0301 Example",
+                    "evidence": [
+                        {"kind": "text", "page": 1, "quote": "Jose\u0301   Example"}
+                    ],
+                },
+                "location": {
+                    "value": "London",
+                    "evidence": [{"kind": "text", "page": 1, "quote": "London"}],
+                },
+            },
+            "groups": {},
+        },
+    }
+    provider = ScriptedModelProvider(ModelResponse(output_json=json.dumps(raw)))
+    result = await extract_cv(
+        _simple_pdf("José Example\nLondonderry"),
+        _request(),
+        executor=_Executor(provider),
+    )
+    assert result.document_kind == "unknown"
+    assert result.root.fields["candidate_name"] is not None
+    assert result.root.fields["location"] is None
+
+
+@pytest.mark.parametrize("variant", [b"", b"not a PDF", b"\x89PNG\r\n\x1a\n"])
+async def test_invalid_pdf_never_reaches_model(
+    variant: bytes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    provider = ScriptedModelProvider()
+    with pytest.raises(UploadFormatError, match="^invalid_pdf$"):
+        validate_pdf_upload(variant)
+    with pytest.raises(UploadFormatError, match="^invalid_pdf$"):
+        await extract_cv(variant, _request(), executor=_Executor(provider))
+    assert not provider.requests
+    assert capsys.readouterr() == ("", "")
+
+
+def test_pdf_upload_accepts_images_but_rejects_password_lock() -> None:
+    validate_pdf_upload(pdf_bytes("scan"))
+    validate_pdf_upload(_simple_pdf(""))
+    with pymupdf.open(stream=pdf_bytes()) as document:
+        destination = BytesIO()
+        document.save(
+            destination,
+            encryption=pymupdf.PDF_ENCRYPT_AES_256,
+            owner_pw="synthetic-owner",
+            user_pw="synthetic-user",
+        )
+    with pytest.raises(UploadFormatError, match="^invalid_pdf$"):
+        validate_pdf_upload(destination.getvalue())
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        [],
+        [
+            {
+                "kind": "text",
+                "page": 1,
+                "quote": "Member of the Synthetic Engineering Guild",
+            }
+        ],
+        [{"kind": "text", "page": "1", "quote": "Alex Example"}],
+        [{"kind": "unsupported", "page": 1}, None, 7],
+    ],
+)
+async def test_unsupported_value_is_null(evidence: list[object]) -> None:
+    raw = json.loads(cv_response().output_json)
+    raw["root"]["fields"]["location"] = {"value": "London", "evidence": evidence}
+    provider = ScriptedModelProvider(ModelResponse(output_json=json.dumps(raw)))
+    result = await extract_cv(pdf_bytes(), _request(), executor=_Executor(provider))
+    assert result.root.fields["location"] is None
+    assert result.root.fields["candidate_name"] is not None
+
+
+async def test_invalid_page_keeps_valid_dates_and_drops_only_invalid_entries() -> None:
+    raw = json.loads(cv_response().output_json)
+    roles = raw["root"]["groups"]["employment"][0]["groups"]["roles"]
+    last = roles[1]["fields"]
+    last["title"]["evidence"][0]["page"] = 1
+    last["dates"]["evidence"].append(
+        {"kind": "text", "page": 0, "quote": "Mar 2023–Present"}
+    )
+    provider = ScriptedModelProvider(ModelResponse(output_json=json.dumps(raw)))
+    result = await extract_cv(pdf_bytes(), _request(), executor=_Executor(provider))
+    role = result.root.groups["employment"][0].groups["roles"][1]
+    assert role.fields["title"] is None
+    dates = role.fields["dates"]
+    assert dates is not None
+    assert dates.value == "Mar 2023–Present"
+    assert [entry.page for entry in dates.evidence] == [2]
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"page": 1},
+        {"page": 3},
+        {"bbox": [0.05, 0.05, 1.2, 0.20]},
+        {"bbox": [0.05, 0.30, 0.45, 0.20]},
+        {"bbox": [0.05, 0.05, float("inf"), 0.20]},
+        {"transcription": " "},
+        {"transcription": "Mar 2023–Present"},
+    ],
+)
+async def test_invalid_image_reference_leaves_only_supported_role_facts(
+    patch: dict[str, object],
+) -> None:
+    raw = json.loads(cv_response("scan", phase="image").output_json)
+    fields = raw["root"]["groups"]["employment"][0]["groups"]["roles"][1]["fields"]
+    fields["title"]["evidence"][0].update(patch)
+    provider = ScriptedModelProvider(
+        cv_response("scan"), ModelResponse(output_json=json.dumps(raw))
+    )
+    result = await extract_cv(
+        pdf_bytes("scan"), _request(), executor=_Executor(provider)
+    )
+    role = result.root.groups["employment"][0].groups["roles"][1]
+    assert role.fields["title"] is None
+    assert role.fields["dates"] is not None
+    assert result.root.fields["candidate_name"] is not None
+
+
+async def test_missing_keys_are_filled_and_empty_repeated_items_are_omitted() -> None:
+    raw = json.loads(cv_response().output_json)
+    del raw["root"]["fields"]["location"]
+    employment = raw["root"]["groups"]["employment"]
+    del employment[0]["groups"]["roles"]
+    employment.append(
+        {"fields": {"employer": {"value": " ", "evidence": []}}, "groups": {}}
+    )
+    provider = ScriptedModelProvider(ModelResponse(output_json=json.dumps(raw)))
+    result = await extract_cv(pdf_bytes(), _request(), executor=_Executor(provider))
+    assert result.root.fields["location"] is None
+    (employer,) = result.root.groups["employment"]
+    assert employer.groups["roles"] == ()
+
+
+@pytest.mark.parametrize(
+    "failure", ["unknown_field", "wrong_nesting", "malformed", "bad_value", "bad_json"]
+)
+async def test_invalid_result_structure_is_rejected(failure: str) -> None:
+    raw = json.loads(cv_response(version="v1").output_json)
+    if failure == "unknown_field":
+        raw["root"]["fields"]["location"] = None
+    elif failure == "wrong_nesting":
+        raw["root"]["groups"]["roles"] = []
+    elif failure == "malformed":
+        raw["root"]["groups"]["employment"] = {}
+    elif failure == "bad_value":
+        raw["root"]["fields"]["candidate_name"]["value"] = 9
+    output = "private unfinished output" if failure == "bad_json" else json.dumps(raw)
+    provider = ScriptedModelProvider(ModelResponse(output_json=output))
+    with pytest.raises(ExtractionError, match="^invalid_extraction_result$"):
+        await extract_cv(pdf_bytes(), _request("v1"), executor=_Executor(provider))
+
+
+async def test_context_rejects_other_employers_role_and_restores_source_order() -> None:
+    def fact(value: str, quote: str) -> dict[str, object]:
+        return {
+            "value": value,
+            "evidence": [{"kind": "text", "page": 1, "quote": quote}],
+        }
+
+    def role(title: str, dates: str, line: str) -> dict[str, object]:
+        return {
+            "fields": {"title": fact(title, line), "dates": fact(dates, line)},
+            "groups": {},
+        }
+
+    first = "2021–Present, Engineer"
+    second = "2020–Present, Architect"
+    # Candidate membership and semantic group ownership are separate checks.
+    wrong = role("Architect", "2020–Present", second)
+    raw = {
+        "document_kind": "cv",
+        "root": {
+            "fields": {},
+            "groups": {
+                "employment": [
+                    {
+                        "fields": {
+                            "employer": fact("Second Company", "Second Company")
+                        },
+                        "groups": {"roles": [wrong]},
+                    },
+                    {
+                        "fields": {"employer": fact("First Company", "First Company")},
+                        "groups": {
+                            "roles": [role("Engineer", "2021–Present", first), wrong]
+                        },
+                    },
+                ]
+            },
+        },
+    }
+    source = _simple_pdf("First Company\n" + first + "\nSecond Company\n" + second)
+    provider = ScriptedModelProvider(ModelResponse(output_json=json.dumps(raw)))
+    result = await extract_cv(source, _request(), executor=_Executor(provider))
+    first_employer, second_employer = result.root.groups["employment"]
+    assert first_employer.fields["employer"].value == "First Company"
+    assert second_employer.fields["employer"].value == "Second Company"
+    (first_role,) = first_employer.groups["roles"]
+    assert first_role.fields["title"].value == "Engineer"
+    assert first_role.fields["dates"].value == "2021–Present"
+
+
+async def test_incomplete_image_response_cannot_drop_supported_text() -> None:
+    provider = ScriptedModelProvider(cv_response("scan"), _empty_result())
+    with pytest.raises(ExtractionError, match="^invalid_extraction_result$"):
+        await extract_cv(pdf_bytes("scan"), _request(), executor=_Executor(provider))
+
+
+async def test_429_from_image_call_preserves_retry_metadata_for_worker() -> None:
+    error = ModelRateLimited(datetime(2026, 11, 20, tzinfo=UTC))
+    provider = ScriptedModelProvider(cv_response("scan"), error)
+    with pytest.raises(ModelRateLimited) as raised:
+        await extract_cv(pdf_bytes("scan"), _request(), executor=_Executor(provider))
+    assert raised.value is error
+    assert len(provider.requests) == 2
