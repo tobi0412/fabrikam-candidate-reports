@@ -12,8 +12,8 @@ the migrations there. Azure Database for PostgreSQL is for hosted evaluation.
 
 Use synthetic documents and deterministic model responses for automated checks.
 Use both supplied Word templates and the six supplied PDFs for local validation.
-The prototype policies in the decision log apply during implementation. Record
-any client answer and its effect before changing a policy. [Decision log](../DECISIONS.md)
+Implement the delivery rules confirmed in writing and the decisions Fabrikam
+delegated. [Decision log](../DECISIONS.md)
 
 ## Shared contracts
 
@@ -47,13 +47,10 @@ Use Argon2id and opaque revocable PostgreSQL sessions. Use `HttpOnly` cookies
 and `Secure` cookies when hosted. Enforce same-origin checks on browser
 mutations. Validate PDF and DOCX contents and apply the
 [15 MiB per-file limit](contracts.md#upload-size-limit).
-Return a clear conflict when generation requires an active template and none
-is available. Pin the version, allocate the generation number, and persist the
-snapshot in a single transaction. Updating a CV revision leaves existing jobs
-and outputs readable according to the generation rules. Keep-label settings
-belong to a template version. Compare the version the Consultant saw with the
-effective version before saving a checklist or batch.
-[Effective template contract](contracts.md#effective-template-and-checklist)
+Resolve the active version, allocate the generation number, and save the
+snapshot in the enqueue transaction. Return a conflict when no template is
+active. Updating a CV revision leaves existing jobs and CV reports readable.
+[Active template contract](contracts.md#active-template-at-enqueue)
 
 Apply the 24-hour request key contract to Position creation, batch CV upload,
 replacement CV upload, regeneration, and template upload.
@@ -68,9 +65,10 @@ the transaction that writes an attempt's result or retry state.
 denied template mutations, deletions, and unauthorized downloads. Cover the
 [upload size boundary](../SPEC.md#upload-size-limit) and
 [mixed and all-invalid batches](../SPEC.md#batch-cv-uploads). Tests also cover
-[template changes before submission](../SPEC.md#template-changes-before-submission),
+[activation and rollback](../SPEC.md#active-template-at-generation),
+[non-CV rejection](../SPEC.md#documents-that-are-not-cvs),
 [replacement and regeneration](../SPEC.md#replacement-cvs-and-regeneration),
-prior downloads surviving failed reruns, and deletion during a job. Use a stub
+and deletion during a job. Use a stub
 model to verify [whole-job replay and claim replacement](../SPEC.md#worker-recovery-and-retry)
 after a worker restart. Verify replay after a later call returns HTTP 429.
 Run the [shared model budget cases](../SPEC.md#shared-model-budget) against
@@ -86,6 +84,9 @@ concurrent submissions, lost responses, conflicts, expiration, and deletion
 with the [request deduplication cases](../SPEC.md#request-deduplication).
 Run the [API fixture sequences](contracts.md#api-fixture-sequences) and the
 [cross-branch acceptance cases](contracts.md#acceptance-cases-across-branches).
+For an existing prototype database, run the update against its existing data.
+Verify that the latest successful CV report is still downloadable if an
+earlier prototype build had published a non-CV artifact.
 
 ### Word template interpretation and rendering
 
@@ -99,12 +100,12 @@ choices that pass the Word locator and overlap checks, with section or paragraph
 context. Revalidate the mapping against the original DOCX after a selection.
 
 `render_report` receives the original Word bytes, approved mapping, Position
-values, extracted values, and keep-label IDs. Apply deterministic replacements
-to a copy of the package. Replace split-run text without flattening the paragraph.
+values and verified CV extraction. Apply deterministic replacements to a copy
+of the package. Replace split-run text without flattening the paragraph.
 Clone original paragraphs or table rows for nested repeated items. Preserve
-headers, footers, styles, tab stops, Comments, and fixed wording. Omit a missing
-labeled line by default. Keep the label and blank the value when the policy
-includes its ID.
+headers, footers, styles, tab stops, Comments, and fixed wording. Remove a
+missing field's mapped removable line. For an inline target, keep the label
+and blank its value. Use the mapping's rule across Positions.
 
 **Acceptance.** Generate synthetic DOCX fixtures at test time. Prove that a
 split-run placeholder renders with its surrounding formatting intact, that two
@@ -131,8 +132,8 @@ through normalization. Send page images for pages whose text fails quality
 checks through the worker's model executor. Parse structured responses with strict Pydantic v2 models. Verify quoted
 text against the relevant page and validate image evidence references against
 the submitted page and region. Keep unsupported facts missing. Return the
-document kind and supported values for the worker to apply the cover-letter
-policy.
+document kind and supported values. The worker rejects non-CVs and unverified
+document types before rendering or saving an artifact.
 
 **Acceptance.** Stub model calls in tests. An unseen field in the mapping reaches
 the request and can appear in the result. Tests cover wrapped text, multi-column
@@ -147,12 +148,10 @@ tests. Build a strict TypeScript client from the shared HTTP contract using
 synthetic responses during UI development. Serve the UI and API on one browser
 origin. Implement sign-in, Position list and detail, batch upload, Candidate
 status, CV replacement, regeneration, and Word download. Show Manager template
-review, activation, and deletion controls. Show the cover-letter warning and
-replacement action, and show retry state.
+review, activation, and deletion controls. Show retry state and a clear
+request to replace a rejected document with the full CV.
 For a mixed batch, show accepted Candidates in the Position and keep the
 rejected files and their errors visible so the Consultant can retry those files.
-On `template_version_changed`, retain the selected PDFs and reload the
-checklist. Ask the Consultant to review the new fields before resubmitting.
 After a replacement CV is saved, show the saved revision and **Generate again**.
 Show the latest attempt and the available download beside the saved revision.
 Use one request key per submission for the five operations that require it.
@@ -200,12 +199,12 @@ release, rollback, and the actual Azure resources and cost assumptions.
    The portal uses test adapters and synthetic API responses during development.
    Start hosting once the process commands and migrations are available.
 5. Integrate the Word and extraction packages into the worker and run the
-   complete flow through the API and portal against PostgreSQL. Generate a
-   report with a second synthetic template that requests a new CV field. The
-   change must work with the same application build. Assert that the new value
-   appears in the downloaded Word file and that its evidence remains traceable.
+   complete flow through the API and portal against local PostgreSQL. Activate
+   a second synthetic template on an existing Position and generate again.
+   Verify that the new field appears in the download with traceable evidence
+   and that the change works in the same app build.
 6. Validate locally against the two supplied Word templates and six PDFs. Open
    the Word outputs to check the career blocks, confidentiality wording, and
-   Comments. Include batch progress, a replacement CV, an application letter,
-   and template rollback in the smoke run. Use the provisioned model for this
+   Comments. Include batch progress, a replacement CV, rejection of an
+   application letter, and template rollback in the smoke run. Use the provisioned model for this
    targeted check.
