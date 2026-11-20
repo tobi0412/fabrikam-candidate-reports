@@ -1,0 +1,192 @@
+# Release Fabrikam Candidate Reports
+
+Build from an integrated commit that contains the portal, worker, model adapter, document engine, and migrations. Use synthetic Word and PDF fixtures for smoke tests. Keep local reference materials, CVs, reports, database dumps, and credentials outside the build context and release record.
+
+## Build the images
+
+Install Docker with BuildKit and Compose. Run the build from the repository root. The commands use a temporary checkout of the committed release files, so local environment files and untracked inputs stay outside the context. The backend image serves FastAPI by default. Use the same image for migrations, account setup, and the worker.
+
+```bash
+RELEASE_SHA=$(git rev-parse HEAD)
+export RELEASE_SHA
+(
+  set -euo pipefail
+  context=$(mktemp -d)
+  trap 'rm -rf "$context"' EXIT
+  git archive "$RELEASE_SHA" .dockerignore Dockerfile.backend Dockerfile.web \
+    pyproject.toml uv.lock backend/fabrikam web | tar -xf - -C "$context"
+  docker build --platform linux/amd64 -f "$context/Dockerfile.backend" \
+    -t fabrikam-backend:local "$context"
+  docker build --platform linux/amd64 -f "$context/Dockerfile.web" \
+    -t fabrikam-web:local "$context"
+)
+```
+
+Azure Container Apps requires Linux AMD64 images. Use an AMD64 builder or enable AMD64 emulation on an ARM host. [Container requirements](https://learn.microsoft.com/en-us/azure/container-apps/containers)
+
+## Run against local PostgreSQL
+
+Keep the same `LOCAL_DB_PASSWORD` for the lifetime of the Compose database volume. The hex value can be embedded in the local connection URI. Run the migration before starting the API and worker.
+
+```bash
+export LOCAL_DB_PASSWORD=$(openssl rand -hex 24)
+docker compose up -d --wait db
+docker compose run --rm api python -m fabrikam.migrations
+docker compose run --rm api python -m fabrikam.accounts demo-manager Manager
+docker compose run --rm api python -m fabrikam.accounts demo-consultant Consultant
+docker compose up -d web
+```
+
+Enter the synthetic account passwords at the prompts. Export `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`, and `AZURE_OPENAI_API_KEY` through your secret manager to try generation with the provisioned model. Start the worker with `docker compose up -d worker`. For automated generation checks, use the integration suite with its injected model provider and dedicated PostgreSQL database.
+
+Open `http://localhost:3000` and sign in with both roles. Check that `GET /api/v1/session` through the same origin returns HTTP 401 without a session. Verify that the Consultant receives HTTP 403 from `GET /api/v1/templates` and that the Manager can open the template list. Run `docker compose ps` to check that the worker stays up and the API and database have no published host ports. Stop these services with `docker compose down`. The PostgreSQL volume retains the accounts and test data.
+
+## Prepare the Azure release
+
+Use Bash, Azure CLI, Docker, and `psql`. Use an authorized resource group in the target Azure subscription. Set the following environment variables before deploying.
+
+| Variables                                                         | Values                                                                                                             |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `AZURE_RG`, `AZURE_REGION`                                        | Target resource group and region. Use the same region for the foundation and apps.                                 |
+| `ACA_ENVIRONMENT`, `PORTAL_NAME`, `WORKER_NAME`                   | Consumption environment name and two distinct Container App names.                                                 |
+| `POSTGRES_NAME`, `POSTGRES_ADMIN`                                 | Globally unique Flexible Server name and bootstrap administrator login.                                            |
+| `ACR_NAME`, `ACR_LOGIN_SERVER`, `ACR_PULL_IDENTITY_ID`            | Existing private Azure Container Registry, its login server, and the resource ID of a user-assigned pull identity. |
+| `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`                | Endpoint and deployment supplied for the evaluation.                                                               |
+| `POSTGRES_ADMIN_PASSWORD`, `DATABASE_URL`, `AZURE_OPENAI_API_KEY` | Secret values supplied by the operator. The Bicep parameter files read these from the process environment.         |
+
+Give the pull identity permission to read both image repositories and enable ARM audience authentication on the registry. Authenticate your build client with push permission using `az acr login --name "$ACR_NAME"`. Keep shell tracing and Azure CLI debug output off when using secret values. Container Apps passes the database URI to the API and worker through `secretRef`, and passes the model credential to the worker. If you rotate a secret without changing the image or app template, restart the active revisions that use that secret. [Managed identity for image pulls](https://learn.microsoft.com/en-us/azure/container-apps/managed-identity-image-pull)
+
+Tag and push the images you built from the integrated commit. Resolve the registry digests and record both image references with the release SHA. Keep the previous known-good pair available for rollback.
+
+```bash
+docker tag fabrikam-backend:local "$ACR_LOGIN_SERVER/fabrikam/backend:$RELEASE_SHA"
+docker tag fabrikam-web:local "$ACR_LOGIN_SERVER/fabrikam/web:$RELEASE_SHA"
+docker push "$ACR_LOGIN_SERVER/fabrikam/backend:$RELEASE_SHA"
+docker push "$ACR_LOGIN_SERVER/fabrikam/web:$RELEASE_SHA"
+
+backend_digest=$(az acr repository show --name "$ACR_NAME" \
+  --image "fabrikam/backend:$RELEASE_SHA" --query digest -o tsv)
+web_digest=$(az acr repository show --name "$ACR_NAME" \
+  --image "fabrikam/web:$RELEASE_SHA" --query digest -o tsv)
+[[ $backend_digest == sha256:* && $web_digest == sha256:* ]] || exit 1
+export BACKEND_IMAGE="$ACR_LOGIN_SERVER/fabrikam/backend@$backend_digest"
+export WEB_IMAGE="$ACR_LOGIN_SERVER/fabrikam/web@$web_digest"
+```
+
+### Provision the database and migrate
+
+On the first release, deploy the foundation. The PostgreSQL firewall starts with no allowlist entries. Set `RELEASE_IP` to the public IPv4 address of your authorized migration runner. Add a temporary rule for that address. Use the same temporary rule for migrations on later releases.
+
+```bash
+az deployment group create --resource-group "$AZURE_RG" \
+  --parameters infra/foundation.bicepparam --output none
+
+postgres_host=$(az postgres flexible-server show --resource-group "$AZURE_RG" \
+  --name "$POSTGRES_NAME" --query fullyQualifiedDomainName -o tsv)
+az postgres flexible-server firewall-rule create --resource-group "$AZURE_RG" \
+  --name "$POSTGRES_NAME" --rule-name release-runner \
+  --start-ip-address "$RELEASE_IP" --end-ip-address "$RELEASE_IP" --output none
+```
+
+Connect as the PostgreSQL administrator using `psql "host=$postgres_host dbname=fabrikam user=$POSTGRES_ADMIN sslmode=require"`. On the first release, create a separate login for the application and grant it access to the application schema. Use the password prompt.
+
+```sql
+CREATE ROLE fabrikam_app LOGIN;
+\password fabrikam_app
+GRANT CONNECT ON DATABASE fabrikam TO fabrikam_app;
+GRANT USAGE, CREATE ON SCHEMA public TO fabrikam_app;
+\quit
+```
+
+Load the `fabrikam_app` connection URI into `DATABASE_URL` from the secret manager. Use the Flexible Server host, URL-encode the password, and include `sslmode=require`. Run the migration with the exact backend image for the release. For updates, record the UTC time immediately before the migration and verify that the new schema supports the previously deployed API and worker during the rollout. If the versions cannot share the new schema, stop both apps before migrating and use a maintenance window. The previous images can resume only with a compatible schema.
+
+```bash
+docker run --rm --env DATABASE_URL "$BACKEND_IMAGE" python -m fabrikam.migrations
+```
+
+On the first release, provision the named demo accounts. Collect the passwords interactively and share them through the approved credential channel.
+
+```bash
+docker run --rm -it --env DATABASE_URL "$BACKEND_IMAGE" \
+  python -m fabrikam.accounts demo-manager Manager
+docker run --rm -it --env DATABASE_URL "$BACKEND_IMAGE" \
+  python -m fabrikam.accounts demo-consultant Consultant
+```
+
+Remove the temporary firewall rule after the migration and account setup, including when either step fails.
+
+```bash
+az postgres flexible-server firewall-rule delete --resource-group "$AZURE_RG" \
+  --name "$POSTGRES_NAME" --rule-name release-runner --yes --output none
+```
+
+### Allow app egress and release
+
+On the first release, deploy both apps in bootstrap mode. Their containers stay idle and both apps have ingress disabled. This makes their outbound addresses available before the worker tries to connect to PostgreSQL.
+
+```bash
+BOOTSTRAP=true az deployment group create --resource-group "$AZURE_RG" \
+  --parameters infra/apps.bicepparam --output none
+```
+
+Fetch the outbound addresses of both apps. Create one firewall rule per unique address. Use the same procedure if egress changes. Run this block in Bash so a failed Azure CLI command stops reconciliation.
+
+```bash
+(
+  set -euo pipefail
+  portal_ips=$(az containerapp show --resource-group "$AZURE_RG" --name "$PORTAL_NAME" \
+    --query 'properties.outboundIpAddresses[]' -o tsv)
+  worker_ips=$(az containerapp show --resource-group "$AZURE_RG" --name "$WORKER_NAME" \
+    --query 'properties.outboundIpAddresses[]' -o tsv)
+  if [[ -z $portal_ips || -z $worker_ips ]]; then
+    printf '%s\n' 'Azure has not reported outbound IPs for both apps.' >&2
+    exit 1
+  fi
+  printf '%s\n' "$portal_ips" "$worker_ips" | sort -u | while IFS= read -r ip; do
+    if [[ $ip == 0.0.0.0 || ! $ip =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+      printf '%s\n' 'Azure reported an invalid outbound IPv4 address.' >&2
+      exit 1
+    fi
+    az postgres flexible-server firewall-rule create --resource-group "$AZURE_RG" \
+      --name "$POSTGRES_NAME" --rule-name "aca-${ip//./-}" \
+      --start-ip-address "$ip" --end-ip-address "$ip" --output none
+  done
+)
+```
+
+Deploy both release images with bootstrap disabled. This starts the worker and enables public HTTPS on Next.js port 3000. Next.js forwards API requests to FastAPI on the shared loopback interface. The worker has no ingress.
+
+```bash
+BOOTSTRAP=false az deployment group create --resource-group "$AZURE_RG" \
+  --parameters infra/apps.bicepparam --output none
+
+portal_fqdn=$(az containerapp show --resource-group "$AZURE_RG" --name "$PORTAL_NAME" \
+  --query properties.configuration.ingress.fqdn -o tsv)
+printf 'Portal URL https://%s\n' "$portal_fqdn"
+```
+
+Check the current outbound IPs again after the rollout. Add any new addresses and confirm database access through the smoke test. Then remove obsolete `aca-` rules by name with `az postgres flexible-server firewall-rule delete`. Keep the allowlist scoped to the two apps' current outbound IPs. The public ingress address is separate from the egress allowlist. [Container Apps networking](https://learn.microsoft.com/en-us/azure/container-apps/networking) · [PostgreSQL firewall rules](https://learn.microsoft.com/en-us/azure/postgresql/flexible-server/security-firewall-rules)
+
+### Verify the hosted release
+
+1. Open the portal over HTTPS. Confirm an unauthenticated `GET /api/v1/session` returns HTTP 401. Sign in as the Manager and Consultant in separate browser sessions. Check that cookies use `Secure` and `HttpOnly`.
+2. Verify that a Consultant gets HTTP 403 from `GET /api/v1/templates`. Verify that a request to change state with a mismatched `Origin` gets HTTP 403.
+3. As the Manager, upload a synthetic Word template, review the proposal, confirm the mapping, and activate the version.
+4. As the Consultant, create a synthetic Position, upload a synthetic PDF, and wait for the job to succeed. Download the Word report. Open it and check the synthetic candidate values, assignment title, and saved formatting.
+5. Check `az containerapp show` for both apps. Confirm the deployed revisions reference the recorded image digests and the worker has no ingress. Record the resource names, portal URL, release SHA, image digests, migration time, smoke results, and cost assumptions. Keep credentials, cookies, raw uploads, and reports out of the release record.
+
+Create the synthetic inputs with `template_bytes()` and `pdf_bytes()` from `tests/fixtures/documents.py`. [Fixture variants and expected Word output](contracts.md#synthetic-fixtures-and-expected-results)
+
+### Roll back application images
+
+1. Check the schema against the known-good release. If compatible, set `BACKEND_IMAGE` and `WEB_IMAGE` to the previous digest pair and run the apps deployment with `BOOTSTRAP=false`. Keep the currently valid secret references and credentials.
+2. Verify the active revisions, both roles, and a synthetic report download. The worker uses its database lock and claim tokens to recover interrupted work.
+3. If the schema is incompatible, stop the portal and worker. Restore PostgreSQL to a separate server at the recorded pre-migration point. Allowlist only the current app egress IPs and a temporary verification runner. Verify the restored schema, then deploy the known-good images with the restored server's TLS connection URI. Recovery forfeits writes made after the restore point. Retain the original server until you reconcile those writes and authorize cleanup. [PostgreSQL point-in-time restore](https://learn.microsoft.com/en-us/azure/postgresql/flexible-server/concepts-backup-restore)
+
+### Check resources and costs
+
+The foundation creates one Container Apps environment and one PostgreSQL Flexible Server with a database. The apps template creates the HTTPS portal and the worker. The registry, its pull identity, and the Azure OpenAI resource already exist. Verify the resource inventory in the target subscription and record their actual names after release.
+
+The portal scales from zero to one replica with 0.5 vCPU and 1 GiB per replica across both containers. The worker polls PostgreSQL with one replica at 0.5 vCPU and 1 GiB. The Consumption grants are shared with other usage on the subscription. At active billing rates, the worker alone reaches the monthly CPU and memory grants in 100 hours. Check actual billed usage, including idle billing, before leaving it running. [Container Apps billing](https://learn.microsoft.com/en-us/azure/container-apps/billing)
+
+PostgreSQL uses Burstable `Standard_B1ms`, 32 GiB of storage, and seven days of backup retention. Check subscription eligibility, regional availability, current backup usage, registry storage, and model charges before the evaluation. Account for eligible grants and credits when estimating the $0 out-of-pocket target. Stop the apps outside the evaluation window if usage would exceed the available budget. Stop or retire the isolated database according to the data retention plan. Stopped database storage and backups can still incur charges. [Azure free offers](https://azure.microsoft.com/en-us/pricing/purchase-options/azure-account) · [PostgreSQL billing](https://azure.microsoft.com/en-us/pricing/details/postgresql/flexible-server/)
