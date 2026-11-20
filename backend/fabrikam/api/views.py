@@ -25,7 +25,7 @@ class Session(BaseModel):
     account_id: str
     username: str
     role: Role
-    expires_at: str
+    expires_at: str | None
 
 
 class PositionSummary(BaseModel):

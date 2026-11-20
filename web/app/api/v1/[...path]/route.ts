@@ -7,7 +7,16 @@ async function proxy(request: Request, { params }: RouteContext) {
   upstream.pathname = "/api/v1/" + path.map(encodeURIComponent).join("/");
   upstream.search = source.search;
   const headers = new Headers();
-  for (const name of ["cookie", "origin", "content-type", "idempotency-key"]) {
+  const identityHeader =
+    process.env.PORTAL_AUTH_MODE === "entra"
+      ? "x-ms-client-principal"
+      : "cookie";
+  for (const name of [
+    identityHeader,
+    "origin",
+    "content-type",
+    "idempotency-key",
+  ]) {
     const value = request.headers.get(name);
     if (value !== null) headers.set(name, value);
   }

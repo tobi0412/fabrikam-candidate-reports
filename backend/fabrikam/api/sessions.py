@@ -30,6 +30,8 @@ async def sign_in(
     request: Request, response: Response, config: PortalConfig, connection: Database
 ) -> dict[str, object]:
     validate_envelope(request, config)
+    if config.entra_tenant is not None:
+        raise ApiError(403, "forbidden", "Use Microsoft sign-in for this portal.")
     credentials = await read_json(request, SignIn)
     account = await fetch(
         connection,
@@ -92,6 +94,8 @@ async def sign_out(
     request: Request, _: Both, config: PortalConfig, connection: Database
 ) -> Response:
     await require_empty(request)
+    if config.entra_tenant is not None:
+        raise ApiError(403, "forbidden", "Use the portal sign-out link.")
     await connection.execute(
         "DELETE FROM sessions WHERE token_hash = %s",
         (token_hash(request.cookies[COOKIE]),),

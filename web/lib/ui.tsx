@@ -2,6 +2,8 @@
 
 import Link from "next/link";
 import {
+  createContext,
+  useContext,
   useEffect,
   useEffectEvent,
   useState,
@@ -154,6 +156,18 @@ function SignIn({ onSignIn }: { onSignIn: (value: Session) => void }) {
   );
 }
 
+const EntraSignIn = createContext(false);
+
+export function AuthMode({
+  entra,
+  children,
+}: {
+  entra: boolean;
+  children: ReactNode;
+}) {
+  return <EntraSignIn.Provider value={entra}>{children}</EntraSignIn.Provider>;
+}
+
 export function PortalShell({
   section,
   children,
@@ -161,6 +175,7 @@ export function PortalShell({
   section: "positions" | "templates";
   children: (account: Session) => ReactNode;
 }) {
+  const entra = useContext(EntraSignIn);
   const [account, setAccount] = useState<Session | null | undefined>(undefined);
   const [error, setError] = useState("");
   const [load, setLoad] = useState(0);
@@ -192,6 +207,7 @@ export function PortalShell({
         <div className="login-panel">
           <Brand />
           <p role="status">{error || "Opening your workspace…"}</p>
+          {entra && error && <a href="/.auth/logout">Sign out of Microsoft</a>}
           {error && (
             <button
               onClick={() => {
@@ -207,6 +223,15 @@ export function PortalShell({
     );
   }
 
+  if (account === null && entra)
+    return (
+      <main className="login">
+        <div className="login-panel">
+          <Brand />
+          <a href="/.auth/login/aad">Sign in with Microsoft</a>
+        </div>
+      </main>
+    );
   if (account === null) return <SignIn onSignIn={setAccount} />;
 
   return (
@@ -237,6 +262,10 @@ export function PortalShell({
             onClick={() =>
               void signOut.run(async () => {
                 try {
+                  if (entra) {
+                    window.location.assign("/.auth/logout");
+                    return;
+                  }
                   await remove("/session", "DELETE");
                   setAccount(null);
                 } catch (failure) {

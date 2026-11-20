@@ -25,7 +25,7 @@ export const session = z.object({
   account_id: id,
   username: z.string(),
   role: z.enum(["Consultant", "Manager"]),
-  expires_at: z.string(),
+  expires_at: z.nullable(z.string()),
 });
 
 export const positionSummary = z.object({

@@ -564,6 +564,13 @@ addition to the common status rules below.
 
 ### Session payloads
 
+On Azure, Container Apps handles sign-in and sign-out through `/.auth/login/aad`
+and `/.auth/logout`. The gateway redirects signed-out browsers to Microsoft.
+`GET /session` returns the assigned role, a tenant-and-object scoped account ID,
+and `expires_at: null` because the gateway owns the session lifetime. A signed-in
+user without a portal role receives 403. Password session creation and deletion
+are disabled in this mode. The password and cookie contract below applies locally.
+
 `SignIn` has `username: string` and `password: string`. Trim the
 username and require both strings to be nonempty. Match the username
 case-sensitively and verify the password as supplied. Return

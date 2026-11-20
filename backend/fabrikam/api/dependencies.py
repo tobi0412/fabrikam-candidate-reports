@@ -3,10 +3,12 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import Depends, Request
 from psycopg_pool import AsyncConnectionPool
 
+from fabrikam.api.entra import principal_user
 from fabrikam.api.http import ApiError, invalid, timestamp
 from fabrikam.database import Connection, fetch
 from fabrikam.engines import PdfEngine, WordEngine
@@ -22,6 +24,7 @@ class Portal:
     clock: Callable[[], datetime]
     word: WordEngine
     pdf: PdfEngine
+    entra_tenant: UUID | None
 
 
 def portal(request: Request) -> Portal:
@@ -55,6 +58,26 @@ def validate_envelope(request: Request, config: Portal) -> None:
 async def get_session(
     request: Request, config: Portal, connection: Connection, manager: bool = False
 ) -> dict[str, object]:
+    if config.entra_tenant is not None:
+        user = principal_user(
+            request.headers.getlist("x-ms-client-principal"), config.entra_tenant
+        )
+        if manager and user.role != "Manager":
+            raise ApiError(403, "forbidden", "A Manager account is required.")
+        validate_envelope(request, config)
+        await connection.execute(
+            """INSERT INTO accounts (id, role) VALUES (%s, %s)
+               ON CONFLICT (id) DO UPDATE SET role = EXCLUDED.role
+               WHERE accounts.role <> EXCLUDED.role""",
+            (user.account_id, user.role),
+        )
+        return {
+            "account_id": user.account_id,
+            "username": user.username,
+            "role": user.role,
+            "expires_at": None,
+        }
+
     token = request.cookies.get(COOKIE)
     row = None
     if token:

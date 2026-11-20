@@ -43,8 +43,7 @@ Implement the documented request and response shapes and generate OpenAPI
 from the route declarations. Use the role matrix as the authorization test
 matrix. [Routes and roles](contracts.md#roles-and-route-matrix)
 
-Use Argon2id and opaque revocable PostgreSQL sessions. Use `HttpOnly` cookies
-and `Secure` cookies when hosted. Enforce same-origin checks on browser
+Use Container Apps authentication and Entra app roles on Azure. Local password accounts use Argon2id and opaque revocable PostgreSQL sessions with `HttpOnly` cookies. Enforce same-origin checks on browser
 mutations. Validate PDF and DOCX contents and apply the
 [15 MiB per-file limit](contracts.md#upload-size-limit).
 Resolve the active version, allocate the generation number, and save the

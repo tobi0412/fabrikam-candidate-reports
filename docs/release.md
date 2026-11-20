@@ -73,6 +73,38 @@ export BACKEND_IMAGE="$ACR_LOGIN_SERVER/fabrikam/backend@$backend_digest"
 export WEB_IMAGE="$ACR_LOGIN_SERVER/fabrikam/web@$web_digest"
 ```
 
+### Configure hosted sign-in
+
+Use a dedicated single-tenant Web app registration for the portal in the deployment
+subscription's tenant. The CLI deployment identity and the registry pull identity
+serve separate purposes. A directory administrator or authorized app owner can
+configure the registration. For a **new registration**, create the app and its
+enterprise application with the following commands.
+
+```bash
+export PORTAL_ENTRA_CLIENT_ID=$(az ad app create --display-name "Fabrikam Candidate Reports" \
+  --sign-in-audience AzureADMyOrg --enable-id-token-issuance true \
+  --app-roles @infra/entra-app-roles.json --query appId -o tsv)
+az ad sp create --id "$PORTAL_ENTRA_CLIENT_ID" --output none
+```
+
+For an existing portal registration, retain its role IDs and other assignments.
+Use the two user role values in [the app-role manifest](../infra/entra-app-roles.json).
+Set **Assignment required?** to **Yes** in the enterprise application's Properties.
+Under **Users and groups**, assign each approved named user or group its Consultant
+or Manager role. Manager includes Consultant actions. Create a portal client secret
+and supply its value as `PORTAL_ENTRA_CLIENT_SECRET` through the release secret
+store. Both Entra variables are required by `apps.bicepparam`.
+
+After the foundation exists, obtain the environment default domain with
+`az containerapp env show --name "$ACA_ENVIRONMENT" -g "$AZURE_RG" --query properties.defaultDomain -o tsv`.
+Add the Web redirect URI `https://<portal-name>.<default-domain>/.auth/login/aad/callback`.
+Enable ID tokens under Authentication. Complete the bootstrap pass below before
+enabling external ingress. The release checks the installed auth configuration
+before opening the portal. Port 8000 is bound to loopback. The public gateway is
+the trust boundary for the principal header forwarded by Next.js. Keep the API
+behind this gateway when Entra mode is enabled. [Microsoft Entra setup for Container Apps](https://learn.microsoft.com/en-us/azure/container-apps/authentication-entra)
+
 ### Provision the database and migrate
 
 For an existing prototype running migration 001, stop the old API and worker
@@ -110,15 +142,6 @@ Load the `fabrikam_app` connection URI into `DATABASE_URL` from the secret manag
 docker run --rm --env DATABASE_URL "$BACKEND_IMAGE" python -m fabrikam.migrations
 ```
 
-On the first release, provision the named demo accounts. Collect the passwords interactively and share them through the approved credential channel.
-
-```bash
-docker run --rm -it --env DATABASE_URL "$BACKEND_IMAGE" \
-  python -m fabrikam.accounts demo-manager Manager
-docker run --rm -it --env DATABASE_URL "$BACKEND_IMAGE" \
-  python -m fabrikam.accounts demo-consultant Consultant
-```
-
 Remove the temporary firewall rule after the migration and account setup, including when either step fails.
 
 ```bash
@@ -128,7 +151,7 @@ az postgres flexible-server firewall-rule delete --resource-group "$AZURE_RG" \
 
 ### Allow app egress and release
 
-On the first release, deploy both apps in bootstrap mode. Their containers stay idle and both apps have ingress disabled. This makes their outbound addresses available before the worker tries to connect to PostgreSQL.
+On the first release, deploy both apps in bootstrap mode. Their containers stay idle and the portal has internal ingress and the worker has ingress disabled. This makes their outbound addresses available before the worker tries to connect to PostgreSQL.
 
 ```bash
 BOOTSTRAP=true az deployment group create --resource-group "$AZURE_RG" \
@@ -175,7 +198,7 @@ Check the current outbound IPs again after the rollout. Add any new addresses an
 
 ### Verify the hosted release
 
-1. Open the portal over HTTPS. Confirm an unauthenticated `GET /api/v1/session` returns HTTP 401. Sign in as the Manager and Consultant in separate browser sessions. Check that cookies use `Secure` and `HttpOnly`.
+1. Open the portal over HTTPS. Confirm the gateway redirects a signed-out browser to Microsoft. Sign in with a Manager and a Consultant in separate browser sessions. Confirm each role via `GET /api/v1/session`, and verify that Sign out ends the gateway session. An unassigned user must be denied.
 2. Verify that a Consultant gets HTTP 403 from `GET /api/v1/templates`. Verify that a request to change state with a mismatched `Origin` gets HTTP 403.
 3. As the Manager, upload a synthetic Word template, review the proposal, confirm the mapping, and activate the version.
 4. As the Consultant, create a synthetic Position, upload a synthetic PDF, and wait for the job to succeed. Download the Word report. Open it and check the synthetic candidate values, assignment title, and saved formatting.

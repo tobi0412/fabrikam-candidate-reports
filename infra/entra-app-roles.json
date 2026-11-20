@@ -1,0 +1,22 @@
+[
+  {
+    "allowedMemberTypes": [
+      "User"
+    ],
+    "description": "Prepare positions and generate candidate reports.",
+    "displayName": "Consultant",
+    "id": "f0514370-d810-53f8-9f71-a233f8ff7185",
+    "isEnabled": true,
+    "value": "Consultant"
+  },
+  {
+    "allowedMemberTypes": [
+      "User"
+    ],
+    "description": "Manage templates and deletions, and prepare candidate reports.",
+    "displayName": "Manager",
+    "id": "f9f97c41-4ae4-5fb7-92ff-19dd8a28102b",
+    "isEnabled": true,
+    "value": "Manager"
+  }
+]

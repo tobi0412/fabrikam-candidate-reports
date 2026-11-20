@@ -2,6 +2,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime
 from os import environ
+from uuid import UUID
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request, Response
@@ -31,6 +32,10 @@ def create_app(
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         load_dotenv()
+        mode = environ.get("PORTAL_AUTH_MODE", "local")
+        if mode not in {"local", "entra"}:
+            raise ValueError("Invalid PORTAL_AUTH_MODE")
+        tenant = UUID(environ["PORTAL_ENTRA_TENANT_ID"]) if mode == "entra" else None
         async with AsyncConnectionPool(
             url or database_url(),
             kwargs={"autocommit": True, "row_factory": dict_row},
@@ -50,6 +55,7 @@ def create_app(
                 clock,
                 word if word is not None else default_word(),
                 pdf if pdf is not None else default_pdf(),
+                tenant,
             )
             yield
 

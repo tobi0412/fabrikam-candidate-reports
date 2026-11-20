@@ -1340,3 +1340,64 @@ def test_generated_openapi_matches_workflow_operations() -> None:
     for model in ("ReportAttempt", "ReportArtifact"):
         assert "warning_code" not in schemas[model]["properties"]
     assert generated == json.loads(Path("docs/openapi.json").read_text())
+
+
+async def test_entra_route_authorization(
+    database: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import base64
+    import json
+    from uuid import uuid4
+
+    tenant, oid = str(uuid4()), str(uuid4())
+    monkeypatch.setenv("PORTAL_AUTH_MODE", "entra")
+    monkeypatch.setenv("PORTAL_ENTRA_TENANT_ID", tenant)
+    api = create_app(url=database, origin=ORIGIN)
+
+    def identity(*roles: str, tid: str = tenant) -> dict[str, str]:
+        claims = [
+            {"typ": "oid", "val": oid},
+            {"typ": "tid", "val": tid},
+            {"typ": "preferred_username", "val": "synthetic@example.test"},
+        ]
+        claims.extend({"typ": "roles", "val": role} for role in roles)
+        payload = json.dumps({"auth_typ": "aad", "claims": claims}).encode()
+        return {"x-ms-client-principal": base64.b64encode(payload).decode()}
+
+    async with (
+        api.router.lifespan_context(api),
+        AsyncClient(
+            transport=ASGITransport(app=api), base_url=ORIGIN + "/api/v1", headers=AUTH
+        ) as client,
+    ):
+        assert (await client.get("/templates")).status_code == 401
+        assert (
+            await client.get(
+                "/positions", headers=identity("Manager", tid=str(uuid4()))
+            )
+        ).status_code == 401
+        assert (await client.get("/positions", headers=identity())).status_code == 403
+        assert (
+            await client.get("/templates", headers=identity("Consultant"))
+        ).status_code == 403
+        assert (
+            await client.get("/templates", headers=identity("Manager"))
+        ).status_code == 200
+        client.headers.update(identity("Consultant"))
+        account = (await client.get("/session")).json()
+        assert account["account_id"] == f"entra:{tenant}:{oid}"
+        assert account["role"] == "Consultant" and account["expires_at"] is None
+        pos = await position(client)
+        assert pos["created_by"] == account["account_id"]
+        assert (await client.get("/templates")).status_code == 403
+        assert (
+            await client.post(
+                "/session", json={"username": "manager", "password": "unused"}
+            )
+        ).status_code == 403
+        assert (
+            await client.post(
+                "/positions", headers={"origin": "https://elsewhere.test"}
+            )
+        ).status_code == 403
+        assert (await client.delete("/session")).status_code == 403
