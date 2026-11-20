@@ -21,6 +21,10 @@ class AnalysisFailed(Exception):
     pass
 
 
+class NotACv(Exception):
+    pass
+
+
 @dataclass
 class Worker:
     queue: Queue
@@ -44,6 +48,8 @@ class Worker:
         mapping = MappingReview.model_validate_json(json.dumps(row["review"])).mapping
         request = self.word.build_extraction_request(row["version_id"], mapping)
         extraction = await self.pdf.extract_cv(row["pdf"], request, executor=executor)
+        if extraction.document_kind != "cv":
+            raise NotACv()
         position = PositionValues(
             job_title=row["job_title"], hiring_company=row["hiring_company"]
         )
@@ -53,7 +59,6 @@ class Worker:
             mapping,
             position,
             extraction,
-            frozenset(row["keep_label_field_ids"]),
         )
         return Report(rendered, extraction)
 
@@ -80,6 +85,8 @@ class Worker:
             await self.queue.fail(claim, error.code)
         except AnalysisFailed:
             await self.queue.fail(claim, "template_analysis_failed")
+        except NotACv:
+            await self.queue.fail(claim, "not_a_cv")
         except ExtractionError:
             await self.queue.fail(claim, "invalid_extraction_result")
         except RenderError:

@@ -146,7 +146,6 @@ class Queue:
         async with self.connection.transaction():
             await write_lock(self.connection)
             row = await self.current(claim)
-            warning = None
             if isinstance(outcome, Analysis):
                 await self.connection.execute(
                     """
@@ -160,8 +159,6 @@ class Queue:
                     ),
                 )
             else:
-                if outcome.extraction.document_kind == "cover_letter":
-                    warning = "cover_letter_partial"
                 artifact_id = new_id()
                 await self.connection.execute(
                     """
@@ -191,9 +188,9 @@ class Queue:
                 )
             await self.connection.execute(
                 """
-                UPDATE jobs SET state = 'succeeded', claim_token = NULL, warning_code = %s WHERE id = %s
+                UPDATE jobs SET state = 'succeeded', claim_token = NULL WHERE id = %s
                 """,
-                (warning, claim.job_id),
+                (claim.job_id,),
             )
 
     async def fail(self, claim: Claim, code: str) -> None:

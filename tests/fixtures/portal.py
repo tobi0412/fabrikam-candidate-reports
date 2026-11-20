@@ -16,7 +16,7 @@ from fabrikam.contracts.extraction import (
     TextEvidence,
 )
 from fabrikam.contracts.model import ModelExecutor, ModelRequest, ModelResponse
-from fabrikam.contracts.render import KeepLabelField, PositionValues, RenderedReport
+from fabrikam.contracts.render import PositionValues, RenderedReport
 from fabrikam.contracts.uploads import UploadFormatError
 from fabrikam.contracts.word import (
     CVSource,
@@ -85,6 +85,9 @@ class Provider:
 
 
 class Word:
+    def __init__(self) -> None:
+        self.render_calls = 0
+
     def validate_docx_upload(self, docx_bytes: bytes) -> None:
         try:
             with ZipFile(BytesIO(docx_bytes)) as archive:
@@ -197,13 +200,6 @@ class Word:
         if any(field.target is None for field in mapping.fields):
             raise MappingValidationError()
 
-    def keep_label_fields(self, mapping: TemplateMapping) -> tuple[KeepLabelField, ...]:
-        return (
-            (KeepLabelField(field_id="location", label="Location", group_path=()),)
-            if mapping.fields
-            else ()
-        )
-
     def build_extraction_request(
         self, template_version_id: str, mapping: TemplateMapping
     ) -> ExtractionRequest:
@@ -222,15 +218,13 @@ class Word:
         mapping: TemplateMapping,
         position: PositionValues,
         extraction: ExtractionResult,
-        keep_label_field_ids: frozenset[str],
     ) -> RenderedReport:
+        self.render_calls += 1
         doc = Document()
         doc.add_paragraph(position.job_title)
         for value in extraction.root.fields.values():
             if value:
                 doc.add_paragraph(value.value)
-        if "location" in keep_label_field_ids:
-            doc.add_paragraph("Location:")
         output = BytesIO()
         doc.save(output)
         return RenderedReport(

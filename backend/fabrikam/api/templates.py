@@ -97,7 +97,7 @@ async def list_templates(
 async def upload_template(
     request: Request, session: Manager, config: PortalConfig, connection: Database
 ) -> JSONResponse:
-    async with read_uploads(request, batch=False, extension="docx") as (_, (upload,)):
+    async with read_uploads(request, batch=False, extension="docx") as (upload,):
         repeat = submission(
             request, session, "template.upload", "", upload.fingerprint_parts()
         )
@@ -208,16 +208,10 @@ async def confirm_template(
                 "template_mapping_blocked",
                 "Resolve the blocking mapping issues first.",
             ) from None
-        fields = config.word.keep_label_fields(review.mapping)
         version_id = new_id()
         await connection.execute(
-            "INSERT INTO template_versions (id, proposal_id, confirmed_at, checklist) VALUES (%s, %s, %s, %s)",
-            (
-                version_id,
-                id,
-                config.clock(),
-                Jsonb([field.model_dump(mode="json") for field in fields]),
-            ),
+            "INSERT INTO template_versions (id, proposal_id, confirmed_at) VALUES (%s, %s, %s)",
+            (version_id, id, config.clock()),
         )
         await connection.execute(
             "UPDATE template_proposals SET state = 'confirmed' WHERE id = %s", (id,)

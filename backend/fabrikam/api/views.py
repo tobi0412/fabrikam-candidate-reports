@@ -4,13 +4,11 @@ from psycopg.rows import DictRow
 from pydantic import BaseModel
 
 from fabrikam.api.http import HttpData, not_found, timestamp
-from fabrikam.contracts.render import KeepLabelField
 from fabrikam.contracts.word import MappingIssueCode, MappingSummary
 from fabrikam.database import Connection, fetch, rows
 
 type Role = Literal["Consultant", "Manager"]
 type JobState = Literal["queued", "running", "retry_wait", "succeeded", "failed"]
-type WarningCode = Literal["cover_letter_partial"]
 type JobError = Literal[
     "model_rate_limited",
     "model_request_over_budget",
@@ -19,7 +17,7 @@ type JobError = Literal[
 ]
 type AnalysisError = JobError | Literal["template_analysis_failed"]
 type ReportError = (
-    JobError | Literal["invalid_extraction_result", "report_render_failed"]
+    JobError | Literal["invalid_extraction_result", "report_render_failed", "not_a_cv"]
 )
 
 
@@ -44,7 +42,6 @@ class ReportAttempt(BaseModel):
     cv_revision_id: str
     state: JobState
     next_attempt_at: str | None
-    warning_code: WarningCode | None
     error_code: ReportError | None
 
 
@@ -53,7 +50,6 @@ class ReportArtifact(BaseModel):
     generation_number: int
     cv_revision_id: str
     filename: str
-    warning_code: WarningCode | None
 
 
 class CandidateStatus(BaseModel):
@@ -66,10 +62,7 @@ class CandidateStatus(BaseModel):
 
 
 class PositionDetail(PositionSummary):
-    pinned_template_version_id: str | None
-    effective_template_version_id: str | None
-    available_keep_label_fields: list[KeepLabelField]
-    keep_label_field_ids: list[str]
+    active_template_version_id: str | None
     candidates: list[CandidateStatus]
 
 
@@ -163,11 +156,8 @@ async def position(connection: Connection, position_id: str) -> DictRow:
         connection,
         """
         SELECT p.id, p.job_title, p.hiring_company, p.created_by, p.created_at,
-          p.pinned_version_id, v.id AS effective_version_id, v.checklist,
-          s.field_ids AS keep_label_field_ids
+          state.active_version_id
         FROM positions p CROSS JOIN portal_state state
-        LEFT JOIN template_versions v ON v.id = COALESCE(p.pinned_version_id, state.active_version_id)
-        LEFT JOIN position_checklists s ON s.position_id = p.id AND s.version_id = v.id
         WHERE p.id = %s
         """,
         (position_id,),
@@ -180,10 +170,10 @@ async def position(connection: Connection, position_id: str) -> DictRow:
 CANDIDATES = """
     SELECT c.id, c.position_id, c.latest_cv_revision_id, cv.filename AS latest_cv_filename,
       j.id AS job_id, j.generation_number, j.cv_revision_id, j.state, j.next_attempt_at,
-      j.warning_code, j.error_code,
+      j.error_code,
       a.id AS artifact_id, a.filename AS artifact_filename,
       aj.generation_number AS artifact_generation_number,
-      aj.cv_revision_id AS artifact_revision_id, aj.warning_code AS artifact_warning_code
+      aj.cv_revision_id AS artifact_revision_id
     FROM candidates c
     JOIN cv_revisions cv ON cv.id = c.latest_cv_revision_id
     JOIN LATERAL (
@@ -202,7 +192,6 @@ def candidate_status(row: DictRow) -> HttpData:
             "generation_number": row["artifact_generation_number"],
             "cv_revision_id": row["artifact_revision_id"],
             "filename": row["artifact_filename"],
-            "warning_code": row["artifact_warning_code"],
         }
     return {
         "candidate_id": row["id"],
@@ -215,7 +204,6 @@ def candidate_status(row: DictRow) -> HttpData:
             "cv_revision_id": row["cv_revision_id"],
             "state": row["state"],
             "next_attempt_at": timestamp(row["next_attempt_at"]),
-            "warning_code": row["warning_code"],
             "error_code": row["error_code"],
         },
         "available_artifact": artifact,
@@ -233,10 +221,7 @@ async def position_detail(connection: Connection, row: DictRow) -> HttpData:
     )
     return {
         **position_summary(row),
-        "pinned_template_version_id": row["pinned_version_id"],
-        "effective_template_version_id": row["effective_version_id"],
-        "available_keep_label_fields": row["checklist"] or [],
-        "keep_label_field_ids": row["keep_label_field_ids"] or [],
+        "active_template_version_id": row["active_version_id"],
         "candidates": [candidate_status(candidate) for candidate in candidates],
     }
 
