@@ -75,6 +75,11 @@ The approved engineering choices and the prototype behaviors awaiting Fabrikamâ€
 
 ## Testing Decisions
 
+The implementation contracts specify shared fixture inputs, expected Word
+and API outputs, and cross-branch acceptance cases.
+[Synthetic fixtures](docs/contracts.md#synthetic-fixtures-and-expected-results) Â·
+[Cross-branch acceptance](docs/contracts.md#acceptance-cases-across-branches)
+
 - **API integration.** Use `pytest` against PostgreSQL and stub Azure OpenAI. Exercise sign-in and the role matrix, template upload and activation, Position creation, batch upload and CV revision, queue processing, HTTP 429 retries, promotion order, and Word download. Verify active template rollback and Position pinning through the same workflow. Assert externally visible behavior and persisted outcomes.
 - **Unit and document fidelity.** Use synthetic fixtures with no real candidate PII. Inspect the generated Word package for preserved fonts, navy rules, headers and footers, tab stops, and nested career blocks. Check line removal, blank-label retention, and the verbatim comments prompt. Cover wrapped tokens, multi-column extraction, selective image fallback, partial dates, missing evidence, and concurrent roles.
 - **Manual demo.** Use the six supplied PDFs locally to verify the full workflow, including the updated CV and the application letter. Automated tests consume no model tokens. The repository has no existing application test suite.
@@ -111,6 +116,12 @@ The approved engineering choices and the prototype behaviors awaiting Fabrikamâ€
 
 - Upload a synthetic Word template with two valid targets for a field. Verify that the Manager can see both locations in context and that confirmation is blocked. Select one location in the portal and reload the review. Verify that the choice persists, the issue clears, and no new analysis job runs. Confirm and activate the version, then verify that a generated report fills the chosen location and preserves the other location.
 - Submit a selection from an outdated review after another Manager has saved a choice. Verify that the API rejects the submission and preserves the saved choice. Verify that a Consultant cannot save any selection and that an unsupported structure still blocks confirmation.
+- Confirm a revised template without activating it. Verify that the portal lists the version and keeps the previous version active. Activate the revised template and run a new Position with the synthetic CV. Download the report and verify that the new membership field appears. Verify its evidence against the saved CV revision.
+
+### Session and Position payloads
+
+- Sign in with either role. Verify that Position creation uses the signed-in account as creator and stores the trimmed title and company. Inspect the saved Position as the other Consultant under the shared-access fallback.
+- On an unstarted Position with a template active, save a keep-label choice, reload the Position, and verify that the choice persists. Submit an invalid ID and verify that the selection is unchanged. Save an empty list and verify that the selection clears.
 
 ### Shared model budget
 

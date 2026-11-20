@@ -4,7 +4,7 @@ Fabrikam Candidate Reports is designed to turn candidate PDFs into editable Word
 
 **Project status**
 
-The application and hosted demo are planned. The product specification records the user stories. The implementation specification defines the work packages and their acceptance checks. The decision log records engineering decisions and open questions for Fabrikam. [Product specification](SPEC.md) · [Implementation specification](docs/implementation.md) · [Decision log](DECISIONS.md)
+The application and hosted demo are planned. The product specification records the user stories. The implementation specification defines the work packages. The contracts define the Python interfaces, HTTP routes, and synthetic fixture outputs. [Product specification](SPEC.md) · [Implementation specification](docs/implementation.md) · [Implementation contracts](docs/contracts.md) · [Decision log](DECISIONS.md)
 
 ## Reporting workflow
 
@@ -51,7 +51,7 @@ The release runbook will cover building the images, applying schema migrations, 
 ## Verification plan
 
 - Run `pytest` API integration tests against PostgreSQL with stubbed Azure OpenAI. Cover the Consultant and Manager flows, upload and regeneration, queue retries, stale job completion, and Word downloads.
-- Use synthetic fixtures for focused unit tests of core logic and document fidelity. Include formatted runs, nested career blocks, evidence, and missing-field cases.
+- Use the shared synthetic fixtures for unit, API, and document fidelity tests. Check Word formatting, nested career blocks, evidence, missing fields, and a field introduced by template revision. [Synthetic fixtures and expected results](docs/contracts.md#synthetic-fixtures-and-expected-results)
 - Use the six supplied PDFs for local manual and demo verification. Keep them out of automated test fixtures and version control.
 
 ## Decision log

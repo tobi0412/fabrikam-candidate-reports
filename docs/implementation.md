@@ -6,6 +6,10 @@ Position, uploads candidate PDFs, follows individual job status, and downloads
 editable reports. The release also covers replacing a CV, regenerating its
 report, and activating an earlier template version.
 
+Use a local PostgreSQL instance for the first implementation and integration
+tests. Configure the API and worker with the local `DATABASE_URL` and apply
+the migrations there. Azure Database for PostgreSQL is for hosted evaluation.
+
 Use synthetic documents and deterministic model responses for automated checks.
 Use both supplied Word templates and the six supplied PDFs for local validation.
 The prototype policies in the decision log apply during implementation. Record
@@ -17,12 +21,13 @@ Create the package layout, dependency manifests, Python types, OpenAPI schema,
 and synthetic contract fixtures in one baseline commit before the implementation
 branches diverge. Verify the end-to-end workflow after the branches integrate.
 
-The shared contracts define the Word and extraction data, model execution, job
-recovery, HTTP replay, and examples for integration tests. [Contracts for the first implementation](contracts.md)
-
-The API prefix is `/api/v1`. Workflow errors use a stable code and a readable
-message. Error messages and logs contain no CV text, evidence, or report
-contents. Enforce role and Position access on the server.
+The baseline fixes package boundaries and public signatures. Each engine
+owns its contract types and validation rules. The API owns HTTP and storage
+validation. The worker owns execution, job state, and immutable snapshots.
+Use the same synthetic documents, model responses, and expected results
+across the work packages. [Python interfaces](contracts.md#shared-python-interfaces) ·
+[HTTP contract](contracts.md#http-workflow) ·
+[Synthetic fixtures](contracts.md#synthetic-fixtures-and-expected-results)
 
 ## Work packages
 
@@ -30,19 +35,13 @@ contents. Enforce role and Position access on the server.
 
 `feat/web-portal`, first work package. Own persistence, migrations, authentication,
 HTTP routes, the worker entry point, and API integration tests under `backend/`.
-Call the document and extraction packages through the shared types. Use test
-adapters until those packages are available.
+The shared modules under `backend/fabrikam/contracts/` define the boundaries.
+Use test adapters until the document, extraction, and model packages are
+available.
 
-| Endpoint                                                                                                                                                   | Access and behavior                                                                                                                                                                                                               |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /session`, `GET /session`, `DELETE /session`                                                                                                         | Sign in with a named demo account, inspect the current session, or sign out. Sign-in authenticates credentials. Session reads and revocation require a valid session.                                                             |
-| `GET /positions`, `POST /positions`, `GET /positions/{id}`, `PATCH /positions/{id}/missing-fields`                                                         | Both roles can list, create, open, or update a Position's keep-label settings under the prototype access policy. Store its creator. Position detail returns the effective template and the field IDs available for the checklist. |
-| `POST /positions/{id}/candidates`                                                                                                                          | Both roles can submit a batch. Validate each PDF. Create the Candidates, revisions, and first jobs for accepted files in one transaction and return errors for rejected files.                                                    |
-| `GET /candidates/{id}`, `POST /candidates/{id}/cv-revisions`, `POST /candidates/{id}/generations`                                                          | Both roles can read Candidate status, save a replacement CV revision, and separately queue a generation using the latest saved CV.                                                                                                |
-| `GET /candidates/{id}/report`                                                                                                                              | Both roles can download the most recent successful Word report. Apply the filename policy at download time.                                                                                                                       |
-| `POST /templates`, `GET /templates`, `GET /templates/{id}`, `POST /templates/{id}/confirm`, `POST /templates/{id}/activate`, `POST /templates/{id}/cancel` | Managers can queue template analysis, inspect proposals, confirm valid mappings, activate confirmed versions, or cancel pending proposals.                                                                                        |
-| `PATCH /templates/{id}/mapping`                                                                                                                            | Managers can select a validated field target on the current proposal revision. The API persists the selection and refreshed validation together.                                                                                  |
-| `DELETE /positions/{id}`, `DELETE /candidates/{id}`                                                                                                        | Managers can delete the associated candidate data and jobs.                                                                                                                                                                       |
+Implement the documented request and response shapes and generate OpenAPI
+from the route declarations. Use the role matrix as the authorization test
+matrix. [Routes and roles](contracts.md#roles-and-route-matrix)
 
 Use Argon2id and opaque revocable PostgreSQL sessions. Use `HttpOnly` cookies
 and `Secure` cookies when hosted. Enforce same-origin checks on browser
@@ -85,10 +84,13 @@ and unauthorized selections leave the saved mapping intact.
 Test a missing key and a successful replay on all five routes. Cover
 concurrent submissions, lost responses, conflicts, expiration, and deletion
 with the [request deduplication cases](../SPEC.md#request-deduplication).
+Run the [API fixture sequences](contracts.md#api-fixture-sequences) and the
+[cross-branch acceptance cases](contracts.md#acceptance-cases-across-branches).
 
 ### Word template interpretation and rendering
 
-`feat/docx-engine`. Own `backend/fabrikam/docx/` and its tests. Describe candidate
+`feat/docx-engine`. Own `backend/fabrikam/docx/`,
+`contracts/word.py`, `contracts/render.py`, and their tests. Describe Candidate
 fields, protected wording, Comments, and repeat blocks from the source
 Word package. Feed that representation to the worker's model executor and validate its
 proposed mapping. Return actionable review issues for ambiguous targets,
@@ -111,11 +113,14 @@ behaviors preserve nearby content. Compare protected text and formatting in
 the source package and output. Reject a mismatched package digest and
 overlapping mapped targets. Show two valid locations for a synthetic ambiguous
 field and verify that the resolved mapping renders at the selected location.
+[Word fixtures](contracts.md#word-templates) ·
+[Expected downloads](contracts.md#expected-downloads)
 
 ### PDF extraction and Azure OpenAI adapter
 
 `feat/ai-extractor`. Own `backend/fabrikam/extraction/`,
-`backend/fabrikam/model/`, and their tests. Implement the server-side model
+`backend/fabrikam/model/`, `contracts/extraction.py`, `contracts/model.py`,
+and their tests. Implement the server-side model
 adapter for both template analysis and extraction. The API worker owns durable
 scheduling and storage. The adapter supplies request token estimates and
 typed outcomes, including a retryable 429 with its parsed `Retry-After`.
@@ -133,7 +138,7 @@ policy.
 the request and can appear in the result. Tests cover wrapped text, multi-column
 order, selective image fallback, nested career roles, partial dates, missing or
 invalid evidence, and 429 errors. Test token estimates for requests that
-include rendered page images.
+include rendered page images. [PDF fixtures and stubs](contracts.md#candidate-pdfs-and-model-stubs)
 
 ### Web app
 
@@ -187,9 +192,9 @@ release, rollback, and the actual Azure resources and cost assumptions.
    decision log. Check Markdown formatting, example JSON, and the staged
    diff for leaks.
 3. Commit the package layout, shared Python types, OpenAPI schema, dependency
-   manifests, and synthetic fixtures. Run Python type checks and fixture
-   validation. Regenerate OpenAPI and verify that the result matches the
-   committed schema.
+   manifests, and synthetic fixture builders. Run Python type checks and
+   validate the builder outputs against the contract examples. Regenerate
+   OpenAPI and compare it with the committed schema.
 4. Start the Word, extraction, and portal work in separate worktrees from the
    same baseline commit. Use the checks in each work package before merging.
    The portal uses test adapters and synthetic API responses during development.
