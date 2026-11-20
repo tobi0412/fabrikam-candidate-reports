@@ -253,3 +253,11 @@ Does Fabrikam already use a standard filename format for candidate reports share
 **Prototype fallback**
 
 Use `CandidateName_JobTitle_Fabrikam.docx` for individual Word downloads.
+
+### Local implementation baseline
+
+The coordinator maintains the shared types in `backend/fabrikam/contracts` and
+the HTTP schema in `docs/openapi.json`. Work packages import these interfaces.
+The local Python project uses uv and Python 3.12+. Synthetic fixtures are built
+in memory. Automated workflows inject a model provider and use a dedicated local
+PostgreSQL database. Q17 and Q21 guide implementation pending client feedback.

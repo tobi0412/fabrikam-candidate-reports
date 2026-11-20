@@ -1,0 +1,129 @@
+from __future__ import annotations
+from typing import Annotated, Literal
+from pydantic import Field as PydanticField
+from .base import ContractModel
+
+type WordRegion = TextTarget | BlockTarget
+type PositionKey = Literal["job_title", "hiring_company"]
+type MappingIssueCode = Literal[
+    "ambiguous_target",
+    "target_not_found",
+    "overlapping_targets",
+    "unsupported_structure",
+    "no_removable_block",
+]
+
+
+class ElementPath(ContractModel):
+    part: str
+    children: tuple[int, ...]
+
+
+class TextTarget(ContractModel):
+    kind: Literal["text"]
+    paragraph: ElementPath
+    start: int
+    end: int
+
+
+class BlockTarget(ContractModel):
+    kind: Literal["block"]
+    container: ElementPath
+    start: int
+    end: int
+
+
+class CVSource(ContractModel):
+    kind: Literal["cv"]
+
+
+class PositionSource(ContractModel):
+    kind: Literal["position"]
+    key: PositionKey
+
+
+class Field(ContractModel):
+    id: str
+    label: str
+    description: str
+    source: Annotated[CVSource | PositionSource, PydanticField(discriminator="kind")]
+    target: TextTarget | None
+    removable_block: BlockTarget | None
+
+
+class RepeatGroup(ContractModel):
+    id: str
+    block: BlockTarget
+    fields: tuple[Field, ...]
+    groups: tuple[RepeatGroup, ...]
+
+
+class ProtectedRegion(ContractModel):
+    kind: Literal["fixed_text", "comments"]
+    region: Annotated[WordRegion, PydanticField(discriminator="kind")]
+
+
+class TemplateMapping(ContractModel):
+    docx_sha256: str
+    fields: tuple[Field, ...]
+    groups: tuple[RepeatGroup, ...]
+    protected_regions: tuple[ProtectedRegion, ...]
+    candidate_name_field_id: str | None
+
+
+class TargetChoice(ContractModel):
+    id: str
+    context: str
+    target: TextTarget
+    removable_block: BlockTarget | None
+
+
+class MappingIssue(ContractModel):
+    code: MappingIssueCode
+    message: str
+    severity: Literal["warning", "blocking"]
+    field_id: str | None
+    group_id: str | None
+    location: str | None
+    choices: tuple[TargetChoice, ...]
+
+
+class MappingReview(ContractModel):
+    mapping: TemplateMapping
+    issues: tuple[MappingIssue, ...]
+
+
+class ReviewField(ContractModel):
+    field_id: str
+    label: str
+    description: str
+    source: Annotated[CVSource | PositionSource, PydanticField(discriminator="kind")]
+    target_context: str | None
+    can_remove_line: bool
+
+
+class ReviewGroup(ContractModel):
+    group_id: str
+    context: str
+    fields: tuple[ReviewField, ...]
+    groups: tuple[ReviewGroup, ...]
+
+
+class ReviewRegion(ContractModel):
+    kind: Literal["fixed_text", "comments"]
+    context: str
+
+
+class MappingSummary(ContractModel):
+    fields: tuple[ReviewField, ...]
+    groups: tuple[ReviewGroup, ...]
+    protected_regions: tuple[ReviewRegion, ...]
+    candidate_name_field_id: str | None
+
+
+class InvalidMappingChoice(ValueError):
+    pass
+
+
+class MappingValidationError(ValueError):
+    pass
