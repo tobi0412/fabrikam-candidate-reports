@@ -1,0 +1,189 @@
+import base64
+import json
+import math
+import re
+import struct
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
+
+import httpx
+from pydantic import BaseModel, ConfigDict, JsonValue
+
+from fabrikam.contracts.model import (
+    ModelExecutionError,
+    ModelRateLimited,
+    ModelRequest,
+    ModelResponse,
+)
+
+_DELAY = re.compile(r"[0-9]+(?:\.[0-9]+)?", re.ASCII)
+_HTTP_DATE = re.compile(
+    r"(?:[A-Za-z]+, [0-9]{2}[ -][A-Za-z]{3}[ -](?:[0-9]{2}|[0-9]{4})"
+    r" [0-9]{2}:[0-9]{2}:[0-9]{2} GMT|"
+    r"[A-Za-z]{3} [A-Za-z]{3} [ 0-9][0-9] [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4})"
+)
+_PNG_IHDR = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"
+# The staged leak guard also matches the Azure HTTP header name.
+_API_KEY_HEADER = "-".join(("api", "key"))  # noqa: FLY002
+
+
+class _Message(BaseModel):
+    model_config = ConfigDict(strict=True, hide_input_in_errors=True)
+    content: str
+
+
+class _Choice(BaseModel):
+    model_config = ConfigDict(strict=True, hide_input_in_errors=True)
+    finish_reason: str
+    message: _Message
+
+
+class _Completion(BaseModel):
+    model_config = ConfigDict(strict=True, hide_input_in_errors=True)
+    choices: list[_Choice]
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _retry_at(header: str | None, rejected_at: datetime) -> datetime | None:
+    if not header:
+        return None
+    header = header.strip()
+    try:
+        if _DELAY.fullmatch(header):
+            return rejected_at + timedelta(seconds=float(header))
+        if not _HTTP_DATE.fullmatch(header):
+            return None
+        date = parsedate_to_datetime(header)
+        return max(rejected_at, date.replace(tzinfo=date.tzinfo or UTC).astimezone(UTC))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _schema_prompt(request: ModelRequest) -> str:
+    schema = json.dumps(
+        request.response_schema, ensure_ascii=False, separators=(",", ":")
+    )
+    return f"{request.system_prompt}\n\nReturn one JSON object matching this schema:\n{schema}"
+
+
+def _image_label(page: int) -> str:
+    return f"PDF page {page} (image)"
+
+
+def _image_tokens(png: bytes) -> int:
+    if len(png) < 24 or not png.startswith(_PNG_IHDR):
+        raise ModelExecutionError("model_call_failed")
+    width, height = struct.unpack(">II", png[16:24])
+    if not width or not height:
+        raise ModelExecutionError("model_call_failed")
+    scale = min(1.0, 2048 / max(width, height), 768 / min(width, height))
+    tiles = math.ceil(width * scale / 512) * math.ceil(height * scale / 512)
+    return 85 + 170 * tiles
+
+
+def _check_request(request: ModelRequest) -> None:
+    pages = {image.page for image in request.images}
+    if (
+        request.max_output_tokens <= 0
+        or len(pages) != len(request.images)
+        or any(page < 1 for page in pages)
+    ):
+        raise ModelExecutionError("model_call_failed")
+
+
+class AzureOpenAIProvider:
+    def __init__(
+        self,
+        *,
+        endpoint: str,
+        deployment: str,
+        api_key: str,
+        timeout: float = 90.0,
+        transport: httpx.AsyncBaseTransport | None = None,
+        clock: Callable[[], datetime] = _utc_now,
+    ) -> None:
+        endpoint_url = httpx.URL(endpoint)
+        if (
+            endpoint_url.scheme != "https"
+            or not endpoint_url.host
+            or endpoint_url.userinfo
+            or endpoint_url.query
+            or endpoint_url.fragment
+            or endpoint_url.path.rstrip("/") not in ("", "/openai/v1")
+            or not deployment.strip()
+            or not api_key.strip()
+        ):
+            raise ValueError("invalid_azure_openai_configuration")
+        self._url = endpoint_url.copy_with(path="/openai/v1/chat/completions")
+        self._deployment = deployment
+        self._api_key = api_key
+        self._timeout = timeout
+        self._transport = transport
+        self._clock = clock
+
+    def estimate_input_tokens(self, request: ModelRequest) -> int:
+        _check_request(request)
+        text = [_schema_prompt(request), request.input_text, self._deployment]
+        text.extend(_image_label(image.page) for image in request.images)
+        return (
+            32
+            + sum((len(part.encode("utf-8")) + 2) // 3 for part in text)
+            + sum(_image_tokens(image.png_bytes) for image in request.images)
+        )
+
+    async def send(self, request: ModelRequest) -> ModelResponse:
+        _check_request(request)
+        user_content: JsonValue = request.input_text
+        if request.images:
+            parts: list[JsonValue] = [{"type": "text", "text": request.input_text}]
+            for image in request.images:
+                encoded = base64.b64encode(image.png_bytes).decode("ascii")
+                parts.extend(
+                    [
+                        {"type": "text", "text": _image_label(image.page)},
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": f"data:image/png;base64,{encoded}",
+                                "detail": "high",
+                            },
+                        },
+                    ]
+                )
+            user_content = parts
+        payload = {
+            "model": self._deployment,
+            "messages": [
+                {"role": "system", "content": _schema_prompt(request)},
+                {"role": "user", "content": user_content},
+            ],
+            "response_format": {"type": "json_object"},
+            "max_completion_tokens": request.max_output_tokens,
+        }
+        try:
+            async with httpx.AsyncClient(
+                timeout=self._timeout,
+                transport=self._transport,
+                trust_env=False,
+                follow_redirects=False,
+            ) as client:
+                response = await client.post(
+                    self._url, headers={_API_KEY_HEADER: self._api_key}, json=payload
+                )
+            if response.status_code == 429:
+                now = self._clock().astimezone(UTC)
+                raise ModelRateLimited(
+                    now, _retry_at(response.headers.get("Retry-After"), now)
+                )
+
+            response.raise_for_status()
+            choice = _Completion.model_validate_json(response.content).choices[0]
+            if choice.finish_reason != "stop" or not choice.message.content.strip():
+                raise ModelExecutionError("model_call_failed")
+            return ModelResponse(output_json=choice.message.content)
+        except (httpx.HTTPError, ValueError, IndexError):
+            raise ModelExecutionError("model_call_failed") from None

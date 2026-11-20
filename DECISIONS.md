@@ -32,6 +32,37 @@ Start with PyMuPDF (`fitz`) text blocks and coordinates. Normalize wrapped token
 
 Text-first processing keeps routine model requests smaller. The image path handles damaged text layers and layouts that defeat text extraction. Evidence travels with extracted values as candidate data and stays out of logs.
 
+**Extraction and Azure adapter details**
+
+Read columns from left to right, with each column in top-to-bottom order.
+Join soft-hyphen line wraps and compare NFC text with collapsed whitespace.
+Use unique source lines or image positions to bound evidence for sibling
+items. When an item has no unique source anchor, use the model's item order
+within its parent's bounds. Image transcription comes from the model.
+Validate that the cited image was sent, that its region is in bounds, and
+that the transcription contains the value.
+
+Render fallback images with a longest side of at most 1,600 pixels. Allow
+up to 3,072 output tokens for each extraction call. A second call supplies
+the validated text result and asks for a complete tree. An image response
+that loses supported text facts or citations fails with
+`invalid_extraction_result`.
+
+Use `AzureOpenAIProvider(endpoint=..., deployment=..., api_key=...)` with
+the server-side Azure variables in `.env.example`. The deployment must
+support images and JSON mode through Azure's v1 Chat Completions endpoint.
+The provider supplies the engine's schema in the system prompt. The engine
+validates the returned JSON against its own contract.
+[Azure JSON mode](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/json-mode) ·
+[Azure image inputs](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/gpt-with-vision)
+
+Estimate input at one token per three UTF-8 bytes of prompt, schema, and
+user text, plus message overhead and a high-detail image estimate based on
+512-pixel tiles. The executor adds the requested output allowance to the
+reservation. The provider makes one request per call and returns Azure's
+retry time to the worker on HTTP 429.
+[Azure image token calculation](https://learn.microsoft.com/en-us/ai-builder/licensing-prompt-tokens)
+
 ### Q6 · Durable queue and Azure OpenAI budget
 
 **Decision**
