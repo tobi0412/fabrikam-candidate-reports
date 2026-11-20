@@ -92,6 +92,26 @@ Record each generation as a Candidate-linked job and, on success, a separate art
 
 Job results can be traced back to their inputs. A delayed job cannot displace a newer successful report. Consultants retain an immediate download while reviewing the status of a rerun.
 
+### Portal transaction boundaries
+
+Use a PostgreSQL transaction advisory lock to order writes that touch the
+active version, Position settings, submissions, or job attempts. Keep uploads
+in spooled files while hashing and counting bytes. Read one bounded file
+into memory for format validation after checking the effective version.
+This keeps replay and activation atomic without holding a transaction open
+during an upload.
+
+The worker uses the same database connection for its advisory lock and its
+claim, quota, and outcome writes. If that connection is lost, the next
+worker recovers the original jobs and gives each attempt a new claim token.
+A report artifact stores its evidence with its immutable job and source revision.
+
+Next.js forwards API requests to FastAPI on the server. The browser uses
+one origin. The API checks that origin on mutations and stores only hashes
+of session tokens. The API and worker accept injected engines for isolated
+tests. The worker entry point accepts a model-provider factory for tests
+using both integrated engines.
+
 ### Q15 · Verification strategy
 
 **Decision**

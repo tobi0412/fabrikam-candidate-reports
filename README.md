@@ -4,7 +4,7 @@ Fabrikam Candidate Reports is designed to turn candidate PDFs into editable Word
 
 **Project status**
 
-The application and hosted demo are planned. The product specification records the user stories. The implementation specification defines the work packages. The contracts define the Python interfaces, HTTP routes, and synthetic fixture outputs. [Product specification](SPEC.md) · [Implementation specification](docs/implementation.md) · [Implementation contracts](docs/contracts.md) · [Decision log](DECISIONS.md)
+The application runs locally. The hosted demo is planned. The product specification records the user stories. The implementation specification defines the work packages. The contracts define the Python interfaces, HTTP routes, and synthetic fixture outputs. [Product specification](SPEC.md) · [Implementation specification](docs/implementation.md) · [Implementation contracts](docs/contracts.md) · [Decision log](DECISIONS.md)
 
 ## Reporting workflow
 
@@ -29,7 +29,29 @@ The web UI and API share one origin. The API and worker share validation and bus
 
 ## Local setup
 
-Plan for Node.js, Python 3.12+, PostgreSQL, and the provisioned Azure OpenAI deployment. Backend scaffolding will add installation, database migration, demo account provisioning, and startup commands.
+Install Node.js, uv, and PostgreSQL. Set `DATABASE_URL` in the ignored `.env` file for a local database. Use the provisioned Azure OpenAI settings for actual model calls.
+
+From the repository root, install the dependencies, apply the schema, and provision two named accounts. The account command prompts for a password. For scripted setup, use `--password-env VARIABLE`.
+
+```sh
+uv sync --python 3.12
+uv run python -m fabrikam.migrations
+uv run python -m fabrikam.accounts demo-manager Manager
+uv run python -m fabrikam.accounts demo-consultant Consultant
+npm --prefix web ci
+```
+
+Start each process in its own terminal from the repository root.
+
+```sh
+uv run uvicorn fabrikam.api.app:app --host 127.0.0.1 --port 8000 --no-access-log
+uv run python -m fabrikam.worker
+npm --prefix web run dev
+```
+
+Open http://localhost:3000 to sign in. If you use a different browser origin, set `PORTAL_ORIGIN` on the API to its exact scheme, host, and port. For hosted HTTPS, set `PORTAL_SECURE_COOKIE=1`. Next.js connects to `http://127.0.0.1:8000` by default. Set `API_UPSTREAM` on the Next.js process to change that address.
+
+Set `FABRIKAM_MODEL_PROVIDER` to a server-side `module:factory` for a stub model. The worker calls the factory without arguments and uses the integrated Word and extraction engines. Generate the API specification with `uv run python -m fabrikam.api.openapi`.
 
 The server configuration is described in [.env.example](.env.example).
 
@@ -50,8 +72,9 @@ The release runbook will cover building the images, applying schema migrations, 
 
 ## Verification plan
 
-- Run `pytest` API integration tests against PostgreSQL with stubbed Azure OpenAI. Cover the Consultant and Manager flows, upload and regeneration, queue retries, stale job completion, and Word downloads.
+- Run `uv run pytest` against a dedicated PostgreSQL database with stubbed Azure OpenAI. Set `PORTAL_TEST_DATABASE_URL` to use a different database from `DATABASE_URL`. Cover the Consultant and Manager flows, upload and regeneration, queue retries, stale job completion, and Word downloads.
 - Use the shared synthetic fixtures for unit, API, and document fidelity tests. Check Word formatting, nested career blocks, evidence, missing fields, and a field introduced by template revision. [Synthetic fixtures and expected results](docs/contracts.md#synthetic-fixtures-and-expected-results)
+- Run `npm --prefix web run typecheck` and `npm --prefix web run build`. Install the Playwright Chromium browser with `npx --prefix web playwright install chromium`, then run `npm --prefix web test`.
 - Use the six supplied PDFs for local manual and demo verification. Keep them out of automated test fixtures and version control.
 
 ## Decision log
