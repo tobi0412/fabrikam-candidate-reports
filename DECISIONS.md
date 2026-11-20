@@ -261,3 +261,27 @@ the HTTP schema in `docs/openapi.json`. Work packages import these interfaces.
 The local Python project uses uv and Python 3.12+. Synthetic fixtures are built
 in memory. Automated workflows inject a model provider and use a dedicated local
 PostgreSQL database. Q17 and Q21 guide implementation pending client feedback.
+
+### Release packaging and Azure prerequisites
+
+Package the API, worker, migrations, and account CLI in one Python image. Use a
+separate Next.js image. Next.js and FastAPI share a Container App and communicate
+over loopback. Azure routes HTTPS to Next.js. The portal can idle at zero
+replicas. Keep one worker replica to poll the durable PostgreSQL queue.
+
+Use the existing private Azure Container Registry and provisioned Azure OpenAI
+deployment. A user-assigned managed identity pulls the images. Reference the
+database URI and the model credential through Container Apps secrets. Give
+the model credential to the worker and use a separate PostgreSQL login for
+application queries and migrations.
+
+Use PostgreSQL 16 on Burstable `Standard_B1ms` with 32 GiB and seven days of
+backup retention. Check the regional SKU and grant eligibility at release.
+Bootstrap the apps with no ingress or database clients to discover their
+outbound IPs. Run migrations from a temporarily allowlisted runner. Release
+images by digest and keep schema changes backward compatible during an
+in-place rollout.
+
+Store synthetic smoke data locally until the hosted evaluation is authorized.
+The release creates no log analytics workspace. Treat any change to data
+retention, identity, or access as a separate product decision.

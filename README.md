@@ -46,7 +46,7 @@ Store local credentials in `.env` and keep it outside version control. Keep CVs,
 
 The hosted evaluation will use Azure Container Apps on the Consumption workload profile, with one HTTPS web/API app and a separate worker app whose ingress is disabled. Azure Database for PostgreSQL Flexible Server will use a firewall allowlist for Container Apps outbound IPs and a connection configured with `sslmode=require`. The worker that holds the PostgreSQL advisory lock can start model calls. Claim tokens guard attempt writes after a worker takes over.
 
-The release runbook will cover building the images, applying schema migrations, deploying both apps, and verifying sign-in, role enforcement, and a generated Word download. It will also cover updating the database allowlist when outbound IPs change and rolling back a bad release. Hosted credentials will use server-side Azure secret references. The demo targets $0 out of pocket within eligible grants or credits. [Azure Consumption pricing](https://azure.microsoft.com/en-us/pricing/details/container-apps/) · [Azure free offers](https://azure.microsoft.com/en-us/pricing/purchase-options/azure-account)
+The release runbook covers local image builds and smoke tests, database migration, Azure release, firewall updates, and rollback. Hosted credentials will use server-side Azure secret references. The demo targets $0 out of pocket within eligible grants or credits. [Release runbook](docs/release.md) · [Azure Consumption pricing](https://azure.microsoft.com/en-us/pricing/details/container-apps/) · [Azure free offers](https://azure.microsoft.com/en-us/pricing/purchase-options/azure-account)
 
 ## Verification plan
 

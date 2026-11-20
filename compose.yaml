@@ -1,0 +1,49 @@
+x-backend: &backend
+  image: fabrikam-backend:local
+  environment: &database
+    DATABASE_URL: postgresql://fabrikam:${LOCAL_DB_PASSWORD:?Set LOCAL_DB_PASSWORD}@db:5432/fabrikam
+  depends_on:
+    db:
+      condition: service_healthy
+
+services:
+  db:
+    image: postgres:16-bookworm
+    environment:
+      POSTGRES_USER: fabrikam
+      POSTGRES_PASSWORD: ${LOCAL_DB_PASSWORD:?Set LOCAL_DB_PASSWORD}
+      POSTGRES_DB: fabrikam
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "fabrikam", "-d", "fabrikam"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+
+  api:
+    <<: *backend
+    environment:
+      <<: *database
+      PORTAL_ORIGIN: http://localhost:3000
+
+  worker:
+    <<: *backend
+    command: ["python", "-m", "fabrikam.worker"]
+    environment:
+      <<: *database
+      AZURE_OPENAI_ENDPOINT:
+      AZURE_OPENAI_DEPLOYMENT:
+      AZURE_OPENAI_API_KEY:
+
+  web:
+    image: fabrikam-web:local
+    environment:
+      API_UPSTREAM: http://api:8000
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - api
+
+volumes:
+  postgres-data:
