@@ -242,6 +242,8 @@ uploads/
 outputs/
 generated/
 reference-material/
+/reference-materials/
+/.reference-materials/
 cvs/
 
 # === Databases & Local Storage ===
