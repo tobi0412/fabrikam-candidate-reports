@@ -1,0 +1,298 @@
+"""Render approved mappings against a fresh copy of the original Word package."""
+
+from collections.abc import Callable, Iterator
+from copy import deepcopy
+from dataclasses import dataclass
+from itertools import count
+from zipfile import BadZipFile
+
+from lxml import etree
+
+from fabrikam.contracts.extraction import (
+    ExtractionRequest,
+    ExtractionResult,
+    RequestedField,
+    RequestedGroup,
+    ResultItem,
+)
+from fabrikam.contracts.render import (
+    KeepLabelField,
+    PositionValues,
+    RenderedReport,
+    RenderError,
+)
+from fabrikam.contracts.word import (
+    BlockTarget,
+    CVSource,
+    Field,
+    PositionSource,
+    RepeatGroup,
+    TemplateMapping,
+    TextTarget,
+)
+
+from .mapping import check_approved
+from .package import XML_SPACE, Element, Package, W, children, text_slices
+
+_PARAGRAPH_ID = "{http://schemas.microsoft.com/office/word/2010/wordml}paraId"
+_DRAWING_PROPERTIES = (
+    "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}docPr"
+)
+
+
+def _unused_ids(used: set[int]) -> Iterator[int]:
+    return (id_ for id_ in count(1) if id_ not in used)
+
+
+def build_extraction_request(
+    template_version_id: str, mapping: TemplateMapping
+) -> ExtractionRequest:
+    def request_fields(fields: tuple[Field, ...]) -> tuple[RequestedField, ...]:
+        return tuple(
+            RequestedField(id=field.id, description=field.description)
+            for field in fields
+            if isinstance(field.source, CVSource)
+        )
+
+    def request_group(group: RepeatGroup) -> RequestedGroup:
+        return RequestedGroup(
+            id=group.id,
+            fields=request_fields(group.fields),
+            groups=tuple(request_group(child) for child in group.groups),
+        )
+
+    return ExtractionRequest(
+        template_version_id=template_version_id,
+        fields=request_fields(mapping.fields),
+        groups=tuple(request_group(group) for group in mapping.groups),
+    )
+
+
+def keep_label_fields(mapping: TemplateMapping) -> tuple[KeepLabelField, ...]:
+    checklist: list[KeepLabelField] = []
+
+    def collect(
+        fields: tuple[Field, ...],
+        groups: tuple[RepeatGroup, ...],
+        path: tuple[str, ...],
+    ) -> None:
+        checklist.extend(
+            KeepLabelField(field_id=field.id, label=field.label, group_path=path)
+            for field in fields
+            if isinstance(field.source, CVSource)
+            and field.target is not None
+            and field.removable_block is not None
+        )
+        for group in groups:
+            collect(group.fields, group.groups, (*path, group.id))
+
+    collect(mapping.fields, mapping.groups, ())
+    return tuple(checklist)
+
+
+def _check_result(
+    result: ResultItem,
+    fields: tuple[Field, ...],
+    groups: tuple[RepeatGroup, ...],
+) -> bool:
+    cv_ids = {field.id for field in fields if isinstance(field.source, CVSource)}
+    groups_by_id = {group.id: group for group in groups}
+    if result.fields.keys() - cv_ids or result.groups.keys() - groups_by_id.keys():
+        raise RenderError(
+            "The extraction result contains keys outside their mapped scope."
+        )
+    supported = False
+    for value in result.fields.values():
+        if value is not None:
+            if not value.value.strip() or not value.evidence:
+                raise RenderError(
+                    "The extraction result contains an unsupported value."
+                )
+            supported = True
+    for id_, items in result.groups.items():
+        group = groups_by_id[id_]
+        for item in items:
+            if not _check_result(item, group.fields, group.groups):
+                raise RenderError(
+                    "The extraction result contains an empty repeat item."
+                )
+            supported = True
+    return supported
+
+
+def _replace(paragraph: Element, target: TextTarget, value: str) -> None:
+    slices, _, _ = text_slices(paragraph)
+    for item in slices:
+        if max(item.start, target.start) >= min(item.end, target.end):
+            continue
+        text = item.node.text or ""
+        prefix = text[: max(0, target.start - item.start)]
+        suffix = text[min(len(text), target.end - item.start) :]
+        replacement = prefix + (value if item.start <= target.start else "") + suffix
+        item.node.text = replacement
+        if replacement != replacement.strip():
+            item.node.set(XML_SPACE, "preserve")
+
+
+def _remove(elements: tuple[Element, ...]) -> None:
+    parent = elements[0].getparent()
+    for element in elements:
+        parent.remove(element)
+    remaining = children(parent)
+    if parent.tag == W + "tc" and (not remaining or remaining[-1].tag != W + "p"):
+        etree.SubElement(parent, W + "p")
+
+
+@dataclass
+class Renderer:
+    package: Package
+    position: PositionValues
+    keep_labels: frozenset[str]
+    changed_parts: set[str]
+
+    def _block(self, block: BlockTarget) -> tuple[Element, ...]:
+        # Resolve against the original coordinates cached before any rendering.
+        return self.blocks[
+            (block.container.part, block.container.children, block.start, block.end)
+        ]
+
+    def apply(
+        self,
+        fields: tuple[Field, ...],
+        groups: tuple[RepeatGroup, ...],
+        result: ResultItem,
+        node: Callable[[Element], Element],
+    ) -> None:
+        edits: list[tuple[TextTarget, Element, str]] = []
+        for field in fields:
+            target = field.target
+            if target is None:
+                raise RenderError("The mapping has an unresolved target.")
+            self.changed_parts.add(target.paragraph.part)
+            if isinstance(field.source, PositionSource):
+                value = getattr(self.position, field.source.key)
+            elif extracted := result.fields.get(field.id):
+                value = extracted.value
+            elif field.removable_block is not None and field.id not in self.keep_labels:
+                _remove(
+                    tuple(
+                        node(element) for element in self._block(field.removable_block)
+                    )
+                )
+                continue
+            else:
+                value = ""
+            edits.append(
+                (
+                    target,
+                    node(
+                        self.paragraphs[
+                            (target.paragraph.part, target.paragraph.children)
+                        ]
+                    ),
+                    value,
+                )
+            )
+
+        for target, paragraph, value in sorted(edits, key=lambda edit: -edit[0].start):
+            _replace(paragraph, target, value)
+
+        for group in groups:
+            prototype = self._block(group.block)
+            existing = tuple(node(element) for element in prototype)
+            self.changed_parts.add(group.block.container.part)
+            for item in result.groups.get(group.id, ()):
+                copies: dict[Element, Element] = {}
+                for original in prototype:
+                    clone = deepcopy(original)
+                    existing[0].addprevious(clone)
+                    copies.update(zip(original.iter(), clone.iter(), strict=True))
+                    for element in clone.iter():
+                        if _PARAGRAPH_ID in element.attrib:
+                            element.set(
+                                _PARAGRAPH_ID, f"{next(self.paragraph_ids):08X}"
+                            )
+                        if element.tag == _DRAWING_PROPERTIES:
+                            element.set("id", str(next(self.drawing_ids)))
+                self.apply(group.fields, group.groups, item, copies.__getitem__)
+            _remove(existing)
+
+    def prepare(self, mapping: TemplateMapping) -> None:
+        self.paragraph_ids = _unused_ids(
+            {
+                int(value, 16)
+                for root in self.package.roots.values()
+                for element in root.iter()
+                if (value := element.get(_PARAGRAPH_ID)) is not None
+            }
+        )
+        self.drawing_ids = _unused_ids(
+            {
+                int(value)
+                for root in self.package.roots.values()
+                for element in root.iter(_DRAWING_PROPERTIES)
+                if (value := element.get("id")) is not None
+            }
+        )
+        self.paragraphs = {
+            path: paragraph.element
+            for path, paragraph in self.package.paragraphs.items()
+        }
+        self.blocks: dict[
+            tuple[str, tuple[int, ...], int, int], tuple[Element, ...]
+        ] = {}
+
+        def remember(block: BlockTarget) -> None:
+            self.blocks[
+                block.container.part, block.container.children, block.start, block.end
+            ] = self.package.block(block)
+
+        def visit(fields: tuple[Field, ...], groups: tuple[RepeatGroup, ...]) -> None:
+            for field in fields:
+                if field.removable_block is not None:
+                    remember(field.removable_block)
+            for group in groups:
+                remember(group.block)
+                visit(group.fields, group.groups)
+
+        visit(mapping.fields, mapping.groups)
+
+
+def render_report(
+    docx_bytes: bytes,
+    mapping: TemplateMapping,
+    position: PositionValues,
+    extraction: ExtractionResult,
+    keep_label_field_ids: frozenset[str],
+) -> RenderedReport:
+    try:
+        package = Package(docx_bytes)
+        check_approved(package, mapping)
+        if keep_label_field_ids - {
+            field.field_id for field in keep_label_fields(mapping)
+        }:
+            raise RenderError("The keep-label selection contains an unmapped field.")
+        _check_result(extraction.root, mapping.fields, mapping.groups)
+        renderer = Renderer(package, position, keep_label_field_ids, set())
+        renderer.prepare(mapping)
+        renderer.apply(
+            mapping.fields, mapping.groups, extraction.root, lambda element: element
+        )
+        docx_bytes = package.write(renderer.changed_parts)
+    except RenderError:
+        raise
+    except (
+        BadZipFile,
+        OSError,
+        RuntimeError,
+        ValueError,
+        etree.LxmlError,
+    ):
+        raise RenderError(
+            "The report could not be rendered from the supplied Word mapping and values."
+        ) from None
+
+    name = extraction.root.fields.get(mapping.candidate_name_field_id or "")
+    return RenderedReport(
+        docx_bytes=docx_bytes, candidate_name=name.value if name else None
+    )

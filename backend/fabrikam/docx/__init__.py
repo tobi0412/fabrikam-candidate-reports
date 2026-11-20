@@ -1,0 +1,17 @@
+"""Word template review and deterministic report rendering."""
+
+from .analysis import analyze_template
+from .mapping import describe_mapping, select_mapping_target, validate_approved_mapping
+from .package import validate_docx_upload
+from .render import build_extraction_request, keep_label_fields, render_report
+
+__all__ = [
+    "analyze_template",
+    "build_extraction_request",
+    "describe_mapping",
+    "keep_label_fields",
+    "render_report",
+    "select_mapping_target",
+    "validate_approved_mapping",
+    "validate_docx_upload",
+]
