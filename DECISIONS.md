@@ -110,6 +110,12 @@ New fields can enter the extraction request through a template change. Determini
 
 Start with PyMuPDF (`fitz`) text blocks and coordinates. Normalize wrapped tokens and multi-column reading order. Render individual pages for multimodal Azure OpenAI extraction only when text is empty, corrupt, or fails basic quality checks. Require a supporting CV quote or source reference for every extracted field in the structured JSON. Leave unsupported fields null or missing.
 
+The model classifies the supplied document independently of the requested
+fields. A CV classification identifies the CV regions with inclusive line
+ranges for normalized text and bounding boxes for fallback page images.
+Evidence for a CV value must fit within those regions. Region coordinates
+are validated during extraction and stay out of the stored result.
+
 **Consequence**
 
 Text-first processing keeps routine model requests smaller. The image path handles damaged text layers and layouts that defeat text extraction. Evidence travels with extracted values as candidate data and stays out of logs.

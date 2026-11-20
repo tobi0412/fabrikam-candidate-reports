@@ -1,6 +1,9 @@
 from __future__ import annotations
+
 from typing import Annotated, Literal
+
 from pydantic import Field as PydanticField
+
 from .base import ContractModel
 
 
@@ -49,8 +52,11 @@ class ResultItem(ContractModel):
     groups: dict[str, tuple[ResultItem, ...]]
 
 
+type DocumentKind = Literal["cv", "cover_letter", "other", "unknown"]
+
+
 class ExtractionResult(ContractModel):
-    document_kind: Literal["cv", "cover_letter", "unknown"]
+    document_kind: DocumentKind
     root: ResultItem
 
 

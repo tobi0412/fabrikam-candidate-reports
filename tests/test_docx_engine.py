@@ -10,6 +10,7 @@ from docx.document import Document as WordDocument
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from fabrikam.contracts.extraction import (
+    DocumentKind,
     ExtractionResult,
     ResultItem,
     SupportedValue,
@@ -30,7 +31,6 @@ from fabrikam.docx import (
     analyze_template,
     build_extraction_request,
     describe_mapping,
-    keep_label_fields,
     render_report,
     select_mapping_target,
     validate_approved_mapping,
@@ -117,10 +117,6 @@ async def test_v2_formats_split_runs_and_protects_comments() -> None:
         "title",
         "dates",
     ]
-    checklist = keep_label_fields(mapping)
-    assert [(field.field_id, field.label, field.group_path) for field in checklist] == [
-        ("location", "Location", ()),
-    ]
     summary = describe_mapping(source, review)
     assert summary.candidate_name_field_id == "candidate_name"
     assert summary.fields[-1].can_remove_line
@@ -130,7 +126,7 @@ async def test_v2_formats_split_runs_and_protects_comments() -> None:
     )
 
     result = _result()
-    rendered = render_report(source, mapping, POSITION, result, frozenset())
+    rendered = render_report(source, mapping, POSITION, result)
     assert rendered.candidate_name == "Alex Example"
     doc = Document(BytesIO(rendered.docx_bytes))
     original = Document(BytesIO(source))
@@ -161,14 +157,24 @@ async def test_v2_formats_split_runs_and_protects_comments() -> None:
     assert membership.runs[2].italic and membership.runs[2].text == ""
     assert doc.paragraphs[-1]._p.xml == original.paragraphs[-1]._p.xml
 
-    rendered = render_report(source, mapping, POSITION, result, frozenset({"location"}))
-    kept = Document(BytesIO(rendered.docx_bytes))
-    assert kept.paragraphs[-3].text == "Location: "
-    assert (
-        kept.paragraphs[-3].runs[0]._r.find(qn("w:t")).get(qn("xml:space"))
-        == "preserve"
-    )
-    assert kept.paragraphs[-1]._p.xml == original.paragraphs[-1]._p.xml
+
+async def test_missing_values_follow_the_same_mapping_across_positions() -> None:
+    source = template_bytes("v2")
+    mapping = (await analyze_template(source, executor=StubExecutor())).mapping
+    result = _result()
+    result.root.fields["professional_membership"] = None
+    original = Document(BytesIO(source))
+    for position in (
+        POSITION,
+        PositionValues(job_title="Architect", hiring_company="Another Company"),
+    ):
+        rendered = render_report(source, mapping, position, result)
+        output = Document(BytesIO(rendered.docx_bytes))
+        lines = [paragraph.text for paragraph in output.paragraphs]
+        assert "Membership: " in lines
+        assert not any(line.startswith("Location:") for line in lines)
+        assert f"Assignment: {position.job_title}" in lines
+        assert output.paragraphs[-1]._p.xml == original.paragraphs[-1]._p.xml
 
 
 @pytest.mark.parametrize("variant", ["v1", "v1-table"])
@@ -188,7 +194,6 @@ async def test_multiple_employers_keep_roles_and_prototype_properties(
         original.paragraphs[6]._p.set(paragraph_id, "00000002")
     source = _save(original)
     mapping = (await analyze_template(source, executor=StubExecutor())).mapping
-    assert keep_label_fields(mapping) == ()
     result = _result(v2=False)
     employment = result.root.groups["employment"][0]
     result.root.groups["employment"] = (
@@ -201,7 +206,7 @@ async def test_multiple_employers_keep_roles_and_prototype_properties(
         ),
         ResultItem(fields={"employer": _value("Independent")}, groups={}),
     )
-    rendered = render_report(source, mapping, POSITION, result, frozenset())
+    rendered = render_report(source, mapping, POSITION, result)
     output = Document(BytesIO(rendered.docx_bytes))
     expected = [
         "Employer\tExample Systems",
@@ -240,9 +245,9 @@ async def test_partial_report_drops_the_empty_career_prototype(
     source = template_bytes(variant)
     mapping = (await analyze_template(source, executor=StubExecutor())).mapping
     partial = ExtractionResult(
-        document_kind="cover_letter", root=ResultItem(fields={}, groups={})
+        document_kind="cv", root=ResultItem(fields={}, groups={})
     )
-    rendered = render_report(source, mapping, POSITION, partial, frozenset())
+    rendered = render_report(source, mapping, POSITION, partial)
     assert rendered.candidate_name is None
     output = Document(BytesIO(rendered.docx_bytes))
     lines = [p.text for p in output.paragraphs]
@@ -297,7 +302,7 @@ async def test_ambiguous_mapping_selection_renders_only_the_chosen_location() ->
         == "Qualifications / Membership"
     )
     validate_approved_mapping(source, resolved.mapping)
-    artifact = render_report(source, resolved.mapping, POSITION, _result(), frozenset())
+    artifact = render_report(source, resolved.mapping, POSITION, _result())
     lines = [p.text for p in Document(BytesIO(artifact.docx_bytes)).paragraphs]
     assert [line for line in lines if line.startswith("Membership")] == [
         "Membership: Synthetic Engineering Guild",
@@ -402,22 +407,30 @@ async def test_invalid_model_payload_is_a_failed_analysis() -> None:
     assert isinstance(raised.value.__context__, ValidationError)
 
 
-async def test_renderer_rejects_wrong_scopes_and_keep_label_ids() -> None:
+@pytest.mark.parametrize("kind", ["cover_letter", "other", "unknown"])
+async def test_renderer_rejects_non_cv_with_supported_values(
+    kind: DocumentKind,
+) -> None:
     source = template_bytes("v2")
     mapping = (await analyze_template(source, executor=StubExecutor())).mapping
-    for field_id in ("professional_membership", "assignment_title", "unknown"):
-        with pytest.raises(RenderError, match="keep-label"):
-            render_report(source, mapping, POSITION, _result(), frozenset({field_id}))
+    result = ExtractionResult(document_kind=kind, root=_result().root)
+    with pytest.raises(RenderError, match="requires a verified CV"):
+        render_report(source, mapping, POSITION, result)
+
+
+async def test_renderer_rejects_wrong_scopes_and_empty_items() -> None:
+    source = template_bytes("v2")
+    mapping = (await analyze_template(source, executor=StubExecutor())).mapping
     for field_id in ("employer", "assignment_title", "invented"):
         result = _result()
         result.root.fields[field_id] = None
         with pytest.raises(RenderError, match="outside their mapped scope"):
-            render_report(source, mapping, POSITION, result, frozenset())
+            render_report(source, mapping, POSITION, result)
 
     result = _result()
     result.root.groups["employment"] = (ResultItem(fields={}, groups={}),)
     with pytest.raises(RenderError, match="empty repeat item"):
-        render_report(source, mapping, POSITION, result, frozenset({"location"}))
+        render_report(source, mapping, POSITION, result)
 
 
 async def test_word_text_is_literal_and_preserves_surrounding_formatting() -> None:
@@ -426,7 +439,7 @@ async def test_word_text_is_literal_and_preserves_surrounding_formatting() -> No
     result = _result()
     value = "  A & B <Research> ${example} 🧪  "
     result.root.fields["professional_membership"] = _value(value)
-    rendered = render_report(source, mapping, POSITION, result, frozenset())
+    rendered = render_report(source, mapping, POSITION, result)
     output = Document(BytesIO(rendered.docx_bytes))
     membership = next(p for p in output.paragraphs if p.text.startswith("Membership:"))
     assert membership.text == "Membership: " + value
@@ -474,7 +487,7 @@ async def test_unsupported_word_structures_block_approval(
         validate_approved_mapping(source, review.mapping)
 
 
-async def test_nested_keep_label_applies_to_each_supported_role() -> None:
+async def test_nested_missing_value_removes_only_the_mapped_line() -> None:
     doc = Document(BytesIO(template_bytes("v1-table")))
     doc.tables[0].cell(1, 1).add_paragraph("Level: [LEVEL]")
     source = _save(doc)
@@ -510,20 +523,16 @@ async def test_nested_keep_label_applies_to_each_supported_role() -> None:
     mapping = (
         await analyze_template(source, executor=_with_proposal(add_level))
     ).mapping
-    (field,) = keep_label_fields(mapping)
-    assert field.group_path == ("employment", "roles")
     result = _result(v2=False)
     result.root.groups["employment"][0].groups["roles"][0].fields["level"] = _value(
         "Senior"
     )
-    for keep_label in (frozenset(), frozenset({"level"})):
-        rendered = render_report(source, mapping, POSITION, result, keep_label)
-        rows = Document(BytesIO(rendered.docx_bytes)).tables[0].rows
-        assert rows[1].cells[1].paragraphs[-1].text == "Level: Senior"
-        assert [p.text for p in rows[2].cells[1].paragraphs] == [
-            "Lead Engineer — Mar 2023–Present",
-            *(["Level: "] if keep_label else []),
-        ]
+    rendered = render_report(source, mapping, POSITION, result)
+    rows = Document(BytesIO(rendered.docx_bytes)).tables[0].rows
+    assert rows[1].cells[1].paragraphs[-1].text == "Level: Senior"
+    assert [p.text for p in rows[2].cells[1].paragraphs] == [
+        "Lead Engineer — Mar 2023–Present",
+    ]
 
 
 async def test_position_target_in_header_preserves_other_parts() -> None:
@@ -549,9 +558,7 @@ async def test_position_target_in_header_preserves_other_parts() -> None:
         return proposal.model_copy(update={"fields": (*proposal.fields, field)})
 
     review = await analyze_template(source, executor=_with_proposal(add_header_field))
-    rendered = render_report(
-        source, review.mapping, POSITION, _result(v2=False), frozenset()
-    )
+    rendered = render_report(source, review.mapping, POSITION, _result(v2=False))
     header = Document(BytesIO(rendered.docx_bytes)).sections[0].header.paragraphs[0]
     assert header.text == "Fabrikam Search Example Hiring"
     assert header.runs[1].bold
