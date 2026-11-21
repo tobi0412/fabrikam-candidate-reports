@@ -96,6 +96,7 @@ class TemplateMapping(ContractModel):
 	groups: tuple[RepeatGroup, ...]
 	protected_regions: tuple[ProtectedRegion, ...]
 	candidate_name_field_id: str | None
+	cleared_markers: tuple[TextTarget, ...] = ()
 
 class TargetChoice(ContractModel):
 	id: str
@@ -246,6 +247,13 @@ The engine derives display context from the saved DOCX, using the
 enclosing section or block and visible label or text. An unresolved
 field has no selected target context. Preserve mapping order in the
 summary. Render Word context as plain text in the portal.
+
+The field editor offers location choices per existing section, including
+sections with zero choices. Section paths expose nesting without exposing
+Word coordinates. Add and edit apply a server-issued choice in the same
+revision as the metadata. Remove projects the local Word excerpt that will
+remain. Cleared marker targets affect only rendering and do not enter the
+CV extraction request.
 
 ### Extraction and evidence
 
@@ -548,7 +556,7 @@ accepts query parameters in the first implementation.
 an authenticated Manager. Apply the shared Position access policy to lists, individual Positions,
 and their Candidate routes.
 The path `{id}` identifies the resource named in the path. The template
-activation route identifies a version. Other template item routes
+activation and draft creation routes identify a version. Other template item routes
 identify a proposal. The last column lists route-specific errors in
 addition to the common status rules below.
 
@@ -571,6 +579,9 @@ addition to the common status rules below.
 | `POST /templates/{id}/retry-analysis` | Manager     | JSON `TemplateRevision`    | `202 TemplateProposal`                 | `409 template_proposal_changed`, `409 template_analysis_not_retryable`                         |
 | `POST /templates/{id}/preview`        | Manager     | JSON `TemplateRevision`    | `200` DOCX attachment                  | `409 template_not_reviewable`, `409 template_proposal_changed`, `409 template_mapping_blocked` |
 | `PATCH /templates/{id}/mapping`       | Manager     | JSON `MappingSelection`    | `200 TemplateProposal`                 | `409 template_not_reviewable`, `409 template_proposal_changed`, `422 invalid_mapping_choice`   |
+| `POST /templates/{id}/field-editor`   | Manager     | JSON `FieldOptionsRequest` | `200 FieldEditorOptions`               | `409 template_not_reviewable`, `409 template_proposal_changed`, `422 invalid_field_edit`       |
+| `PATCH /templates/{id}/fields`        | Manager     | JSON `FieldMutation`       | `200 TemplateProposal`                 | `409 template_not_reviewable`, `409 template_proposal_changed`, `422 invalid_field_edit`       |
+| `POST /templates/{id}/draft`          | Manager     | Empty                      | `201 TemplateProposal`                 | `409 template_source_unavailable`                                                              |
 | `POST /templates/{id}/confirm`        | Manager     | JSON `ConfirmTemplate`     | `200 TemplateVersion`                  | `409 template_not_reviewable`, `409 template_proposal_changed`, `409 template_mapping_blocked` |
 | `POST /templates/{id}/activate`       | Manager     | Empty                      | `200 TemplateVersion`                  |                                                                                                |
 | `POST /templates/{id}/cancel`         | Manager     | Empty                      | `204`                                  | `409 template_already_confirmed`                                                               |

@@ -11,6 +11,8 @@ from fabrikam.contracts.model import ModelExecutor
 from fabrikam.contracts.render import PositionValues, RenderedReport
 from fabrikam.contracts.word import (
     EditableFieldTargets,
+    FieldChange,
+    FieldEditorOptions,
     MappingReview,
     MappingSummary,
     TemplateMapping,
@@ -31,6 +33,22 @@ class WordEngine(Protocol):
     ) -> tuple[EditableFieldTargets, ...]: ...
     def select_mapping_target(
         self, docx_bytes: bytes, review: MappingReview, *, field_id: str, choice_id: str
+    ) -> MappingReview: ...
+    def field_editor_options(
+        self,
+        docx_bytes: bytes,
+        review: MappingReview,
+        *,
+        field_id: str | None,
+        draft_key: str,
+    ) -> FieldEditorOptions: ...
+    def change_mapping_field(
+        self,
+        docx_bytes: bytes,
+        review: MappingReview,
+        change: FieldChange,
+        *,
+        draft_key: str,
     ) -> MappingReview: ...
     def validate_approved_mapping(
         self, docx_bytes: bytes, mapping: TemplateMapping

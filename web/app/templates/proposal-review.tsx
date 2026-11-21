@@ -25,6 +25,7 @@ import {
   Status,
 } from "../../lib/ui";
 import { useSubmit } from "../../lib/use-submit";
+import { FieldEditorDialog, type FieldEdit } from "./field-editor";
 
 type FieldEditor = (fieldId: string) => ReactNode;
 
@@ -211,6 +212,7 @@ export function ProposalReview({
   const [notice, setNotice] = useState("");
   const [progress, setProgress] = useState("");
   const [needsReload, setNeedsReload] = useState(false);
+  const [fieldEdit, setFieldEdit] = useState<FieldEdit>();
   const heading = useRef<HTMLHeadingElement>(null);
   const path = `/templates/${encodeURIComponent(review.proposal_id)}`;
   const reviewable = review.review_state === "reviewable";
@@ -274,6 +276,11 @@ export function ProposalReview({
 
   const locations = reviewLocations(review);
   const available = offeredLocations(review);
+  const editingField =
+    fieldEdit?.kind === "edit"
+      ? (locations.fields.get(fieldEdit.field.field_id)?.field ??
+        fieldEdit.field)
+      : null;
   const issueEditors = new Map<string, number>();
   orderedIssues.forEach(({ field_id }, index) => {
     if (field_id && available.has(field_id) && !issueEditors.has(field_id)) {
@@ -313,17 +320,32 @@ export function ProposalReview({
   }
 
   function inlineEditor(fieldId: string) {
-    if (!reviewable || issueEditors.has(fieldId) || !available.has(fieldId))
-      return null;
+    const field = locations.fields.get(fieldId)?.field;
+    if (!field || !reviewable) return null;
     return (
-      <dd>
-        <details className="field-correction">
-          <summary>
-            Change location for {locations.fields.get(fieldId)?.field.label}
-          </summary>
-          {choiceEditor(fieldId)}
-        </details>
+      <dd className="field-controls">
+        {editButton(field)}
+        {!issueEditors.has(fieldId) && available.has(fieldId) && (
+          <details className="field-correction">
+            <summary>Change location for {field.label}</summary>
+            {choiceEditor(fieldId)}
+          </details>
+        )}
       </dd>
+    );
+  }
+
+  function editButton(field: ReviewField) {
+    return (
+      <button
+        type="button"
+        className="field-edit-trigger"
+        aria-label={`Edit field ${field.label}`}
+        disabled={disabled}
+        onClick={() => setFieldEdit({ kind: "edit", field })}
+      >
+        Edit field
+      </button>
     );
   }
 
@@ -352,6 +374,26 @@ export function ProposalReview({
         </div>
       </div>
       <ErrorMessage>{error}</ErrorMessage>
+      {fieldEdit && reviewable && (
+        <FieldEditorDialog
+          edit={
+            editingField
+              ? { kind: "edit", field: editingField }
+              : { kind: "add" }
+          }
+          review={review}
+          path={path}
+          refresh={reload}
+          close={() => setFieldEdit(undefined)}
+          saved={(updated, confirmation) => {
+            setFieldEdit(undefined);
+            updateProposal(updated);
+            setError("");
+            setNotice(confirmation);
+            requestAnimationFrame(() => heading.current?.focus());
+          }}
+        />
+      )}
       <div role="status">
         {progress ? (
           <p className="muted">{progress}</p>
@@ -438,6 +480,7 @@ export function ProposalReview({
                   )}
                 {reviewable &&
                   item.severity === "blocking" &&
+                  !field &&
                   !(item.field_id && issueEditors.has(item.field_id)) && (
                     <p>
                       If the mapping has no eligible location for this issue,
@@ -446,6 +489,11 @@ export function ProposalReview({
                     </p>
                   )}
                 {item.field_id && editorHere && choiceEditor(item.field_id)}
+                {reviewable && field && item.severity === "blocking" && (
+                  <div className="field-controls">
+                    {editButton(field.field)}
+                  </div>
+                )}
               </div>
             );
           })}
@@ -454,6 +502,15 @@ export function ProposalReview({
       {review.mapping && (
         <details open={reviewable} className="mapping">
           <summary>Word mapping</summary>
+          {reviewable && (
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => setFieldEdit({ kind: "add" })}
+            >
+              Add field
+            </button>
+          )}
           <FieldSources fields={review.mapping.fields} editor={inlineEditor} />
           {review.mapping.groups.length > 0 && (
             <>

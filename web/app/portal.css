@@ -1363,3 +1363,155 @@ button[aria-disabled="true"] {
     min-height: 44px;
   }
 }
+
+.field-controls {
+  margin-block-start: 0.5rem;
+}
+
+.field-edit-trigger {
+  min-height: 34px;
+}
+
+.version-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.4rem;
+}
+
+.field-dialog {
+  width: min(43rem, calc(100% - 1.5rem));
+  max-height: calc(100dvh - 1.5rem);
+  padding: clamp(1rem, 4vw, 1.5rem);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.field-dialog::backdrop {
+  background: rgb(18 50 51 / 56%);
+}
+
+.field-dialog > h2 {
+  font: 700 1.4rem var(--display);
+  margin-block-end: 0.85rem;
+}
+
+.field-dialog > .notice {
+  margin-block-end: 0.85rem;
+}
+
+.field-edit-form {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  align-items: start;
+  gap: 1rem 1.2rem;
+}
+
+.field-excerpt {
+  margin: 0;
+  padding: 0.75rem 0.875rem;
+  background: var(--accent-tint);
+  border-inline-start: 3px solid var(--accent);
+  overflow-wrap: anywhere;
+}
+
+.field-excerpt figcaption {
+  font-weight: 700;
+  font-size: 0.875rem;
+  margin-block-end: 0.35rem;
+}
+
+.field-excerpt p {
+  font-size: 0.8125rem;
+}
+
+.field-excerpt blockquote {
+  margin: 0.55rem 0 0;
+  padding-block-start: 0.45rem;
+  border-block-start: 1px solid var(--line-strong);
+  font-family: var(--display);
+  white-space: pre-wrap;
+}
+
+.field-edit-inputs {
+  display: grid;
+  gap: 0.65rem;
+  min-inline-size: 0;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+
+.field-edit-inputs label {
+  display: grid;
+  gap: 0.25rem;
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+
+.field-edit-inputs :is(input, select, textarea) {
+  min-block-size: 42px;
+  width: 100%;
+  padding: 0.45rem 0.55rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  color: var(--ink);
+  background: var(--paper);
+  font: inherit;
+  font-weight: 400;
+}
+
+.field-edit-inputs textarea {
+  resize: vertical;
+}
+
+.field-edit-inputs :disabled {
+  color: var(--muted);
+  background: var(--subtle);
+}
+
+.field-edit-inputs p,
+.field-removal-reason,
+.field-removal > p {
+  font-size: 0.875rem;
+}
+
+.field-edit-actions,
+.field-removal-reason {
+  grid-column: 1 / -1;
+}
+
+.field-edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding-block-start: 0.75rem;
+  border-block-start: 1px solid var(--line);
+}
+
+.field-edit-actions button.danger {
+  margin-inline-end: auto;
+}
+
+.field-removal {
+  display: grid;
+  gap: 0.65rem;
+}
+
+.field-removal .actions {
+  margin: 0;
+}
+
+@media (max-width: 560px) {
+  .field-edit-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .field-edit-inputs :is(input, select, textarea) {
+    font-size: 1rem;
+  }
+}

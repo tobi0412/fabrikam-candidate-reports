@@ -74,9 +74,10 @@ export async function read<T>(
 export async function mutate<T>(
   path: string,
   schema: ZodMiniType<T>,
-  mutation: Mutation
+  mutation: Mutation,
+  signal?: AbortSignal
 ): Promise<T> {
-  const response = await send(path, mutation);
+  const response = await send(path, mutation, signal);
   const payload: unknown = await response.json();
   return schema.parse(payload);
 }
@@ -100,10 +101,15 @@ function attachmentFilename(header: string) {
     }
   }
   const safe = filename?.split(/[\\/]/).pop()?.trim();
-  return safe && /\.docx$/i.test(safe) ? safe : "Fabrikam_Template_Preview.docx";
+  return safe && /\.docx$/i.test(safe)
+    ? safe
+    : "Fabrikam_Template_Preview.docx";
 }
 
-export async function downloadWordPreview(path: string, expectedRevision: number) {
+export async function downloadWordPreview(
+  path: string,
+  expectedRevision: number
+) {
   const response = await send(path, {
     method: "POST",
     body: { expected_revision: expectedRevision },
@@ -118,7 +124,9 @@ export async function downloadWordPreview(path: string, expectedRevision: number
   const url = URL.createObjectURL(await response.blob());
   const link = document.createElement("a");
   link.href = url;
-  link.download = attachmentFilename(response.headers.get("content-disposition") ?? "");
+  link.download = attachmentFilename(
+    response.headers.get("content-disposition") ?? ""
+  );
   document.body.append(link);
   link.click();
   link.remove();

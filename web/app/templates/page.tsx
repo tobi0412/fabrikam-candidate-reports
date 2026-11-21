@@ -48,16 +48,17 @@ function Templates() {
   }
 
   function updateProposal(updated: Proposal) {
-    setLibrary((current) =>
-      current && {
-        ...current,
-        proposals: current.proposals.map((existing) =>
-          existing.proposal_id === updated.proposal_id &&
-          existing.revision <= updated.revision
-            ? updated
-            : existing
-        ),
-      }
+    setLibrary(
+      (current) =>
+        current && {
+          ...current,
+          proposals: current.proposals.map((existing) =>
+            existing.proposal_id === updated.proposal_id &&
+            existing.revision <= updated.revision
+              ? updated
+              : existing
+          ),
+        }
     );
     void refresh();
   }
@@ -245,28 +246,30 @@ function Templates() {
                         Confirmed <DateLabel value={item.confirmed_at} />
                       </small>
                     </div>
-                    {item.is_active ? (
-                      <span className="status succeeded">Active</span>
-                    ) : (
+                    <div className="version-actions">
+                      {item.is_active && (
+                        <span className="status succeeded">Active</span>
+                      )}
                       <button
+                        type="button"
                         disabled={transaction.busy}
                         aria-describedby={`version-${item.template_version_id}`}
                         onClick={() =>
                           void transaction.run(async () => {
                             setError("");
                             setNotice("");
-                            versionHeading.current?.focus();
                             try {
                               await mutate(
-                                `/templates/${item.template_version_id}/activate`,
-                                version,
+                                `/templates/${item.template_version_id}/draft`,
+                                proposal,
                                 { method: "POST" }
                               );
                               await refresh();
+                              document
+                                .getElementById("proposals-title")
+                                ?.focus();
                               setNotice(
-                                rollback
-                                  ? "Earlier template restored."
-                                  : "Template activated."
+                                "Draft created from the saved Word template."
                               );
                             } catch (failure) {
                               setError(message(failure));
@@ -274,9 +277,39 @@ function Templates() {
                           })
                         }
                       >
-                        {rollback ? "Roll back" : "Activate"}
+                        Create draft
                       </button>
-                    )}
+                      {!item.is_active && (
+                        <button
+                          disabled={transaction.busy}
+                          aria-describedby={`version-${item.template_version_id}`}
+                          onClick={() =>
+                            void transaction.run(async () => {
+                              setError("");
+                              setNotice("");
+                              versionHeading.current?.focus();
+                              try {
+                                await mutate(
+                                  `/templates/${item.template_version_id}/activate`,
+                                  version,
+                                  { method: "POST" }
+                                );
+                                await refresh();
+                                setNotice(
+                                  rollback
+                                    ? "Earlier template restored."
+                                    : "Template activated."
+                                );
+                              } catch (failure) {
+                                setError(message(failure));
+                              }
+                            })
+                          }
+                        >
+                          {rollback ? "Roll back" : "Activate"}
+                        </button>
+                      )}
+                    </div>
                   </li>
                 );
               })}

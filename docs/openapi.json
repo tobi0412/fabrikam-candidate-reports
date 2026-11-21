@@ -50,14 +50,9 @@
           "content": {
             "application/json": {
               "schema": {
-                "$defs": {
-                  "TrimmedText": {
-                    "type": "string"
-                  }
-                },
                 "properties": {
                   "username": {
-                    "$ref": "#/$defs/TrimmedText"
+                    "$ref": "#/components/schemas/TrimmedText"
                   },
                   "password": {
                     "type": "string",
@@ -67,10 +62,7 @@
                 },
                 "additionalProperties": false,
                 "type": "object",
-                "required": [
-                  "username",
-                  "password"
-                ],
+                "required": ["username", "password"],
                 "title": "SignIn"
               }
             }
@@ -231,24 +223,16 @@
           "content": {
             "application/json": {
               "schema": {
-                "$defs": {
-                  "TrimmedText": {
-                    "type": "string"
-                  }
-                },
                 "additionalProperties": false,
                 "properties": {
                   "job_title": {
-                    "$ref": "#/$defs/TrimmedText"
+                    "$ref": "#/components/schemas/TrimmedText"
                   },
                   "hiring_company": {
-                    "$ref": "#/$defs/TrimmedText"
+                    "$ref": "#/components/schemas/TrimmedText"
                   }
                 },
-                "required": [
-                  "job_title",
-                  "hiring_company"
-                ],
+                "required": ["job_title", "hiring_company"],
                 "title": "PositionInput",
                 "type": "object"
               }
@@ -423,9 +407,7 @@
                     "minItems": 1
                   }
                 },
-                "required": [
-                  "files"
-                ],
+                "required": ["files"],
                 "additionalProperties": false
               }
             }
@@ -595,9 +577,7 @@
                     "format": "binary"
                   }
                 },
-                "required": [
-                  "file"
-                ],
+                "required": ["file"],
                 "additionalProperties": false
               }
             }
@@ -810,9 +790,7 @@
                     "format": "binary"
                   }
                 },
-                "required": [
-                  "file"
-                ],
+                "required": ["file"],
                 "additionalProperties": false
               }
             }
@@ -929,9 +907,7 @@
                     "type": "integer"
                   }
                 },
-                "required": [
-                  "expected_revision"
-                ],
+                "required": ["expected_revision"],
                 "title": "TemplateRevision",
                 "type": "object"
               }
@@ -996,11 +972,6 @@
           "content": {
             "application/json": {
               "schema": {
-                "$defs": {
-                  "OpaqueId": {
-                    "type": "string"
-                  }
-                },
                 "additionalProperties": false,
                 "properties": {
                   "expected_revision": {
@@ -1009,19 +980,227 @@
                     "type": "integer"
                   },
                   "field_id": {
-                    "$ref": "#/$defs/OpaqueId"
+                    "$ref": "#/components/schemas/OpaqueId"
                   },
                   "choice_id": {
-                    "$ref": "#/$defs/OpaqueId"
+                    "$ref": "#/components/schemas/OpaqueId"
                   }
                 },
-                "required": [
-                  "expected_revision",
-                  "field_id",
-                  "choice_id"
-                ],
+                "required": ["expected_revision", "field_id", "choice_id"],
                 "title": "MappingSelection",
                 "type": "object"
+              }
+            }
+          }
+        },
+        "x-access": "Manager",
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/templates/{id}/field-editor": {
+      "post": {
+        "summary": "Get Field Editor",
+        "operationId": "get_field_editor_api_v1_templates__id__field_editor_post",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Id"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldEditorOptions"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Workflow error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "expected_revision": {
+                    "minimum": 0,
+                    "title": "Expected Revision",
+                    "type": "integer"
+                  },
+                  "field_id": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/OpaqueId"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": ["expected_revision"],
+                "title": "FieldOptionsRequest",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "x-access": "Manager",
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/templates/{id}/fields": {
+      "patch": {
+        "summary": "Edit Fields",
+        "operationId": "edit_fields_api_v1_templates__id__fields_patch",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Id"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateProposal"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Workflow error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "expected_revision": {
+                    "minimum": 0,
+                    "title": "Expected Revision",
+                    "type": "integer"
+                  },
+                  "change": {
+                    "$ref": "#/components/schemas/FieldChange"
+                  }
+                },
+                "required": ["expected_revision", "change"],
+                "title": "FieldMutation",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "x-access": "Manager",
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/templates/{id}/draft": {
+      "post": {
+        "summary": "Draft From Version",
+        "operationId": "draft_from_version_api_v1_templates__id__draft_post",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Id"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateProposal"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Workflow error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
               }
             }
           }
@@ -1100,9 +1279,7 @@
                     "type": "integer"
                   }
                 },
-                "required": [
-                  "expected_revision"
-                ],
+                "required": ["expected_revision"],
                 "title": "TemplateRevision",
                 "type": "object"
               }
@@ -1175,9 +1352,7 @@
                     "type": "integer"
                   }
                 },
-                "required": [
-                  "expected_revision"
-                ],
+                "required": ["expected_revision"],
                 "title": "ConfirmTemplate",
                 "type": "object"
               }
@@ -1314,12 +1489,7 @@
           }
         },
         "type": "object",
-        "required": [
-          "file_index",
-          "candidate_id",
-          "cv_revision_id",
-          "job_id"
-        ],
+        "required": ["file_index", "candidate_id", "cv_revision_id", "job_id"],
         "title": "AcceptedFile"
       },
       "AnalysisError": {
@@ -1351,26 +1521,21 @@
           }
         },
         "type": "object",
-        "required": [
-          "accepted",
-          "issues"
-        ],
+        "required": ["accepted", "issues"],
         "title": "BatchResult"
       },
       "CVSource": {
+        "additionalProperties": false,
         "properties": {
           "kind": {
-            "type": "string",
             "const": "cv",
-            "title": "Kind"
+            "title": "Kind",
+            "type": "string"
           }
         },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "kind"
-        ],
-        "title": "CVSource"
+        "required": ["kind"],
+        "title": "CVSource",
+        "type": "object"
       },
       "CandidateStatus": {
         "properties": {
@@ -1430,11 +1595,153 @@
           }
         },
         "type": "object",
-        "required": [
-          "field_id",
-          "choices"
-        ],
+        "required": ["field_id", "choices"],
         "title": "EditableTargets"
+      },
+      "FieldEditorOptions": {
+        "properties": {
+          "sections": {
+            "items": {
+              "$ref": "#/components/schemas/FieldSection"
+            },
+            "type": "array",
+            "title": "Sections"
+          },
+          "current_group_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Group Id"
+          },
+          "current_choice_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Choice Id"
+          },
+          "removal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FieldRemoval"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sections",
+          "current_group_id",
+          "current_choice_id",
+          "removal"
+        ],
+        "title": "FieldEditorOptions"
+      },
+      "FieldLocation": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "context": {
+            "type": "string",
+            "title": "Context"
+          },
+          "excerpt": {
+            "type": "string",
+            "title": "Excerpt"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["id", "context", "excerpt"],
+        "title": "FieldLocation"
+      },
+      "FieldRemoval": {
+        "properties": {
+          "blocked_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocked Reason"
+          },
+          "context": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context"
+          },
+          "excerpt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Excerpt"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "FieldRemoval"
+      },
+      "FieldSection": {
+        "properties": {
+          "group_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group Id"
+          },
+          "path": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Path"
+          },
+          "choices": {
+            "items": {
+              "$ref": "#/components/schemas/FieldLocation"
+            },
+            "type": "array",
+            "title": "Choices"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["group_id", "path", "choices"],
+        "title": "FieldSection"
       },
       "FileIssue": {
         "properties": {
@@ -1444,18 +1751,12 @@
           },
           "code": {
             "type": "string",
-            "enum": [
-              "file_too_large",
-              "invalid_pdf"
-            ],
+            "enum": ["file_too_large", "invalid_pdf"],
             "title": "Code"
           }
         },
         "type": "object",
-        "required": [
-          "file_index",
-          "code"
-        ],
+        "required": ["file_index", "code"],
         "title": "FileIssue"
       },
       "GenerationQueued": {
@@ -1474,11 +1775,7 @@
           }
         },
         "type": "object",
-        "required": [
-          "job_id",
-          "generation_number",
-          "cv_revision_id"
-        ],
+        "required": ["job_id", "generation_number", "cv_revision_id"],
         "title": "GenerationQueued"
       },
       "JobError": {
@@ -1492,13 +1789,7 @@
       },
       "JobState": {
         "type": "string",
-        "enum": [
-          "queued",
-          "running",
-          "retry_wait",
-          "succeeded",
-          "failed"
-        ]
+        "enum": ["queued", "running", "retry_wait", "succeeded", "failed"]
       },
       "MappingIssueCode": {
         "type": "string",
@@ -1609,11 +1900,8 @@
         "title": "PositionDetail"
       },
       "PositionKey": {
-        "type": "string",
-        "enum": [
-          "job_title",
-          "hiring_company"
-        ]
+        "enum": ["job_title", "hiring_company"],
+        "type": "string"
       },
       "PositionList": {
         "properties": {
@@ -1626,29 +1914,24 @@
           }
         },
         "type": "object",
-        "required": [
-          "positions"
-        ],
+        "required": ["positions"],
         "title": "PositionList"
       },
       "PositionSource": {
+        "additionalProperties": false,
         "properties": {
           "kind": {
-            "type": "string",
             "const": "position",
-            "title": "Kind"
+            "title": "Kind",
+            "type": "string"
           },
           "key": {
             "$ref": "#/components/schemas/PositionKey"
           }
         },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "kind",
-          "key"
-        ],
-        "title": "PositionSource"
+        "required": ["kind", "key"],
+        "title": "PositionSource",
+        "type": "object"
       },
       "PositionSummary": {
         "properties": {
@@ -1788,10 +2071,7 @@
           }
         },
         "type": "object",
-        "required": [
-          "id",
-          "context"
-        ],
+        "required": ["id", "context"],
         "title": "ReviewChoice"
       },
       "ReviewField": {
@@ -1881,12 +2161,7 @@
         },
         "additionalProperties": false,
         "type": "object",
-        "required": [
-          "group_id",
-          "context",
-          "fields",
-          "groups"
-        ],
+        "required": ["group_id", "context", "fields", "groups"],
         "title": "ReviewGroup"
       },
       "ReviewIssue": {
@@ -1900,10 +2175,7 @@
           },
           "severity": {
             "type": "string",
-            "enum": [
-              "warning",
-              "blocking"
-            ],
+            "enum": ["warning", "blocking"],
             "title": "Severity"
           },
           "field_id": {
@@ -1963,10 +2235,7 @@
         "properties": {
           "kind": {
             "type": "string",
-            "enum": [
-              "fixed_text",
-              "comments"
-            ],
+            "enum": ["fixed_text", "comments"],
             "title": "Kind"
           },
           "context": {
@@ -1976,10 +2245,7 @@
         },
         "additionalProperties": false,
         "type": "object",
-        "required": [
-          "kind",
-          "context"
-        ],
+        "required": ["kind", "context"],
         "title": "ReviewRegion"
       },
       "RevisionCreated": {
@@ -1994,18 +2260,12 @@
           }
         },
         "type": "object",
-        "required": [
-          "candidate_id",
-          "cv_revision_id"
-        ],
+        "required": ["candidate_id", "cv_revision_id"],
         "title": "RevisionCreated"
       },
       "Role": {
         "type": "string",
-        "enum": [
-          "Consultant",
-          "Manager"
-        ]
+        "enum": ["Consultant", "Manager"]
       },
       "Session": {
         "properties": {
@@ -2033,12 +2293,7 @@
           }
         },
         "type": "object",
-        "required": [
-          "account_id",
-          "username",
-          "role",
-          "expires_at"
-        ],
+        "required": ["account_id", "username", "role", "expires_at"],
         "title": "Session"
       },
       "TemplateList": {
@@ -2070,11 +2325,7 @@
           }
         },
         "type": "object",
-        "required": [
-          "active_version_id",
-          "proposals",
-          "versions"
-        ],
+        "required": ["active_version_id", "proposals", "versions"],
         "title": "TemplateList"
       },
       "TemplateProposal": {
@@ -2128,12 +2379,7 @@
           },
           "review_state": {
             "type": "string",
-            "enum": [
-              "pending",
-              "reviewable",
-              "confirmed",
-              "canceled"
-            ],
+            "enum": ["pending", "reviewable", "confirmed", "canceled"],
             "title": "Review State"
           },
           "confirmed_version_id": {
@@ -2227,12 +2473,182 @@
         ],
         "title": "TemplateVersion"
       },
+      "TrimmedText": {
+        "type": "string"
+      },
+      "OpaqueId": {
+        "type": "string"
+      },
+      "AddField": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "$ref": "#/components/schemas/FieldText"
+          },
+          "description": {
+            "$ref": "#/components/schemas/FieldText"
+          },
+          "source": {
+            "discriminator": {
+              "mapping": {
+                "cv": "#/components/schemas/CVSource",
+                "position": "#/components/schemas/PositionSource"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CVSource"
+              },
+              {
+                "$ref": "#/components/schemas/PositionSource"
+              }
+            ],
+            "title": "Source"
+          },
+          "group_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group Id"
+          },
+          "choice_id": {
+            "title": "Choice Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "add",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "description",
+          "source",
+          "group_id",
+          "choice_id",
+          "kind"
+        ],
+        "title": "AddField",
+        "type": "object"
+      },
+      "EditField": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "$ref": "#/components/schemas/FieldText"
+          },
+          "description": {
+            "$ref": "#/components/schemas/FieldText"
+          },
+          "source": {
+            "discriminator": {
+              "mapping": {
+                "cv": "#/components/schemas/CVSource",
+                "position": "#/components/schemas/PositionSource"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CVSource"
+              },
+              {
+                "$ref": "#/components/schemas/PositionSource"
+              }
+            ],
+            "title": "Source"
+          },
+          "group_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group Id"
+          },
+          "choice_id": {
+            "title": "Choice Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "edit",
+            "title": "Kind",
+            "type": "string"
+          },
+          "field_id": {
+            "title": "Field Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "description",
+          "source",
+          "group_id",
+          "choice_id",
+          "kind",
+          "field_id"
+        ],
+        "title": "EditField",
+        "type": "object"
+      },
+      "FieldChange": {
+        "discriminator": {
+          "mapping": {
+            "add": "#/components/schemas/AddField",
+            "edit": "#/components/schemas/EditField",
+            "remove": "#/components/schemas/RemoveField"
+          },
+          "propertyName": "kind"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/AddField"
+          },
+          {
+            "$ref": "#/components/schemas/EditField"
+          },
+          {
+            "$ref": "#/components/schemas/RemoveField"
+          }
+        ]
+      },
+      "FieldText": {
+        "maxLength": 2000,
+        "minLength": 1,
+        "pattern": "^[^\\x00]+$",
+        "type": "string"
+      },
+      "RemoveField": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "remove",
+            "title": "Kind",
+            "type": "string"
+          },
+          "field_id": {
+            "title": "Field Id",
+            "type": "string"
+          }
+        },
+        "required": ["kind", "field_id"],
+        "title": "RemoveField",
+        "type": "object"
+      },
       "Error": {
         "type": "object",
-        "required": [
-          "code",
-          "message"
-        ],
+        "required": ["code", "message"],
         "properties": {
           "code": {
             "type": "string"

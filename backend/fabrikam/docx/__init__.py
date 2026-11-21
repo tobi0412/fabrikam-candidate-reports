@@ -1,6 +1,7 @@
 """Word template review and deterministic report rendering."""
 
 from .analysis import analyze_template
+from .field_editor import change_mapping_field, field_editor_options
 from .mapping import (
     describe_mapping,
     editable_targets,
@@ -14,8 +15,10 @@ from .render import build_extraction_request, render_report
 __all__ = [
     "analyze_template",
     "build_extraction_request",
+    "change_mapping_field",
     "describe_mapping",
     "editable_targets",
+    "field_editor_options",
     "render_mapping_preview",
     "render_report",
     "select_mapping_target",

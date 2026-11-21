@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 from pydantic import Field as PydanticField
+from pydantic import StringConstraints
 
 from .base import ContractModel
 
@@ -83,6 +84,7 @@ class TemplateMapping(ContractModel):
     groups: tuple[RepeatGroup, ...]
     protected_regions: tuple[ProtectedRegion, ...]
     candidate_name_field_id: str | None
+    cleared_markers: tuple[TextTarget, ...] = ()
 
 
 class TargetChoice(ContractModel):
@@ -140,7 +142,71 @@ class MappingSummary(ContractModel):
     candidate_name_field_id: str | None
 
 
+class FieldLocation(ContractModel):
+    id: str
+    context: str
+    excerpt: str
+
+
+class FieldSection(ContractModel):
+    group_id: str | None
+    path: tuple[str, ...]
+    choices: tuple[FieldLocation, ...]
+
+
+class FieldRemoval(ContractModel):
+    blocked_reason: str | None = None
+    context: str | None = None
+    excerpt: str | None = None
+
+
+class FieldEditorOptions(ContractModel):
+    sections: tuple[FieldSection, ...]
+    current_group_id: str | None
+    current_choice_id: str | None
+    removal: FieldRemoval | None
+
+
+type FieldText = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=2000, pattern=r"^[^\x00]+$"
+    ),
+]
+
+
+class FieldDetails(ContractModel):
+    label: FieldText
+    description: FieldText
+    source: Annotated[CVSource | PositionSource, PydanticField(discriminator="kind")]
+    group_id: str | None
+    choice_id: str
+
+
+class AddField(FieldDetails):
+    kind: Literal["add"]
+
+
+class EditField(FieldDetails):
+    kind: Literal["edit"]
+    field_id: str
+
+
+class RemoveField(ContractModel):
+    kind: Literal["remove"]
+    field_id: str
+
+
+type FieldChange = Annotated[
+    AddField | EditField | RemoveField, PydanticField(discriminator="kind")
+]
+
+
 class InvalidMappingChoice(ValueError):
+    pass
+
+
+class FieldEditError(ValueError):
     pass
 
 

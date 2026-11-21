@@ -88,17 +88,19 @@ export const generation = z.object({
   cv_revision_id: id,
 });
 
+const fieldSource = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("cv") }),
+  z.object({
+    kind: z.literal("position"),
+    key: z.enum(["job_title", "hiring_company"]),
+  }),
+]);
+
 const field = z.object({
   field_id: id,
   label: z.string(),
   description: z.string(),
-  source: z.discriminatedUnion("kind", [
-    z.object({ kind: z.literal("cv") }),
-    z.object({
-      kind: z.literal("position"),
-      key: z.enum(["job_title", "hiring_company"]),
-    }),
-  ]),
+  source: fieldSource,
   target_context: z.nullable(z.string()),
   can_remove_line: z.boolean(),
 });
@@ -125,6 +127,45 @@ const summary = z.object({
 });
 
 const reviewChoice = z.object({ id, context: z.string() });
+
+const editorLocation = z.extend(reviewChoice, { excerpt: z.string() });
+
+export const fieldEditorOptions = z.object({
+  sections: z.array(
+    z.object({
+      group_id: z.nullable(id),
+      path: z.array(z.string()),
+      choices: z.array(editorLocation),
+    })
+  ),
+  current_group_id: z.nullable(id),
+  current_choice_id: z.nullable(id),
+  removal: z.nullable(
+    z.object({
+      blocked_reason: z.nullable(z.string()),
+      context: z.nullable(z.string()),
+      excerpt: z.nullable(z.string()),
+    })
+  ),
+});
+
+const fieldDetails = {
+  label: z.string(),
+  description: z.string(),
+  source: fieldSource,
+  group_id: z.nullable(id),
+  choice_id: id,
+};
+
+const fieldChange = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("add"), ...fieldDetails }),
+  z.object({ kind: z.literal("edit"), field_id: id, ...fieldDetails }),
+  z.object({ kind: z.literal("remove"), field_id: id }),
+]);
+
+export type FieldEditorOptions = z.infer<typeof fieldEditorOptions>;
+export type FieldChange = z.infer<typeof fieldChange>;
+export type FieldSource = z.infer<typeof fieldSource>;
 
 export const proposal = z.object({
   proposal_id: id,

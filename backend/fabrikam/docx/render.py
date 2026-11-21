@@ -32,7 +32,7 @@ from fabrikam.contracts.word import (
     TextTarget,
 )
 
-from .mapping import check_approved
+from .mapping import check_approved, target_owner
 from .package import (
     XML_SPACE,
     Element,
@@ -159,8 +159,17 @@ class Renderer:
         groups: tuple[RepeatGroup, ...],
         result: ResultItem,
         node: Callable[[Element], Element],
+        group_id: str | None = None,
     ) -> None:
-        edits: list[tuple[FieldTarget, Element, str]] = []
+        edits: list[tuple[FieldTarget, Element, str]] = [
+            (
+                target,
+                node(self.paragraphs[target.paragraph.part, target.paragraph.children]),
+                "",
+            )
+            for target in self.cleared_markers.get(group_id, ())
+        ]
+        self.changed_parts.update(target.paragraph.part for target, _, _ in edits)
         for field in fields:
             target = field.target
             if target is None:
@@ -217,7 +226,9 @@ class Renderer:
                             )
                         if element.tag == _DRAWING_PROPERTIES:
                             element.set("id", str(next(self.drawing_ids)))
-                self.apply(group.fields, group.groups, item, copies.__getitem__)
+                self.apply(
+                    group.fields, group.groups, item, copies.__getitem__, group.id
+                )
             _remove(existing)
 
     def prepare(self, mapping: TemplateMapping) -> None:
@@ -244,6 +255,10 @@ class Renderer:
         self.blocks: dict[
             tuple[str, tuple[int, ...], int, int], tuple[Element, ...]
         ] = {}
+        self.cleared_markers: dict[str | None, list[TextTarget]] = {}
+        for target in mapping.cleared_markers:
+            owner = target_owner(mapping.groups, target)
+            self.cleared_markers.setdefault(owner, []).append(target)
 
         def remember(block: BlockTarget) -> None:
             self.blocks[

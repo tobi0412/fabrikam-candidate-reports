@@ -18,3 +18,27 @@ Use the supplied `frontend-design` skill. Design for a recruiting Manager compar
 - Reproduce a field assigned to the wrong section with zero eligible locations there. Move it to its valid section, reload and download a preview with two distinctly named sample jobs. Reopen the DOCX and verify the candidate appears once, each job appears in its intended place, and styles, table structure and authored Comments survive.
 - Exercise add, rename, change source and remove through the API and browser. Verify the edited mapping drives subsequent extraction and rendering, stale revisions conflict, Consultants cannot edit, and protected or forged locations fail validation. Cover an active version and a previously queued job.
 - Align OpenAPI, frontend types and decision notes. Run backend tests on isolated PostgreSQL with Azure stubbed, frontend typecheck, production build and browser workflows. Use synthetic screenshots and documents for evidence.
+
+## API and removal rules
+
+- `POST /templates/{id}/field-editor` takes `expected_revision` and an optional `field_id`. It returns named sections, their available locations and Word excerpts, the current selection, and the removal result or reason. Section paths reflect the repeat hierarchy. An empty location list leaves the section selector available.
+- `PATCH /templates/{id}/fields` takes `expected_revision` and `change` with kind `add`, `edit` or `remove`. Add and edit select an opaque choice ID in the destination section. The existing location-only correction route stays available.
+- `POST /templates/{id}/draft` takes the version ID with an empty body and returns a separate reviewable proposal. Create a draft in **Version history** to edit a confirmed or active version.
+- Removal clears explicit markers, keeps insertion anchors blank and restores optional authored samples. It preserves the surrounding runs and styles. Candidate-name and source-bound fields show why removal is unavailable.
+
+The synthetic browser workflow runs against the production Next.js build and the real API. Start a fresh isolated database, then run the following from the repository root. The fixture seeds a Manager login and a review created before the field editor existed. It makes no Azure requests.
+
+```sh
+DATABASE_URL="$FIELD_EDITOR_BROWSER_DATABASE" uv run python -m tests.fixtures.field_editor
+DATABASE_URL="$FIELD_EDITOR_BROWSER_DATABASE" PORTAL_AUTH_MODE=local \
+  PORTAL_ORIGIN=http://127.0.0.1:3107 PORTAL_SECURE_COOKIE=0 \
+  uv run uvicorn fabrikam.api.app:app --host 127.0.0.1 --port 58038
+```
+
+Run the browser suite in a second terminal. Playwright writes the synthetic screenshots and downloaded DOCX files to `web/test-results/`.
+
+```sh
+cd web
+FIELD_EDITOR_E2E=1 API_UPSTREAM=http://127.0.0.1:58038 \
+  PLAYWRIGHT_CHANNEL=chrome npm test -- --workers=1
+```

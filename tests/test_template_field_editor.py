@@ -1,0 +1,473 @@
+import json
+from io import BytesIO
+from zipfile import ZipFile
+
+import pytest
+from docx import Document
+from fabrikam.accounts import seed_account
+from fabrikam.api.app import create_app
+from fabrikam.contracts.model import ModelResponse
+from fabrikam.contracts.word import (
+    AddField,
+    CVSource,
+    EditField,
+    FieldEditError,
+    RemoveField,
+)
+from fabrikam.database import connect, fetch
+from fabrikam.docx import (
+    change_mapping_field,
+    editable_targets,
+    field_editor_options,
+    render_mapping_preview,
+)
+from fabrikam.engines import default_pdf, default_word
+from fabrikam.worker.pipeline import Worker
+from fabrikam.worker.queue import Queue, worker_lease
+from httpx import ASGITransport, AsyncClient
+
+from tests.fixtures.documents import pdf_bytes
+from tests.fixtures.field_editor import field_editor_source, seed_field_editor_draft
+from tests.fixtures.model_responses import (
+    ScriptedModelProvider,
+    cv_response,
+    selection_response,
+)
+from tests.fixtures.portal import Clock
+from tests.test_portal import (
+    AUTH,
+    ORIGIN,
+    USER_PASSWORD,
+    batch,
+    confirm,
+    database,
+    download,
+    file_part,
+    position,
+    sign_in,
+)
+
+__all__ = ["database"]
+
+
+def inspect_preview(source: bytes, preview: bytes) -> None:
+    original = Document(BytesIO(source))
+    report = Document(BytesIO(preview))
+    assert [p.text for p in report.paragraphs].count("Candidate: Sample Candidate") == 1
+    assert report.paragraphs[1].runs[1].bold is True
+    assert len(report.tables) == 1
+    (table,) = report.tables
+    assert table.style.name == original.tables[0].style.name == "Table Grid"
+    assert [[cell.text for cell in row.cells] for row in table.rows] == [
+        ["Experience", "Details"],
+        ["Job title", "Sample Job title 1\nTeam: [TEAM]"],
+        ["Job title", "Sample Job title 2\nTeam: [TEAM]"],
+    ]
+    for row in table.rows[1:]:
+        paragraph = row.cells[1].paragraphs[0]
+        assert paragraph.style.name == "Subtitle"
+        assert paragraph.runs[0].bold is True
+    assert [p._p.xml for p in report.paragraphs[-2:]] == [
+        p._p.xml for p in original.paragraphs[-2:]
+    ]
+    with ZipFile(BytesIO(source)) as saved, ZipFile(BytesIO(preview)) as rendered:
+        assert saved.read("word/styles.xml") == rendered.read("word/styles.xml")
+
+
+def test_scope_options_and_required_fields() -> None:
+    source, review = field_editor_source()
+    assert not any(
+        entry.field_id == "role_title" for entry in editable_targets(source, review)
+    )
+    options = field_editor_options(source, review, field_id="role_title")
+    root, career = options.sections
+    assert root.group_id is None and not root.choices
+    assert career.path == ("Career history",)
+    (choice,) = career.choices
+    assert choice.excerpt == "[ROLE]"
+    assert options.removal is not None and options.removal.blocked_reason
+    for field in ("candidate_name", "role_title"):
+        with pytest.raises(FieldEditError, match="supplies|safeguards"):
+            change_mapping_field(
+                source, review, RemoveField(kind="remove", field_id=field)
+            )
+    updated = change_mapping_field(
+        source,
+        review,
+        EditField(
+            kind="edit",
+            field_id="role_title",
+            label="Role held",
+            description="Verbatim role held",
+            group_id=career.group_id,
+            choice_id=choice.id,
+            source=CVSource(kind="cv"),
+        ),
+    )
+    assert [field.id for field in updated.mapping.fields] == ["candidate_name"]
+    (moved,) = updated.mapping.groups[0].fields
+    assert moved.id == "role_title"
+    assert moved.target == moved.required_target
+    assert all(issue.severity == "warning" for issue in updated.issues)
+
+
+def test_removed_marker_is_cleared_in_each_copy_and_can_be_reused() -> None:
+    source, review = field_editor_source()
+    career = field_editor_options(source, review, field_id="role_title").sections[1]
+    review = change_mapping_field(
+        source,
+        review,
+        EditField(
+            kind="edit",
+            field_id="role_title",
+            label="Job title",
+            description="Verbatim job title",
+            source=CVSource(kind="cv"),
+            choice_id=career.choices[0].id,
+            group_id=career.group_id,
+        ),
+    )
+
+    def add_team():
+        section = field_editor_options(source, review, field_id=None).sections[1]
+        (choice,) = section.choices
+        return change_mapping_field(
+            source,
+            review,
+            AddField(
+                kind="add",
+                label="Team",
+                description="Team name",
+                source=CVSource(kind="cv"),
+                choice_id=choice.id,
+                group_id=section.group_id,
+            ),
+        )
+
+    review = add_team()
+    team = review.mapping.groups[0].fields[1]
+    removal = field_editor_options(source, review, field_id=team.id).removal
+    assert removal is not None and removal.excerpt == "Team: "
+    review = change_mapping_field(
+        source, review, RemoveField(kind="remove", field_id=team.id)
+    )
+    report = Document(BytesIO(render_mapping_preview(source, review)))
+    assert [row.cells[1].paragraphs[1].text for row in report.tables[0].rows[1:]] == [
+        "Team: ",
+        "Team: ",
+    ]
+    assert len(review.mapping.cleared_markers) == 1
+    assert not add_team().mapping.cleared_markers
+
+
+def test_edit_recovers_a_reported_sample_and_removal_restores_its_wording() -> None:
+    source, review = field_editor_source(authored_role=True)
+    career = field_editor_options(source, review, field_id="role_title").sections[1]
+    sample = next(
+        choice for choice in career.choices if choice.excerpt == "Example engineer"
+    )
+    review = change_mapping_field(
+        source,
+        review,
+        EditField(
+            kind="edit",
+            field_id="role_title",
+            label="Job title",
+            description="Verbatim job title",
+            source=CVSource(kind="cv"),
+            group_id=career.group_id,
+            choice_id=sample.id,
+        ),
+    )
+    team = field_editor_options(source, review, field_id=None).sections[1]
+    review = change_mapping_field(
+        source,
+        review,
+        AddField(
+            kind="add",
+            label="Team",
+            description="Team name",
+            source=CVSource(kind="cv"),
+            group_id=team.group_id,
+            choice_id=team.choices[0].id,
+        ),
+    )
+    removal = field_editor_options(source, review, field_id="role_title").removal
+    assert removal is not None and removal.excerpt == "Example engineer"
+    review = change_mapping_field(
+        source, review, RemoveField(kind="remove", field_id="role_title")
+    )
+    assert not review.mapping.cleared_markers
+    report = Document(BytesIO(render_mapping_preview(source, review)))
+    for row in report.tables[0].rows[1:]:
+        sample_text = row.cells[1].paragraphs[0]
+        assert sample_text.text == "Example engineer"
+        assert sample_text.runs[0].bold is True
+
+
+async def test_fields_edit_real_queued_report_snapshots(database: str) -> None:
+    source, _ = await seed_field_editor_draft(database)
+    for username, role in (("manager", "Manager"), ("consultant", "Consultant")):
+        await seed_account(database, username, USER_PASSWORD, role)
+    clock = Clock()
+    api = create_app(url=database, origin=ORIGIN, secure_cookie=True, clock=clock)
+    resource = "/templates/legacy-field-draft"
+
+    def extraction() -> ModelResponse:
+        def value(text: str, line: str) -> dict[str, object]:
+            return {
+                "value": text,
+                "evidence": [{"kind": "text", "page": 1, "quote": line}],
+            }
+
+        return ModelResponse(
+            output_json=json.dumps(
+                {
+                    "root": {
+                        "fields": {
+                            "candidate_name": value("Alex Example", "Alex Example")
+                        },
+                        "groups": {
+                            "career_history": [
+                                {
+                                    "fields": {
+                                        "role_title": value(
+                                            "Engineer", "Engineer, 2021–Present"
+                                        ),
+                                    },
+                                    "groups": {},
+                                }
+                            ]
+                        },
+                    }
+                }
+            )
+        )
+
+    provider = ScriptedModelProvider(
+        selection_response(cv_response()),
+        extraction(),
+        selection_response(cv_response()),
+        extraction(),
+    )
+    async with (
+        api.router.lifespan_context(api),
+        AsyncClient(
+            transport=ASGITransport(app=api), base_url=ORIGIN + "/api/v1", headers=AUTH
+        ) as client,
+        worker_lease(database) as connection,
+    ):
+        assert connection is not None
+        worker = Worker(
+            Queue(connection, clock, clock.sleep, lambda: 0),
+            default_word(),
+            default_pdf(),
+            provider,
+        )
+
+        async def options(
+            path: str, revision: int, field_id: str | None = None
+        ) -> dict:
+            response = await client.post(
+                path + "/field-editor",
+                json={"expected_revision": revision, "field_id": field_id},
+            )
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        async def patch(path: str, revision: int, **change: object):
+            return await client.patch(
+                path + "/fields", json={"expected_revision": revision, "change": change}
+            )
+
+        await sign_in(client, "consultant")
+        assert (
+            await client.post(resource + "/field-editor", json={"expected_revision": 4})
+        ).status_code == 403
+        assert (
+            await patch(resource, 4, kind="remove", field_id="role_title")
+        ).status_code == 403
+        await sign_in(client, "manager")
+        blocked = (await client.get(resource)).json()
+        assert blocked["editable_targets"] == []
+        current, destination = (await options(resource, 4, "role_title"))["sections"]
+        assert current["choices"] == []
+        move = {
+            "kind": "edit",
+            "field_id": "role_title",
+            "label": "Job title",
+            "description": "Verbatim job title",
+            "source": {"kind": "cv"},
+            "choice_id": destination["choices"][0]["id"],
+        }
+        assert (await patch(resource, 4, **move, group_id=None)).status_code == 422
+        assert (
+            await patch(resource, 4, kind="remove", field_id="candidate_name")
+        ).status_code == 422
+        assert (
+            await patch(resource, 4, kind="remove", field_id="role_title")
+        ).status_code == 422
+        result = await patch(resource, 4, **move, group_id="career_history")
+        assert result.status_code == 200, result.text
+        assert (
+            await patch(resource, 4, **move, group_id="career_history")
+        ).status_code == 409
+        assert (
+            await client.post(resource + "/field-editor", json={"expected_revision": 4})
+        ).status_code == 409
+        reloaded = (await client.get(resource)).json()
+        assert reloaded["mapping"]["groups"][0]["fields"][0]["field_id"] == "role_title"
+        preview = await client.post(
+            resource + "/preview", json={"expected_revision": 5}
+        )
+        assert preview.status_code == 200
+        inspect_preview(source, preview.content)
+        confirmed = await confirm(client, "legacy-field-draft", 5)
+        assert confirmed.status_code == 200, confirmed.text
+        old_version = confirmed.json()["template_version_id"]
+        assert (
+            await client.post(f"/templates/{old_version}/activate")
+        ).status_code == 200
+
+        await sign_in(client, "consultant")
+        assert (await client.post(f"/templates/{old_version}/draft")).status_code == 403
+        pos = (await position(client))["position_id"]
+
+        async def enqueue(name: str) -> tuple[str, str]:
+            response = await batch(
+                client, pos, [file_part("files", name + ".pdf", pdf_bytes())], name
+            )
+            assert response.status_code == 201
+            item = response.json()["accepted"][0]
+            return item["candidate_id"], item["job_id"]
+
+        old_candidate, old_job = await enqueue("before")
+        await sign_in(client, "manager")
+        clone_response = await client.post(f"/templates/{old_version}/draft")
+        assert clone_response.status_code == 201, clone_response.text
+        clone = clone_response.json()
+        assert clone["proposal_id"] != "legacy-field-draft"
+        assert clone["revision"] == 0 and clone["review_state"] == "reviewable"
+        draft = "/templates/" + clone["proposal_id"]
+        library = (await client.get("/templates")).json()
+        assert library["active_version_id"] == old_version
+        assert (
+            await patch(resource, 5, kind="remove", field_id="role_title")
+        ).status_code == 409
+
+        root, _ = (await options(draft, 0))["sections"]
+        (note,) = root["choices"]
+        assert note["excerpt"] == "Recruiter note: [NOTE] (verified)"
+        add = {
+            "kind": "add",
+            "label": "Recruiter note",
+            "description": "Find the recruiter note",
+            "source": {"kind": "cv"},
+            "group_id": None,
+        }
+        assert (
+            await patch(draft, 0, **add, choice_id="protected-or-forged")
+        ).status_code == 422
+        reply = await patch(draft, 0, **add, choice_id=note["id"])
+        assert reply.status_code == 200, reply.text
+        _, added = reply.json()["mapping"]["fields"]
+        field_id = added["field_id"]
+        edit_options = await options(draft, 1, field_id)
+        current_id = edit_options["current_choice_id"]
+        assert edit_options["removal"]["excerpt"] == "Recruiter note:  (verified)"
+        response = await patch(
+            draft,
+            1,
+            kind="edit",
+            field_id=field_id,
+            choice_id=current_id,
+            group_id=None,
+            label="Hiring diary",
+            description="Insert the hiring company",
+            source={"kind": "position", "key": "hiring_company"},
+        )
+        assert response.status_code == 200, response.text
+        _, edited = response.json()["mapping"]["fields"]
+        assert edited["field_id"] == field_id and edited["label"] == "Hiring diary"
+        assert edited["source"] == {"kind": "position", "key": "hiring_company"}
+
+        old_role = await options(draft, 2, "role_title")
+        response = await patch(
+            draft,
+            2,
+            kind="edit",
+            field_id="role_title",
+            choice_id=old_role["current_choice_id"],
+            group_id="career_history",
+            label="Role held",
+            description="Verbatim role held by the candidate",
+            source={"kind": "cv"},
+        )
+        assert response.status_code == 200, response.text
+
+        second_clone = await client.post(f"/templates/{old_version}/draft")
+        remove_path = "/templates/" + second_clone.json()["proposal_id"]
+        (removal_choice,) = (await options(remove_path, 0))["sections"][0]["choices"]
+        assert (
+            await patch(remove_path, 0, **add, choice_id=note["id"])
+        ).status_code == 422
+        remove_added = await patch(
+            remove_path, 0, **add, choice_id=removal_choice["id"]
+        )
+        remove_field = remove_added.json()["mapping"]["fields"][1]["field_id"]
+        removed = await patch(remove_path, 1, kind="remove", field_id=remove_field)
+        assert removed.status_code == 200, removed.text
+        clean_preview = await client.post(
+            remove_path + "/preview", json={"expected_revision": 2}
+        )
+        assert clean_preview.status_code == 200
+        cleaned_note = Document(BytesIO(clean_preview.content)).paragraphs[2]
+        assert cleaned_note.text == "Recruiter note:  (verified)"
+        assert cleaned_note.runs[-1].bold is True
+
+        assert provider.requests == []
+        new_version = (await confirm(client, clone["proposal_id"], 3)).json()[
+            "template_version_id"
+        ]
+        assert (await client.get("/templates")).json()[
+            "active_version_id"
+        ] == old_version
+        assert (
+            await client.post(f"/templates/{new_version}/activate")
+        ).status_code == 200
+        await sign_in(client, "consultant")
+        clock.advance(1)
+        new_candidate, new_job = await enqueue("after")
+        async with connect(database) as db:
+            for job_id, version_id in ((old_job, old_version), (new_job, new_version)):
+                job = await fetch(
+                    db, "SELECT version_id FROM jobs WHERE id = %s", (job_id,)
+                )
+                assert job == {"version_id": version_id}
+            saved = await fetch(
+                db,
+                "SELECT docx FROM template_proposals WHERE id = %s",
+                (clone["proposal_id"],),
+            )
+            assert saved == {"docx": source}
+
+        for candidate, expected_note in (
+            (old_candidate, "Recruiter note: [NOTE] (verified)"),
+            (new_candidate, "Recruiter note: Example Hiring (verified)"),
+        ):
+            assert await worker.run_once()
+            attempt = (await client.get(f"/candidates/{candidate}")).json()[
+                "latest_attempt"
+            ]
+            assert attempt["state"] == "succeeded", attempt
+            attachment = await download(client, candidate)
+            assert attachment.status_code == 200, attachment.text
+            rendered = Document(BytesIO(attachment.content))
+            assert rendered.paragraphs[2].text == expected_note
+            assert rendered.tables[0].rows[1].cells[1].paragraphs[0].text == "Engineer"
+        before, after = provider.requests[1::2]
+        assert "Verbatim job title" in json.dumps(before.response_schema)
+        assert "Verbatim role held by the candidate" in json.dumps(
+            after.response_schema
+        )
+        assert field_id not in json.dumps(after.response_schema)

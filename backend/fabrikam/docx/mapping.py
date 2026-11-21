@@ -97,6 +97,13 @@ def _fields(mapping: TemplateMapping) -> Iterator[FieldOwner]:
         yield from ((field, group) for field in group.fields)
 
 
+def target_owner(groups: tuple[RepeatGroup, ...], target: FieldTarget) -> str | None:
+    for group in groups:
+        if _contains(group.block, target):
+            return target_owner(group.groups, target) or group.id
+    return None
+
+
 def _issue(
     code: MappingIssueCode,
     message: str,
@@ -214,12 +221,42 @@ class MappingCheck:
                 issues.append(
                     _issue(error.code, str(error), location=self.context(region))
                 )
+        if self.mapping.cleared_markers:
+            from .slots import is_marker
+
+            markers: list[TextTarget] = []
+            for target in self.mapping.cleared_markers:
+                try:
+                    paragraph = self.package.text_target(target)
+                    if (
+                        not is_marker(paragraph, target)
+                        or any(_intersects(target, marker) for marker in markers)
+                        or any(
+                            _intersects(target, protected.region)
+                            for protected in self.protected_regions
+                        )
+                        or any(
+                            _intersects(target, field_target)
+                            for field, _ in self.fields.values()
+                            for field_target in (field.target, field.required_target)
+                            if field_target is not None
+                        )
+                    ):
+                        raise LocatorError(
+                            "overlapping_targets",
+                            "A cleared Word placeholder conflicts with the mapping.",
+                        )
+                    markers.append(target)
+                except LocatorError as error:
+                    issues.append(
+                        _issue(error.code, str(error), location=self.context(target))
+                    )
         return issues
 
     def placement_issue(
-        self, field_id: str, placement: Placement
+        self, field_id: str, placement: Placement, *, scoped: FieldOwner | None = None
     ) -> MappingIssue | None:
-        field, owner = self.fields[field_id]
+        field, owner = scoped if scoped is not None else self.fields[field_id]
         target, removal = placement.target, placement.removable_block
         try:
             if field.required_target is not None and target != field.required_target:
@@ -537,13 +574,21 @@ def _overlaps_accepted(
 
 
 def _editable_targets(
-    check: MappingCheck, review: MappingReview
+    check: MappingCheck,
+    review: MappingReview,
+    *,
+    scopes_requested: tuple[FieldOwner, ...] | None = None,
+    draft_key: str = "",
 ) -> tuple[EditableFieldTargets, ...]:
     # Slot analysis also uses the mapping validator.
     from .slots import _removable, _scan
 
     if check.structure_issues():
-        return ()
+        return tuple(
+            EditableFieldTargets(field_id=field.id, choices=())
+            for field, _ in scopes_requested or ()
+        )
+    field_editor = scopes_requested is not None
     package = check.package
     slots = _scan(
         package, list(check.protected_regions), include_standalone_samples=True
@@ -554,8 +599,17 @@ def _editable_targets(
         if slot.valid and not slot.sample
     )
     saved = _saved_choices(review)
+    reported_locations = {
+        issue.field_id: issue.location
+        for issue in review.issues
+        if issue.severity == "blocking" and issue.location
+    }
     accepted = _accepted(review.mapping)
-    draft = sha256(review.model_dump_json().encode()).digest()
+    # Keep IDs from cached location-only reviews readable after the schema grows.
+    legacy = (
+        {"mapping": {"cleared_markers"}} if not review.mapping.cleared_markers else None
+    )
+    draft = sha256(review.model_dump_json(exclude=legacy).encode()).digest()
     scopes: dict[str, str] = {}
 
     def index_scopes(groups: tuple[RepeatGroup, ...], parent: tuple[str, ...]) -> None:
@@ -573,31 +627,52 @@ def _editable_targets(
         stored = saved.get(field_id, ())
         candidates: list[TargetChoice] = []
         seen: set[str] = set()
+        scope = (group.id if group else "").encode()
+        namespace = (
+            b"\0editor\0" + draft_key.encode() + b"\0" + scope if field_editor else b""
+        )
         prefer_removal = field.removable_block is not None or any(
             choice.removable_block is not None for choice in stored
         )
 
         def offer(placement: Placement, context: str) -> None:
-            if placement.target == field.target:
+            if not field_editor and placement.target == field.target:
                 return
             key = placement.target.model_dump_json()
             if (
                 key in seen
-                or check.placement_issue(field_id, placement)
+                or check.placement_issue(field_id, placement, scoped=(field, group))
                 or _overlaps_accepted(field_id, placement, accepted)
+                or any(
+                    marker != placement.target and _intersects(marker, placement.target)
+                    for marker in review.mapping.cleared_markers
+                )
             ):
                 return
             seen.add(key)
-            digest = sha256(draft + field_id.encode() + b"\0" + key.encode())
+            digest = sha256(
+                draft + field_id.encode() + namespace + b"\0" + key.encode()
+            )
+            if group:
+                name = scopes[group.id]
+                if not field_editor or not context.casefold().startswith(
+                    f"{name.casefold()} / "
+                ):
+                    context = f"{name} / {context}"
             candidates.append(
                 TargetChoice(
                     id=f"target-{digest.hexdigest()[:32]}",
-                    context=f"{scopes[group.id]} / {context}" if group else context,
+                    context=context,
                     target=placement.target,
                     removable_block=placement.removable_block,
                 )
             )
 
+        if field_editor and field.target is not None:
+            offer(
+                Placement(field.target, field.removable_block),
+                check.context(field.target) or field.label,
+            )
         for choice in stored:
             offer(Placement(choice.target, choice.removable_block), choice.context)
         if field.required_target is not None:
@@ -606,10 +681,18 @@ def _editable_targets(
                 check.context(field.required_target) or field.label,
             )
         for slot in slots:
-            if not slot.valid or (
-                slot.candidate_label
-                and field_id != review.mapping.candidate_name_field_id
-                and slot.target != field.required_target
+            if (
+                not slot.valid
+                or (
+                    field_editor
+                    and slot.sample
+                    and reported_locations.get(field_id) != slot.paragraph.context
+                )
+                or (
+                    slot.candidate_label
+                    and field_id != review.mapping.candidate_name_field_id
+                    and slot.target != field.required_target
+                )
             ):
                 continue
             context = slot.context
@@ -642,8 +725,10 @@ def _editable_targets(
 
     return tuple(
         EditableFieldTargets(field_id=field.id, choices=choices)
-        for field, group in check.fields.values()
-        if (choices := choices_for(field, group))
+        for field, group in (
+            scopes_requested if scopes_requested is not None else check.fields.values()
+        )
+        if (choices := choices_for(field, group)) or field_editor
     )
 
 
@@ -686,12 +771,33 @@ def select_mapping_target(
     ):
         raise InvalidMappingChoice("The choice conflicts with the saved Word mapping.")
     accepted[field_id] = placement
+    mapping = review.mapping.model_copy(
+        update={
+            "cleared_markers": tuple(
+                marker
+                for marker in review.mapping.cleared_markers
+                if marker != placement.target
+            )
+        }
+    )
+    return refresh_review(package, review, mapping, accepted, changed_field=field_id)
+
+
+def refresh_review(
+    package: Package,
+    review: MappingReview,
+    mapping: TemplateMapping,
+    accepted: dict[str, Placement],
+    *,
+    changed_field: str,
+) -> MappingReview:
+    check = MappingCheck(package, mapping)
     proposals = {id_: (placement,) for id_, placement in accepted.items()}
     failures: dict[str, MappingIssue] = {}
     preserved: list[MappingIssue] = []
     for issue in review.issues:
         id_ = issue.field_id
-        if issue.severity != "blocking" or id_ == field_id:
+        if issue.severity != "blocking" or id_ == changed_field:
             continue
         if id_ is None or id_ in accepted or id_ not in check.fields:
             preserved.append(issue)
@@ -701,13 +807,18 @@ def select_mapping_target(
                 prior = Placement(choice.target, choice.removable_block)
                 if failure := check.placement_issue(id_, prior):
                     failures[id_] = failure
+                elif any(
+                    _intersects(marker, prior.target)
+                    for marker in mapping.cleared_markers
+                ):
+                    continue
                 elif _overlaps_accepted(id_, prior, accepted):
                     failures[id_] = check.overlap_issue(id_, prior)
                 else:
                     proposals[id_] = (*proposals.get(id_, ()), prior)
         failures.setdefault(id_, issue)
 
-    updated = make_review(package, review.mapping, proposals, failures)
+    updated = make_review(package, mapping, proposals, failures)
     resulting = _accepted(updated.mapping)
     if any(resulting.get(id_) != prior for id_, prior in accepted.items()):
         raise InvalidMappingChoice("The choice conflicts with the saved Word mapping.")

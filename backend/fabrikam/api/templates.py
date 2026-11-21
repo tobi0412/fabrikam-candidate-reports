@@ -11,6 +11,8 @@ from fabrikam.api.dependencies import Database, Manager, PortalConfig
 from fabrikam.api.http import (
     ApiError,
     ConfirmTemplate,
+    FieldMutation,
+    FieldOptionsRequest,
     HttpData,
     MappingSelection,
     TemplateRevision,
@@ -33,6 +35,8 @@ from fabrikam.api.views import (
 )
 from fabrikam.contracts.render import RenderError
 from fabrikam.contracts.word import (
+    FieldEditError,
+    FieldEditorOptions,
     InvalidMappingChoice,
     MappingReview,
     MappingValidationError,
@@ -91,6 +95,31 @@ async def editable_choices(
         }
         for field in fields
     ]
+
+
+async def save_mapping(
+    connection: Connection,
+    config: PortalConfig,
+    id: str,
+    docx: bytes,
+    review: MappingReview,
+) -> Response:
+    summary = await run_in_threadpool(config.word.describe_mapping, docx, review)
+    choices = await editable_choices(config, docx, review)
+    await connection.execute(
+        """
+        UPDATE template_proposals SET review = %s, summary = %s,
+          editable_targets = %s, revision = revision + 1
+        WHERE id = %s
+        """,
+        (
+            Jsonb(review.model_dump(mode="json")),
+            Jsonb(summary.model_dump(mode="json")),
+            Jsonb(choices),
+            id,
+        ),
+    )
+    return JSONResponse(proposal_view(await proposal(connection, id)))
 
 
 async def cache_legacy_choices(
@@ -271,28 +300,112 @@ async def select_target(
                 field_id=body.field_id,
                 choice_id=body.choice_id,
             )
-            summary = await run_in_threadpool(
-                config.word.describe_mapping, docx, updated
-            )
-            choices = await editable_choices(config, docx, updated)
+            return await save_mapping(connection, config, id, docx, updated)
         except (InvalidMappingChoice, MappingValidationError):
             raise ApiError(
                 422, "invalid_mapping_choice", "Select a target offered for this field."
             ) from None
+
+
+@router.post(
+    "/templates/{id}/field-editor",
+    response_model=FieldEditorOptions,
+    openapi_extra=transport(FieldOptionsRequest),
+)
+async def get_field_editor(
+    id: str,
+    request: Request,
+    _: Manager,
+    config: PortalConfig,
+    connection: Database,
+) -> FieldEditorOptions:
+    body = await read_json(request, FieldOptionsRequest)
+    async with connection.transaction():
+        await connection.execute(
+            "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
+        )
+        record = await proposal(connection, id)
+        require_reviewable(record, body.expected_revision)
+        docx = await source(connection, id)
+    try:
+        return await run_in_threadpool(
+            config.word.field_editor_options,
+            docx,
+            mapping_review(record),
+            field_id=body.field_id,
+            draft_key=f"{id}:{body.expected_revision}",
+        )
+    except (FieldEditError, MappingValidationError) as error:
+        raise ApiError(422, "invalid_field_edit", str(error)) from None
+
+
+@router.patch(
+    "/templates/{id}/fields",
+    response_model=TemplateProposal,
+    openapi_extra=transport(FieldMutation),
+)
+async def edit_fields(
+    id: str,
+    request: Request,
+    _: Manager,
+    config: PortalConfig,
+    connection: Database,
+) -> Response:
+    body = await read_json(request, FieldMutation)
+    async with connection.transaction():
+        await write_lock(connection)
+        record = await proposal(connection, id)
+        require_reviewable(record, body.expected_revision)
+        docx = await source(connection, id)
+        try:
+            updated = await run_in_threadpool(
+                config.word.change_mapping_field,
+                docx,
+                mapping_review(record),
+                body.change,
+                draft_key=f"{id}:{body.expected_revision}",
+            )
+            return await save_mapping(connection, config, id, docx, updated)
+        except (FieldEditError, InvalidMappingChoice, MappingValidationError) as error:
+            raise ApiError(422, "invalid_field_edit", str(error)) from None
+
+
+@router.post("/templates/{id}/draft", status_code=201, response_model=TemplateProposal)
+async def draft_from_version(
+    id: str,
+    request: Request,
+    _: Manager,
+    config: PortalConfig,
+    connection: Database,
+) -> Response:
+    await require_empty(request)
+    async with connection.transaction():
+        await write_lock(connection)
+        confirmed = await version(connection, id)
+        original = await proposal(connection, confirmed["proposal_id"])
+        if not original["has_source"] or original["review"] is None:
+            raise ApiError(
+                409,
+                "template_source_unavailable",
+                "The saved Word source is unavailable.",
+            )
+        draft_id = new_id()
+        now = config.clock()
         await connection.execute(
             """
-            UPDATE template_proposals SET review = %s, summary = %s,
-              editable_targets = %s, revision = revision + 1
-            WHERE id = %s
+            INSERT INTO template_proposals (id, filename, docx, created_at, state, review, summary, editable_targets)
+            SELECT %s, filename, docx, %s, 'reviewable', review, summary, editable_targets
+            FROM template_proposals WHERE id = %s
             """,
-            (
-                Jsonb(updated.model_dump(mode="json")),
-                Jsonb(summary.model_dump(mode="json")),
-                Jsonb(choices),
-                id,
-            ),
+            (draft_id, now, original["id"]),
         )
-        return JSONResponse(proposal_view(await proposal(connection, id)))
+        await connection.execute(
+            "INSERT INTO jobs (id, proposal_id, created_at, state) VALUES (%s, %s, %s, 'succeeded')",
+            (new_id(), draft_id, now),
+        )
+        record = await proposal(connection, draft_id)
+    await cache_legacy_choices(config, connection, record)
+    return JSONResponse(proposal_view(record), status_code=201)
 
 
 @router.post(

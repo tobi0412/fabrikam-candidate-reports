@@ -19,6 +19,7 @@ from starlette.formparsers import (
     parse_options_header,
 )
 
+from fabrikam.contracts.word import FieldChange
 from fabrikam.database import Connection, fetch
 
 LIMIT = 15 * 1024 * 1024
@@ -87,6 +88,14 @@ class ConfirmTemplate(TemplateRevision):
 class MappingSelection(TemplateRevision):
     field_id: OpaqueId
     choice_id: OpaqueId
+
+
+class FieldMutation(TemplateRevision):
+    change: FieldChange
+
+
+class FieldOptionsRequest(TemplateRevision):
+    field_id: OpaqueId | None = None
 
 
 def unique_object(pairs: list[tuple[str, object]]) -> HttpData:
