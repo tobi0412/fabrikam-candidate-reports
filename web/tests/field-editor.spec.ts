@@ -70,6 +70,7 @@ test("a Manager moves, adds, edits and removes fields against saved Word", async
   await dialog.getByLabel("What to extract").fill("Find the recruiter note");
   await dialog.getByRole("button", { name: "Add field", exact: true }).click();
   await card.getByRole("button", { name: "Edit field Recruiter note" }).click();
+  await expect(save).toBeEnabled();
 
   const resource = "/api/v1/templates/legacy-field-draft";
   const current = await page.request.get(resource);
