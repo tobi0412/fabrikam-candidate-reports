@@ -219,6 +219,13 @@ def _scan(package: Package, protected: list[ProtectedRegion]) -> list[Slot]:
                     candidate_label=candidate_label,
                 )
             )
+        # The model uses the displayed order to select repeat-block boundaries.
+        slots.sort(
+            key=lambda slot: (
+                package.order[slot.paragraph.path.part],
+                slot.paragraph.path.children,
+            )
+        )
     return slots
 
 

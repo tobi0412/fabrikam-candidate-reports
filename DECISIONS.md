@@ -445,3 +445,5 @@ keep the supplied candidate documents separate.
 ### Live Word template evaluation
 
 Synthetic templates cover split runs, header and table fields, nested repeat groups, a blank value after a tab, and a dense document. The scorecards compare the approved Word spans, sources, and repeat scopes with independently authored expectations. Each selected nonbasic case must also pass a render check with synthetic extraction values and expected report content. The render check adds zero model calls. Azure's reported usage measures tokens consumed. The mapper's review and approval results are recorded separately so successful model responses and safe but incomplete reviews are visible. If the basic model proposal fails, a separately labeled reference mapping isolates the live CV extraction and Word rendering control.
+
+When explicit slots and authored samples coexist, send them to the model in Word story and paragraph order so the first and last slot of a repeat block can follow the document layout.

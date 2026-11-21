@@ -340,6 +340,49 @@ async def test_unmapped_sample_value_blocks_approval_in_a_mixed_template() -> No
     assert "upload" in issue.message.lower()
 
 
+async def test_mixed_repeat_slots_are_presented_in_word_order() -> None:
+    doc = Document()
+    doc.add_paragraph("Candidate: [NAME]")
+    doc.add_heading("Career history", level=1)
+    doc.add_paragraph("Employer: Example Logistics")
+    doc.add_paragraph("Role title:\t")
+    stream = BytesIO()
+    doc.save(stream)
+    source = stream.getvalue()
+
+    class MixedExecutor:
+        async def execute(self, request: ModelRequest) -> ModelResponse:
+            slots = json.loads(request.input_text)["slots"]
+            root, employer, role = slots
+            return ModelResponse(
+                output_json=json.dumps(
+                    {
+                        "fields": {
+                            slot["id"]: {"label": label, "description": label}
+                            for slot, label in zip(
+                                slots, ("Name", "Employer", "Role title"), strict=True
+                            )
+                        },
+                        "candidate_name_slot": root["id"],
+                        "groups": [
+                            {
+                                "label": "Employment",
+                                "first_slot": employer["id"],
+                                "last_slot": role["id"],
+                            }
+                        ],
+                    }
+                )
+            )
+
+    review = await analyze_template(source, executor=MixedExecutor())
+    (employment,) = review.mapping.groups
+    employer, role = employment.fields
+    assert employer.target is not None and employer.target.kind == "text"
+    assert role.target is not None and role.target.kind == "insert"
+    validate_approved_mapping(source, review.mapping)
+
+
 @pytest.mark.parametrize("layout", ["inline", "tab", "table"])
 async def test_mixed_template_renders_sample_value_and_preserves_boilerplate(
     layout: Literal["inline", "tab", "table"],
