@@ -197,14 +197,17 @@ async def test_mapping_keys_are_listed_by_scope_on_both_mixed_document_calls() -
     assert result.root.fields["person"] is not None
     text_call, image_call = provider.requests
     assert text_call.system_prompt == image_call.system_prompt
-    assert '$.root fields=["person"] groups=["engagements"]' in image_call.system_prompt
     assert (
-        '$.root.groups["engagements"][*] fields=["organization"] groups=["assignments"]'
+        '$.root {"fields":{"person":null},"groups":{"engagements":[]}}'
         in image_call.system_prompt
     )
     assert (
-        '$.root.groups["engagements"][*].groups["assignments"][*] fields=["summary"] groups=[]'
-        in image_call.system_prompt
+        '$.root.groups["engagements"][*] {"fields":{"organization":null},'
+        '"groups":{"assignments":[]}}' in image_call.system_prompt
+    )
+    assert (
+        '$.root.groups["engagements"][*].groups["assignments"][*] '
+        '{"fields":{"summary":null},"groups":{}}' in image_call.system_prompt
     )
     assert "candidate_name" not in image_call.system_prompt
 

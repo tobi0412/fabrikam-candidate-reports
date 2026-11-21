@@ -32,7 +32,7 @@ top-left origin. Use [0, 0, 1, 1] for a wholly CV image.
 Check every requested field description at its scope against the entire CV. Look for explicit
 facts in running text and standalone lines as well as under section headings. Include each
 supported field even if most other fields are absent. Copy just the requested value verbatim,
-including punctuation and dates. Return null or omit unsupported fields and empty repeated items.
+including punctuation and dates. Leave unsupported mapped fields null and groups empty.
 Preserve source order and concurrent roles. Keep each field and nested group in its owning item.
 A later page can continue the same employer's entry.
 Cite the smallest source span containing the value and enough context to identify its item.
@@ -86,14 +86,16 @@ def _response_schema(request: ExtractionRequest) -> dict[str, JsonValue]:
     return schema
 
 
-def _mapping_keys(
+def _mapping_items(
     scope: ExtractionRequest | RequestedGroup, path: str = "$.root"
 ) -> Iterator[str]:
-    fields = dumps([field.id for field in scope.fields], separators=(",", ":"))
-    groups = dumps([group.id for group in scope.groups], separators=(",", ":"))
-    yield f"{path} fields={fields} groups={groups}"
+    item = {
+        "fields": {field.id: None for field in scope.fields},
+        "groups": {group.id: [] for group in scope.groups},
+    }
+    yield f"{path} {dumps(item, separators=(',', ':'))}"
     for group in scope.groups:
-        yield from _mapping_keys(group, f"{path}.groups[{dumps(group.id)}][*]")
+        yield from _mapping_items(group, f"{path}.groups[{dumps(group.id)}][*]")
 
 
 async def extract_cv(
@@ -105,10 +107,11 @@ async def extract_cv(
         (
             _SYSTEM_PROMPT,
             "",
-            "Allowed output keys by item path (each [*] denotes a repeated item).",
-            "Use only the listed keys inside each item's fields and groups objects.",
-            "Never add keys for observed facts outside the mapping. An empty list permits no keys.",
-            *_mapping_keys(request),
+            "When is_cv is true, start from these JSON objects for root and each repeated item.",
+            "Copy the keys verbatim. Replace nulls and populate arrays only with supported data.",
+            "Unmapped observations can inform is_cv and cv_regions only.",
+            "Never put unmapped observations in root, add keys, or move keys between item paths.",
+            *_mapping_items(request),
         )
     )
     text_pages = []
