@@ -10,7 +10,12 @@ from fabrikam.contracts.model import ModelRateLimited, ModelResponse
 
 from evals import run_live
 from tests.fixtures.documents import CvVariant
-from tests.fixtures.model_responses import ScriptedModelProvider, cv_response
+from tests.fixtures.model_responses import (
+    ScriptedModelProvider,
+    cv_response,
+    extraction_response,
+    selection_response,
+)
 
 
 @dataclass(frozen=True)
@@ -111,7 +116,7 @@ def test_live_selection_runs_only_requested_case(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    provider = ScriptedModelProvider(cv_response("letter"))
+    provider = ScriptedModelProvider(selection_response(cv_response("letter")))
     monkeypatch.delenv("FABRIKAM_MODEL_PROVIDER", raising=False)
     monkeypatch.setattr(run_live, "load_provider", lambda: provider)
     assert run_live.main(["--live", "--case", "letter"]) == 0
@@ -123,7 +128,11 @@ def test_live_selection_runs_only_requested_case(
 async def test_pass_and_quality_failure_have_distinct_counts(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    provider = ScriptedModelProvider(cv_response(), cv_response("letter"))
+    provider = ScriptedModelProvider(
+        selection_response(cv_response()),
+        extraction_response(cv_response()),
+        selection_response(cv_response("letter")),
+    )
     executor = run_live.LiveExecutor(provider)
 
     def score(case: FixtureCase, result: ExtractionResult) -> dict[str, bool]:
@@ -157,11 +166,14 @@ async def test_pass_and_quality_failure_have_distinct_counts(
         "passed": 1,
         "quality_failed": 1,
         "operational_error": 0,
-        "attempted_calls": 2,
-        "completed_calls": 2,
+        "attempted_calls": 3,
+        "completed_calls": 3,
     }
     assert all(request.purpose == "cv_extraction" for request in provider.requests)
-    assert "professional_membership" in json.dumps(provider.requests[0].response_schema)
+    assert "professional_membership" not in json.dumps(
+        provider.requests[0].response_schema
+    )
+    assert "professional_membership" in json.dumps(provider.requests[1].response_schema)
 
 
 async def test_provider_output_is_redacted_on_validation_failure(
@@ -184,9 +196,9 @@ async def test_scan_retries_reserve_budget_and_preserve_both_extraction_phases(
 ) -> None:
     fake_time = FakeTime()
     provider = ScriptedModelProvider(
-        cv_response("scan"),
+        selection_response(cv_response("scan", phase="image")),
         ModelRateLimited(datetime.now(UTC)),
-        cv_response("scan", phase="image"),
+        extraction_response(cv_response("scan", phase="image")),
         estimated_input_tokens=3000,
     )
     executor = run_live.LiveExecutor(
@@ -197,7 +209,7 @@ async def test_scan_retries_reserve_budget_and_preserve_both_extraction_phases(
     assert case["attempted_calls"] == 3
     assert case["completed_calls"] == 2
     assert fake_time.waits == [60, 60]
-    assert [len(request.images) for request in provider.requests] == [0, 1, 1]
+    assert [len(request.images) for request in provider.requests] == [1, 1, 1]
 
 
 async def test_rate_limit_retries_are_bounded_and_back_off(
@@ -214,14 +226,16 @@ async def test_rate_limit_retries_are_bounded_and_back_off(
     assert case["code"] == "model_rate_limited"
     assert case["attempted_calls"] == len(provider.requests) == 3
     assert case["completed_calls"] == 0
-    assert fake_time.waits == [5, 55]
+    assert fake_time.waits == [5, 10]
 
 
 async def test_retry_after_takes_precedence_over_backoff() -> None:
     fake_time = FakeTime()
     now = datetime.now(UTC)
     provider = ScriptedModelProvider(
-        ModelRateLimited(now, now + timedelta(seconds=30)), cv_response()
+        ModelRateLimited(now, now + timedelta(seconds=30)),
+        selection_response(cv_response()),
+        extraction_response(cv_response()),
     )
     executor = run_live.LiveExecutor(
         provider, clock=fake_time.clock, sleep=fake_time.sleep
@@ -251,7 +265,7 @@ async def test_excessive_retry_after_stops_further_sends_in_run(
 async def test_over_budget_request_never_reaches_provider(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    provider = ScriptedModelProvider(estimated_input_tokens=7000)
+    provider = ScriptedModelProvider(estimated_input_tokens=9000)
     executor = run_live.LiveExecutor(provider)
     assert await run_live.run_cases((CV,), score_classification, executor) == 2
     case, _ = map(json.loads, capsys.readouterr().out.splitlines())

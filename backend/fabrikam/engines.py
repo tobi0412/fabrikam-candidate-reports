@@ -1,10 +1,16 @@
 from typing import Protocol
 
-from fabrikam import docx, extraction
-from fabrikam.contracts.extraction import ExtractionRequest, ExtractionResult
+from fabrikam import docx
+from fabrikam.contracts.extraction import (
+    CvSelection,
+    ExtractionRequest,
+    ExtractionResult,
+    SaveCvSelection,
+)
 from fabrikam.contracts.model import ModelExecutor
 from fabrikam.contracts.render import PositionValues, RenderedReport
 from fabrikam.contracts.word import MappingReview, MappingSummary, TemplateMapping
+from fabrikam.extraction import two_stage
 
 
 class WordEngine(Protocol):
@@ -36,7 +42,13 @@ class WordEngine(Protocol):
 class PdfEngine(Protocol):
     def validate_pdf_upload(self, pdf_bytes: bytes) -> None: ...
     async def extract_cv(
-        self, pdf_bytes: bytes, request: ExtractionRequest, *, executor: ModelExecutor
+        self,
+        pdf_bytes: bytes,
+        request: ExtractionRequest,
+        *,
+        executor: ModelExecutor,
+        selection: CvSelection | None = None,
+        save_selection: SaveCvSelection | None = None,
     ) -> ExtractionResult: ...
 
 
@@ -46,5 +58,4 @@ def default_word() -> WordEngine:
 
 
 def default_pdf() -> PdfEngine:
-    # The extraction work package supplies this interface after integration.
-    return extraction  # type: ignore[return-value]
+    return two_stage

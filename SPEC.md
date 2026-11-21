@@ -114,6 +114,7 @@ and API outputs, and cross-branch acceptance cases.
 
 - Start with a Candidate whose first report is downloadable. Upload a replacement CV. Verify that the Candidate ID stays the same, the latest CV revision changes, and there is no new job. Verify that the original report is still downloadable.
 - After saving the replacement CV, activate a new version and select **Generate again**. Verify that the new job snapshots the replacement revision and the newly active template. While it runs, verify that the download still contains the first report. Complete the job and verify that the new download reflects the replacement CV and template.
+- Regenerate a report using the same classified PDF revision after activating a new template. Verify that the worker reuses the CV decision and regions and extracts fields for the new template. A replacement PDF requires its own classification.
 
 ### Request deduplication
 
@@ -140,9 +141,9 @@ and API outputs, and cross-branch acceptance cases.
 
 ### Worker recovery and retry
 
-- Stop the worker after the text call succeeds and before the image call starts in a synthetic report job. Activate another template or upload a new CV revision while the worker is down. Start a replacement worker. Verify that it repeats the text call, runs the image call, and publishes one artifact for the same job using the saved template and CV revision.
+- Stop the worker after it saves the CV selection and before extraction starts. Activate another template or upload a new CV revision while the worker is down. Verify that the replacement worker uses the saved selection, extracts fields, and publishes one artifact using the job's original template and PDF revision.
 - Hold a stubbed provider response until the worker loses its advisory-lock connection and a replacement claims the same job. Submit a completion with the old token in one test and a retry update in another. Verify that neither changes the job or creates an artifact. Complete the job with the new token and verify that one report is available to download.
-- Stub a success for the text call and an HTTP 429 for the image call. Advance the fake clock to the scheduled retry time with enough budget for both calls. Verify that the same job runs the text and image calls in that order and records a new reservation for each. Verify that the job succeeds when both calls succeed.
+- Stub a successful classification and an HTTP 429 during extraction. Advance the fake clock to the scheduled retry time. Verify that the same job reuses the saved selection and reserves quota for the extraction retry. Verify that the job succeeds when extraction succeeds.
 - Stub HTTP 429 for the initial attempt and both retries. Restart the worker while the second retry is waiting. Verify that the status still shows the same scheduled time, the second retry runs at or after that time, and its HTTP 429 fails the job without scheduling a third retry.
 - Use a fake clock and distinct stubbed jitter values for two jobs and both of their retries. Give both jobs the same `Retry-After` delay on the initial rejection, greater than the backoff cap. Omit it on the next rejection and choose a cap below the second uncapped delay. Measure each scheduled delay from its own rejection. Verify that the first uses the provider minimum plus that retry's jitter and the second uses the cap plus its own jitter.
 

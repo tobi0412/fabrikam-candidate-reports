@@ -1,17 +1,28 @@
 import json
+from datetime import UTC, datetime
 from math import ceil, floor
 
 import pymupdf
 import pytest
-from fabrikam.contracts.extraction import ExtractionError, ImageEvidence, TextEvidence
-from fabrikam.contracts.model import ModelResponse
+from fabrikam.contracts.extraction import (
+    CvSelection,
+    ExtractionError,
+    ImageEvidence,
+    TextEvidence,
+)
+from fabrikam.contracts.model import ModelRateLimited, ModelRequest, ModelResponse
 from fabrikam.extraction import two_stage
 from fabrikam.model import AzureOpenAIProvider
 
 from evals import run_live
 from evals.cases import CASES, score_case
 from tests.fixtures.documents import pdf_bytes
-from tests.fixtures.model_responses import ScriptedModelProvider, cv_response
+from tests.fixtures.model_responses import (
+    ScriptedModelProvider,
+    cv_response,
+    extraction_response,
+    selection_response,
+)
 
 
 def _response(body: dict[str, object]) -> ModelResponse:
@@ -160,13 +171,55 @@ async def test_invalid_selection_cannot_reach_extraction(
     region: dict[str, object],
 ) -> None:
     provider = ScriptedModelProvider(_response({"is_cv": True, "cv_regions": [region]}))
+
+    async def remember(selection: CvSelection) -> None:
+        pytest.fail("An invalid selection reached persistence")
+
     with pytest.raises(ExtractionError, match="^invalid_extraction_result$"):
         await two_stage.extract_cv(
             pdf_bytes("scan"),
             await run_live.build_request(),
             executor=run_live.LiveExecutor(provider),
+            save_selection=remember,
         )
     assert len(provider.requests) == 1
+
+
+async def test_saved_selection_survives_extraction_failure() -> None:
+    source = pdf_bytes()
+    mapping = await run_live.build_request()
+    scripted = cv_response()
+    provider = ScriptedModelProvider(
+        selection_response(scripted),
+        ModelRateLimited(datetime.now(UTC)),
+        extraction_response(scripted),
+    )
+    saved: list[CvSelection] = []
+
+    async def remember(selection: CvSelection) -> None:
+        saved.append(selection)
+
+    class OnceExecutor:
+        async def execute(self, request: ModelRequest) -> ModelResponse:
+            return await provider.send(request)
+
+    executor = OnceExecutor()
+    with pytest.raises(ModelRateLimited):
+        await two_stage.extract_cv(
+            source, mapping, executor=executor, save_selection=remember
+        )
+
+    (selection,) = saved
+    result = await two_stage.extract_cv(
+        source, mapping, executor=executor, selection=selection, save_selection=remember
+    )
+    assert result.is_cv
+    assert len(saved) == 1
+    assert [set(call.response_schema["properties"]) for call in provider.requests] == [
+        {"is_cv", "cv_regions"},
+        {"root"},
+        {"root"},
+    ]
 
 
 @pytest.mark.parametrize("invalid", ["selection", "unmapped_field", "wrong_scope"])

@@ -8,12 +8,15 @@ from zipfile import BadZipFile, ZipFile
 import pymupdf
 from docx import Document
 from fabrikam.contracts.extraction import (
+    CvSelection,
     ExtractionRequest,
     ExtractionResult,
     RequestedField,
     ResultItem,
+    SaveCvSelection,
     SupportedValue,
     TextEvidence,
+    TextRegion,
 )
 from fabrikam.contracts.model import ModelExecutor, ModelRequest, ModelResponse
 from fabrikam.contracts.render import PositionValues, RenderedReport
@@ -243,15 +246,32 @@ class Pdf:
             raise UploadFormatError("invalid_pdf") from None
 
     async def extract_cv(
-        self, pdf_bytes: bytes, request: ExtractionRequest, *, executor: ModelExecutor
+        self,
+        pdf_bytes: bytes,
+        request: ExtractionRequest,
+        *,
+        executor: ModelExecutor,
+        selection: CvSelection | None = None,
+        save_selection: SaveCvSelection | None = None,
     ) -> ExtractionResult:
-        await executor.execute(model_request("cv_extraction"))
         with pymupdf.open(stream=pdf_bytes, filetype="pdf") as document:
             text = [page.get_text() for page in document]
-        if len(text) > 1 and not text[1].strip():
+        if selection is None:
             await executor.execute(model_request("cv_extraction"))
-        if text[0].startswith("Application letter"):
+            is_cv = not text[0].startswith("Application letter")
+            selection = CvSelection(
+                is_cv=is_cv,
+                cv_regions=(
+                    (TextRegion(kind="text", page=1, first_line=1, last_line=1),)
+                    if is_cv
+                    else ()
+                ),
+            )
+            if save_selection is not None:
+                await save_selection(selection)
+        if not selection.is_cv:
             return ExtractionResult(is_cv=False, root=ResultItem(fields={}, groups={}))
+        await executor.execute(model_request("cv_extraction"))
         fields: dict[str, SupportedValue | None] = {}
         for page, content in enumerate(text, start=1):
             for role in ("Principal Engineer", "Lead Engineer"):

@@ -13,18 +13,23 @@ from pydantic import Field, JsonValue, TypeAdapter, ValidationError
 
 from fabrikam.contracts.base import ContractModel
 from fabrikam.contracts.extraction import (
+    CvRegion,
+    CvSelection,
     Evidence,
     ExtractionError,
     ExtractionRequest,
     ExtractionResult,
     ImageEvidence,
+    ImageRegion,
+    PageBox,
     RequestedGroup,
     ResultItem,
     SupportedValue,
     TextEvidence,
+    TextRegion,
 )
 
-from .pdf import PageBox, comparable_text
+from .pdf import comparable_text
 
 
 class _TextLineEvidence(ContractModel):
@@ -62,32 +67,11 @@ class _RawItem(ContractModel):
     groups: dict[str, tuple[_RawItem, ...]]
 
 
-class _TextRegion(ContractModel):
-    kind: Literal["text"]
-    page: int
-    first_line: int
-    last_line: int
-
-
-class _ImageRegion(ContractModel):
-    kind: Literal["image"]
-    page: int
-    bbox: PageBox
-
-
-type _Region = Annotated[_TextRegion | _ImageRegion, Field(discriminator="kind")]
-
-
-class _SourceSelection(ContractModel):
-    is_cv: bool
-    cv_regions: tuple[_Region, ...]
-
-
 class _RawRoot(ContractModel):
     root: _RawItem
 
 
-class _RawResult(_SourceSelection, _RawRoot):
+class _RawResult(CvSelection, _RawRoot):
     pass
 
 
@@ -100,7 +84,7 @@ _evidence_adapter = TypeAdapter(_ModelEvidence)
 
 def model_response_schema(*, include_selection: bool = True) -> dict[str, JsonValue]:
     schema = (
-        _SourceSelection.model_json_schema()
+        CvSelection.model_json_schema()
         if include_selection
         else {
             "type": "object",
@@ -186,7 +170,7 @@ def validate_result(
     text: dict[int, str],
     image_lines: dict[int, tuple[PageBox, ...]],
     *,
-    selection: _SourceSelection | None = None,
+    selection: CvSelection | None = None,
     map_image: _MapImage | None = None,
 ) -> ExtractionResult:
     try:
@@ -215,9 +199,9 @@ def validate_result(
 
 def parse_selection(
     output_json: str, text: dict[int, str], image_lines: dict[int, tuple[PageBox, ...]]
-) -> _SourceSelection:
+) -> CvSelection:
     try:
-        selection = _SourceSelection.model_validate_json(output_json)
+        selection = CvSelection.model_validate_json(output_json)
     except ValidationError:
         raise ExtractionError("invalid_extraction_result") from None
     _validate_selection(selection, text, image_lines)
@@ -225,7 +209,7 @@ def parse_selection(
 
 
 def _validate_selection(
-    selection: _SourceSelection,
+    selection: CvSelection,
     text: dict[int, str],
     image_lines: dict[int, tuple[PageBox, ...]],
 ) -> dict[int, _PageText]:
@@ -254,11 +238,11 @@ def _valid_bbox(box: PageBox) -> bool:
 
 
 def _valid_region(
-    region: _Region,
+    region: CvRegion,
     text: dict[int, _PageText],
     image_lines: dict[int, tuple[PageBox, ...]],
 ) -> bool:
-    if isinstance(region, _TextRegion):
+    if isinstance(region, TextRegion):
         source = text.get(region.page)
         return source is not None and (
             1 <= region.first_line <= region.last_line <= len(source.line_ends)
@@ -271,7 +255,7 @@ def _locate_item(
     scope: _Scope,
     text: dict[int, _PageText],
     image_lines: dict[int, tuple[PageBox, ...]],
-    regions: tuple[_Region, ...],
+    regions: tuple[CvRegion, ...],
     map_image: _MapImage | None,
 ) -> _LocatedItem:
     if draft.fields.keys() - {field.id for field in scope.fields} or (
@@ -299,7 +283,7 @@ def _locate_value(
     draft: _RawValue | None,
     text: dict[int, _PageText],
     image_lines: dict[int, tuple[PageBox, ...]],
-    regions: tuple[_Region, ...],
+    regions: tuple[CvRegion, ...],
     map_image: _MapImage | None,
 ) -> _LocatedValue | None:
     if draft is None or not (value := comparable_text(draft.value)):
@@ -326,7 +310,7 @@ def _locate_evidence(
     value_pattern: re.Pattern[str],
     text: dict[int, _PageText],
     image_lines: dict[int, tuple[PageBox, ...]],
-    regions: tuple[_Region, ...],
+    regions: tuple[CvRegion, ...],
     map_image: _MapImage | None,
 ) -> _LocatedEvidence | None:
     if isinstance(entry, (TextEvidence, _TextLineEvidence)):
@@ -353,7 +337,7 @@ def _locate_evidence(
             (entry.page, float(source.line_at(position)), 0.0)
             for start, end in occurrences
             if any(
-                isinstance(region, _TextRegion)
+                isinstance(region, TextRegion)
                 and region.page == entry.page
                 and region.first_line <= source.line_at(start)
                 and source.line_at(end - 1) <= region.last_line
@@ -376,7 +360,7 @@ def _locate_evidence(
         entry.page in image_lines
         and _valid_bbox(entry.bbox)
         and any(
-            isinstance(region, _ImageRegion)
+            isinstance(region, ImageRegion)
             and region.page == entry.page
             and region.bbox[0] <= left < right <= region.bbox[2]
             and region.bbox[1] <= top < bottom <= region.bbox[3]

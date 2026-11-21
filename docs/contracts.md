@@ -260,7 +260,12 @@ def build_extraction_request(
 ) -> ExtractionRequest: ...
 
 async def extract_cv(
-	pdf_bytes: bytes, request: ExtractionRequest, *, executor: ModelExecutor
+	pdf_bytes: bytes,
+	request: ExtractionRequest,
+	*,
+	executor: ModelExecutor,
+	selection: CvSelection | None = None,
+	save_selection: SaveCvSelection | None = None,
 ) -> ExtractionResult: ...
 ```
 
@@ -277,7 +282,7 @@ async def extract_cv(
   indicated, one-based page. A matching quote must support the value in
   that item and its group context. Support cannot come from another
   employer's role or from plausible content outside the CV.
-- Send usable text first. Send images only for pages with missing,
+- Use text for usable pages. Send images only for pages with missing,
   corrupt, or unusable text or reading order. Mark a page for fallback
   when normalized text has no letter or digit, contains U+FFFD or CID
   placeholders, or has overlapping text blocks with different text
@@ -299,14 +304,13 @@ async def extract_cv(
   absent requested fields to `null` and absent requested groups to empty
   tuples, serialized as JSON arrays. Omit a repeated item with no
   supported fields or supported child items.
-- When text and image calls both run, include the normalized text in the
-  image call. Include the validated text result if it identifies a CV.
-  If both calls identify a CV, the final result must preserve the valid
-  text evidence and retain one tree for the CV. Request
-  a complete result in the same schema, with image observations assigned
-  to their owning groups in source order. Validate the final tree against
-  the text and images supplied. If every page needs images, use the image
-  call alone.
+- Classify all available text and fallback images in a separate call.
+  Validate the decision and regions against the original PDF. For a CV,
+  send only the selected text lines and image crops for mapped extraction.
+  Convert crop citations back to the original page before validation.
+  The worker uses `save_selection` to persist a new decision before
+  extraction. An existing `CvSelection` skips the classification call
+  and is checked against the same PDF before use.
 - Return `is_cv: true` when the complete usable source establishes that the
   document contains a CV, including a sparse CV or a CV with an introductory
   letter. Require a nonempty list of valid `cv_regions` and use evidence

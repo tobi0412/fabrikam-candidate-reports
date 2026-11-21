@@ -7,6 +7,7 @@ from itertools import groupby
 
 import pymupdf
 
+from fabrikam.contracts.extraction import PageBox
 from fabrikam.contracts.model import ModelImage
 from fabrikam.contracts.uploads import UploadFormatError
 
@@ -18,8 +19,6 @@ _CID_PLACEHOLDER = re.compile(r"\(?\bcid\s*:\s*\d+\)?", re.IGNORECASE)
 _SOFT_WRAP = re.compile(r"\u00ad[ \t]*\n[ \t]*")
 _MAX_IMAGE_SIDE = 1600
 _DARK_PIXELS = bytes(int(level < 192) for level in range(256))
-
-type PageBox = tuple[float, float, float, float]
 
 
 def normalize_text(text: str) -> str:

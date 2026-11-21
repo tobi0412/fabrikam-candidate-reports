@@ -24,7 +24,7 @@ from fabrikam.contracts.model import (
     ModelResponse,
 )
 from fabrikam.engines import default_pdf, default_word
-from fabrikam.extraction import two_stage
+from fabrikam.extraction import extract_cv as extract_combined
 from fabrikam.worker.__main__ import load_provider
 from fabrikam.worker.queue import BUDGET, WINDOW
 
@@ -35,7 +35,7 @@ _WINDOW_SECONDS = WINDOW.total_seconds()
 _MAX_ATTEMPTS = 3
 _CALL_TIMEOUT_SECONDS = 90
 
-type Extractor = Literal["production", "refined-two-stage"]
+type Extractor = Literal["production", "refined-two-stage", "refined-combined"]
 
 
 class SyntheticCase(Protocol):
@@ -149,8 +149,8 @@ async def run_cases[CaseT: SyntheticCase](
 ) -> int:
     request = await build_request()
     extract_cv = (
-        two_stage.extract_cv
-        if extractor == "refined-two-stage"
+        extract_combined
+        if extractor == "refined-combined"
         else default_pdf().extract_cv
     )
     totals = {"passed": 0, "quality_failed": 0, "operational_error": 0}
@@ -217,9 +217,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--case", action="append", help="select a case ID (repeatable)")
     parser.add_argument(
         "--extractor",
-        choices=("production", "refined-two-stage"),
+        choices=("production", "refined-two-stage", "refined-combined"),
         default="production",
-        help="select the production extractor or the refined two-stage experiment",
+        help="select the production two-stage extractor or the refined combined variant",
     )
     args = parser.parse_args(argv)
 

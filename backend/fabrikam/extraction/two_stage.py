@@ -7,11 +7,16 @@ from math import ceil, floor
 import pymupdf
 
 from fabrikam.contracts.extraction import (
+    CvSelection,
     ExtractionError,
     ExtractionRequest,
     ExtractionResult,
     ImageEvidence,
+    ImageRegion,
+    PageBox,
     ResultItem,
+    SaveCvSelection,
+    TextRegion,
 )
 from fabrikam.contracts.model import ModelExecutor, ModelImage, ModelRequest
 
@@ -27,15 +32,21 @@ from . import (
 )
 from .evidence import (
     _ImageLineEvidence,
-    _ImageRegion,
-    _SourceSelection,
-    _TextRegion,
     _valid_bbox,
+    _validate_selection,
     parse_selection,
     resolve_image_line,
     validate_result,
 )
-from .pdf import DocumentPages, PageBox, comparable_text, image_line_boxes, read_pages
+from .pdf import (
+    DocumentPages,
+    comparable_text,
+    image_line_boxes,
+    read_pages,
+    validate_pdf_upload,
+)
+
+__all__ = ["extract_cv", "validate_pdf_upload"]
 
 _SELECTION_ALLOWANCE = 768
 _SELECTION_PROMPT = f"""Determine whether the supplied PDF contains a CV and select its source regions.
@@ -112,7 +123,7 @@ def _text_input(
     return "\n\n".join(sections)
 
 
-def _crop_image(region: _ImageRegion, source: pymupdf.Pixmap, label: int) -> _Crop:
+def _crop_image(region: ImageRegion, source: pymupdf.Pixmap, label: int) -> _Crop:
     left, top, right, bottom = region.bbox
     width, height = source.width, source.height
     # Round inwards so every pixel shown is inside the validated region.
@@ -133,7 +144,7 @@ def _crop_image(region: _ImageRegion, source: pymupdf.Pixmap, label: int) -> _Cr
 
 
 def _selected_sources(
-    pages: DocumentPages, selection: _SourceSelection
+    pages: DocumentPages, selection: CvSelection
 ) -> tuple[str, dict[int, _Crop]]:
     sources = {image.page: image for image in pages.images}
     next_label = max((*pages.text, *sources)) + 1
@@ -144,11 +155,11 @@ def _selected_sources(
         selection.cv_regions,
         key=lambda region: (
             region.page,
-            region.first_line if isinstance(region, _TextRegion) else region.bbox[1],
+            region.first_line if isinstance(region, TextRegion) else region.bbox[1],
         ),
     )
     for region in regions:
-        if isinstance(region, _TextRegion):
+        if isinstance(region, TextRegion):
             lines.setdefault(region.page, set()).update(
                 range(region.first_line, region.last_line + 1)
             )
@@ -163,10 +174,7 @@ def _selected_sources(
     return _text_input(pages.text, lines), crops
 
 
-async def extract_cv(
-    pdf_bytes: bytes, request: ExtractionRequest, *, executor: ModelExecutor
-) -> ExtractionResult:
-    pages = read_pages(pdf_bytes)
+async def _classify(pages: DocumentPages, executor: ModelExecutor) -> CvSelection:
     text_ids = dumps(list(pages.text), separators=(",", ":"))
     image_ids = dumps(list(pages.image_lines), separators=(",", ":"))
     classified = await executor.execute(
@@ -178,15 +186,35 @@ async def extract_cv(
             ),
             input_text=_text_input(pages.text) or "Read the attached PDF page images.",
             images=pages.images,
-            response_schema=_SourceSelection.model_json_schema(),
+            response_schema=CvSelection.model_json_schema(),
             max_output_tokens=_SELECTION_ALLOWANCE,
         )
     )
-    selection = parse_selection(classified.output_json, pages.text, pages.image_lines)
-    if not selection.is_cv:
+    return parse_selection(classified.output_json, pages.text, pages.image_lines)
+
+
+async def extract_cv(
+    pdf_bytes: bytes,
+    request: ExtractionRequest,
+    *,
+    executor: ModelExecutor,
+    selection: CvSelection | None = None,
+    save_selection: SaveCvSelection | None = None,
+) -> ExtractionResult:
+    pages = read_pages(pdf_bytes)
+    newly_classified = selection is None
+    if selection is None:
+        selection = await _classify(pages, executor)
+    else:
+        _validate_selection(selection, pages.text, pages.image_lines)
+
+    sources = _selected_sources(pages, selection) if selection.is_cv else None
+    if newly_classified and save_selection is not None:
+        await save_selection(selection)
+    if sources is None:
         return ExtractionResult(is_cv=False, root=ResultItem(fields={}, groups={}))
 
-    text, crops = _selected_sources(pages, selection)
+    text, crops = sources
     input_text = "\n\n".join(
         part
         for part in (

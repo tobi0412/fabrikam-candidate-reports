@@ -21,6 +21,18 @@ def _text_region(page: int, last_line: int) -> dict[str, object]:
     return {"kind": "text", "page": page, "first_line": 1, "last_line": last_line}
 
 
+def selection_response(response: ModelResponse) -> ModelResponse:
+    raw = json.loads(response.output_json)
+    return ModelResponse(
+        output_json=json.dumps({key: raw[key] for key in ("is_cv", "cv_regions")})
+    )
+
+
+def extraction_response(response: ModelResponse) -> ModelResponse:
+    raw = json.loads(response.output_json)
+    return ModelResponse(output_json=json.dumps({"root": raw["root"]}))
+
+
 def cv_response(
     variant: CvVariant = "cv",
     *,
