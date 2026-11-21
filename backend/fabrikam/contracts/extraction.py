@@ -52,11 +52,8 @@ class ResultItem(ContractModel):
     groups: dict[str, tuple[ResultItem, ...]]
 
 
-type DocumentKind = Literal["cv", "cover_letter", "other", "unknown"]
-
-
 class ExtractionResult(ContractModel):
-    document_kind: DocumentKind
+    is_cv: bool
     root: ResultItem
 
 

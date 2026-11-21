@@ -10,7 +10,6 @@ from docx.document import Document as WordDocument
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from fabrikam.contracts.extraction import (
-    DocumentKind,
     ExtractionResult,
     ResultItem,
     SupportedValue,
@@ -244,9 +243,7 @@ async def test_partial_report_drops_the_empty_career_prototype(
 ) -> None:
     source = template_bytes(variant)
     mapping = (await analyze_template(source, executor=StubExecutor())).mapping
-    partial = ExtractionResult(
-        document_kind="cv", root=ResultItem(fields={}, groups={})
-    )
+    partial = ExtractionResult(is_cv=True, root=ResultItem(fields={}, groups={}))
     rendered = render_report(source, mapping, POSITION, partial)
     assert rendered.candidate_name is None
     output = Document(BytesIO(rendered.docx_bytes))
@@ -407,13 +404,10 @@ async def test_invalid_model_payload_is_a_failed_analysis() -> None:
     assert isinstance(raised.value.__context__, ValidationError)
 
 
-@pytest.mark.parametrize("kind", ["cover_letter", "other", "unknown"])
-async def test_renderer_rejects_non_cv_with_supported_values(
-    kind: DocumentKind,
-) -> None:
+async def test_renderer_rejects_non_cv_with_supported_values() -> None:
     source = template_bytes("v2")
     mapping = (await analyze_template(source, executor=StubExecutor())).mapping
-    result = ExtractionResult(document_kind=kind, root=_result().root)
+    result = ExtractionResult(is_cv=False, root=_result().root)
     with pytest.raises(RenderError, match="requires a verified CV"):
         render_report(source, mapping, POSITION, result)
 

@@ -251,9 +251,7 @@ class Pdf:
         if len(text) > 1 and not text[1].strip():
             await executor.execute(model_request("cv_extraction"))
         if text[0].startswith("Application letter"):
-            return ExtractionResult(
-                document_kind="cover_letter", root=ResultItem(fields={}, groups={})
-            )
+            return ExtractionResult(is_cv=False, root=ResultItem(fields={}, groups={}))
         fields: dict[str, SupportedValue | None] = {}
         for page, content in enumerate(text, start=1):
             for role in ("Principal Engineer", "Lead Engineer"):
@@ -271,6 +269,4 @@ class Pdf:
                     ),
                 ),
             )
-        return ExtractionResult(
-            document_kind="cv", root=ResultItem(fields=fields, groups={})
-        )
+        return ExtractionResult(is_cv=True, root=ResultItem(fields=fields, groups={}))

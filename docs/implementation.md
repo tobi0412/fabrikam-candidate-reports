@@ -131,8 +131,8 @@ through normalization. Send page images for pages whose text fails quality
 checks through the worker's model executor. Parse structured responses with strict Pydantic v2 models. Verify quoted
 text against the relevant page and validate image evidence references against
 the submitted page and region. Keep unsupported facts missing. Return the
-document kind and supported values. The worker rejects non-CVs and unverified
-document types before rendering or saving an artifact.
+Boolean `is_cv` flag and supported values. The worker requires `is_cv: true`
+before rendering or saving an artifact.
 
 **Acceptance.** Stub model calls in tests. An unseen field in the mapping reaches
 the request and can appear in the result. Tests cover wrapped text, multi-column
