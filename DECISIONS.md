@@ -377,3 +377,7 @@ retention, identity, or access as a separate product decision.
 The dashboard uses the Position summary list as its only Position read. The shortlist count appears on Position detail, where the response includes Candidates. Report availability and the latest attempt are shown separately because a failed or pending attempt can coexist with a downloadable report.
 
 Template history displays confirmation dates. The portal labels activation of a version confirmed before the active version as rollback. Both actions call the same activation route and affect future jobs. Proposals use their review state because their payload has no upload timestamp. The mapping review shows the Word engine's warnings and blockers alongside CV and Position sources. Missing-field behavior stays in the approved Word mapping.
+
+### Live extraction evaluation
+
+The opt-in runner builds synthetic PDFs in memory and uses a fixed synthetic v2 template mapping so each run asks Azure for the same fields. It scores the normalized result from the production extraction path, including the page and source of evidence. Template proposal generation and final Word rendering remain separate checks. The runner operates independently of the app database and uses its own rolling 9,000-token-per-minute reservation budget. It sends requests sequentially and permits up to two retries per request for rate limits. The scorecards run offline in the regular test suite.

@@ -79,6 +79,18 @@ The release runbook covers local image builds and smoke tests, database migratio
 - Run `npm --prefix web run typecheck` and `npm --prefix web run build`. Install the Playwright Chromium browser with `npx --prefix web playwright install chromium`, then run `npm --prefix web test`.
 - Use the six supplied PDFs for local manual and demo verification. Verify that the application letter is rejected. Keep the supplied PDFs out of automated test fixtures and version control.
 
+### Live Azure extraction evaluation
+
+From the repository root, run the nine synthetic cases against the deployment configured in your local `.env`:
+
+```sh
+uv run --env-file .env python -m evals.run_live --live
+```
+
+Use `--case cv --case letter` to run those two cases, or use `--list` in place of `--live` to list cases offline. Run one evaluation at a time while the application worker is idle if they share an Azure quota. Each output row contains the case ID, check counts, failed check names and call counts. Exit codes are 0 for a full pass, 1 for quality failures and 2 for operational or configuration errors.
+
+The first live run passed all checks on five of nine cases. The cover letter, invoice, unverified document, CV with a missing field, and combined letter and CV passed. The standard and sparse CVs missed expected fields or their evidence. The two scan cases missed evidence checks. Azure completed all 11 extraction requests across the nine cases. These are single-run measurements on synthetic documents.
+
 ## Decision log
 
 The decision log records Fabrikam’s answers, the choices delegated to the delivery, and the engineering decisions. [Decision log](DECISIONS.md)
@@ -93,7 +105,7 @@ The decision log records Fabrikam’s answers, the choices delegated to the deli
 | Q6 · Rate limit                      | Use the durable queue, shared token budget, and 429 backoff.                                      | Users can see queued and retrying work.                                                    |
 | Q7 · Persistence                     | Store records, files, and jobs in PostgreSQL. Apply a per-file upload limit.                      | An upload and its queued work can be saved together.                                       |
 | Q8 · Identity                        | Provision named Consultant and Manager accounts.                                                  | The evaluation can exercise both roles.                                                    |
-| Q9 · Sessions                        | Use Entra on Azure and database-backed sessions locally.                                           | The server can revoke sessions.                                                            |
+| Q9 · Sessions                        | Use Entra on Azure and database-backed sessions locally.                                          | The server can revoke sessions.                                                            |
 | Q10 · Hosting                        | Use Azure Container Apps Consumption and Flexible Server with TLS and firewall rules.             | Web and worker can be released independently.                                              |
 | Q11 · Position access                | Allow authenticated Consultants and Managers to collaborate.                                      | Record the Position creator and enforce Manager-only permissions.                          |
 | Q12 · Cover letters                  | Generate reports only from CVs.                                                                   | Ask for a replacement CV when a document is rejected.                                      |
