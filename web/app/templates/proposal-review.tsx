@@ -137,10 +137,12 @@ export function ProposalReview({
   review,
   refresh,
   updateProposal,
+  proposalDeleted,
 }: {
   review: Proposal;
   refresh: () => Promise<boolean>;
   updateProposal: (review: Proposal) => void;
+  proposalDeleted: (id: string) => void;
 }) {
   const transaction = useSubmit();
   const [error, setError] = useState("");
@@ -158,6 +160,7 @@ export function ProposalReview({
     pendingLocation?.revision === review.revision ? pendingLocation : undefined;
   const [fieldEdit, setFieldEdit] = useState<FieldEdit>();
   const heading = useRef<HTMLHeadingElement>(null);
+  const deleteRevision = useRef(review.revision);
   const fieldTrigger = useRef<HTMLElement | null>(null);
 
   function openField(edit: FieldEdit) {
@@ -391,21 +394,60 @@ export function ProposalReview({
         <h3 tabIndex={-1} ref={heading}>
           {review.filename}
         </h3>
-        <div role="status">
-          {review.review_state === "pending" && review.analysis_state ? (
-            <Status state={review.analysis_state} />
+        <div className="actions">
+          <div role="status">
+            {review.review_state === "pending" && review.analysis_state ? (
+              <Status state={review.analysis_state} />
+            ) : (
+              <span
+                className={`status ${reviewable && blockers ? "failed" : review.review_state === "confirmed" ? "succeeded" : ""}`}
+              >
+                {review.review_state === "reviewable"
+                  ? blockers
+                    ? "Needs changes"
+                    : "Ready for review"
+                  : review.review_state === "confirmed"
+                    ? "Confirmed"
+                    : "Canceled"}
+              </span>
+            )}
+          </div>
+          {review.review_state === "confirmed" ? (
+            <a href="#version-history">View version history</a>
           ) : (
-            <span
-              className={`status ${reviewable && blockers ? "failed" : review.review_state === "confirmed" ? "succeeded" : ""}`}
-            >
-              {review.review_state === "reviewable"
-                ? blockers
-                  ? "Needs changes"
-                  : "Ready for review"
-                : review.review_state === "confirmed"
-                  ? "Confirmed"
-                  : "Canceled"}
-            </span>
+            <ConfirmAction
+              label="Delete proposal"
+              cancelLabel="Keep proposal"
+              pendingLabel="Deleting proposal…"
+              description={`Permanently delete ${review.filename} and its saved Word source and mapping. Any pending analysis will stop.`}
+              disabled={disabled}
+              onOpen={() => {
+                deleteRevision.current = review.revision;
+              }}
+              onConfirm={async () => {
+                try {
+                  await remove(path, "DELETE", {
+                    expected_revision: deleteRevision.current,
+                  });
+                } catch (failure) {
+                  if (
+                    failure instanceof PortalError &&
+                    (failure.code === "template_proposal_changed" ||
+                      failure.code === "template_already_confirmed")
+                  ) {
+                    void refresh();
+                    throw new Error(
+                      failure.code === "template_proposal_changed"
+                        ? "This proposal changed. Close this dialog and review the current proposal before deleting."
+                        : failure.message,
+                      { cause: failure }
+                    );
+                  }
+                  throw failure;
+                }
+              }}
+              afterConfirm={() => proposalDeleted(review.proposal_id)}
+            />
           )}
         </div>
       </div>

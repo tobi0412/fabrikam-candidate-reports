@@ -63,6 +63,21 @@ function Templates() {
     void refresh();
   }
 
+  function proposalDeleted(id: string) {
+    setLibrary(
+      (current) =>
+        current && {
+          ...current,
+          proposals: current.proposals.filter(
+            (item) => item.proposal_id !== id
+          ),
+        }
+    );
+    document.getElementById("proposals-title")?.focus();
+    setNotice("Proposal deleted.");
+    void refresh();
+  }
+
   useEffect(() => {
     const controller = new AbortController();
     void refresh(controller.signal);
@@ -212,6 +227,7 @@ function Templates() {
                   review={review}
                   refresh={refresh}
                   updateProposal={updateProposal}
+                  proposalDeleted={proposalDeleted}
                 />
               ))
             ) : (

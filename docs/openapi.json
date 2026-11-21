@@ -847,6 +847,70 @@
             "session": []
           }
         ]
+      },
+      "delete": {
+        "summary": "Delete Template",
+        "operationId": "delete_template_api_v1_templates__id__delete",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Id"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "description": "Workflow error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "expected_revision": {
+                    "minimum": 0,
+                    "title": "Expected Revision",
+                    "type": "integer"
+                  }
+                },
+                "required": ["expected_revision"],
+                "title": "TemplateRevision",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "x-access": "Manager",
+        "security": [
+          {
+            "session": []
+          }
+        ]
       }
     },
     "/templates/{id}/retry-analysis": {

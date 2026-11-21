@@ -82,8 +82,12 @@ export async function mutate<T>(
   return schema.parse(payload);
 }
 
-export async function remove(path: string, method: "POST" | "DELETE") {
-  await send(path, { method });
+export async function remove(
+  path: string,
+  method: "POST" | "DELETE",
+  body?: object
+) {
+  await send(path, { method, body });
 }
 
 const wordMediaType =

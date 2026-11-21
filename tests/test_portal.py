@@ -270,6 +270,7 @@ async def test_sessions_origin_rbac_and_idempotency_expiry(app: PortalTest) -> N
         ("/templates/missing/mapping", "PATCH"),
         ("/templates/missing/activate", "POST"),
         ("/templates/missing/cancel", "POST"),
+        ("/templates/missing", "DELETE"),
         ("/templates/missing/confirm", "POST"),
         ("/templates/missing/retry-analysis", "POST"),
         ("/templates/missing/preview", "POST"),
@@ -781,6 +782,91 @@ async def test_template_selection_confirm_rollback_and_cancel(app: PortalTest) -
     )
     assert blocked.status_code == 409
     assert blocked.json()["code"] == "template_analysis_not_retryable"
+
+
+@pytest.mark.parametrize(
+    "state", ["queued", "running", "retry_wait", "failed", "canceled", "reviewable"]
+)
+async def test_delete_template_proposal(app: PortalTest, state: str) -> None:
+    client = app.client
+    await sign_in(client, "manager")
+    docx = template_bytes()
+    proposal_id = await upload_template(client, "discard", docx)
+    path = f"/templates/{proposal_id}"
+
+    if state == "reviewable":
+        await app.work()
+        stale = await client.request("DELETE", path, json={"expected_revision": 0})
+        assert stale.status_code == 409
+        assert stale.json()["code"] == "template_proposal_changed"
+    elif state == "canceled":
+        assert (await client.post(path + "/cancel")).status_code == 204
+
+    async with app.worker() as worker:
+        claim = None
+        outcome = None
+        if state in {"running", "retry_wait", "failed"}:
+            claim = await worker.queue.claim_next()
+            assert claim
+            if state == "running":
+                inputs = await worker.queue.inputs(claim)
+                outcome = await worker.analyze(
+                    inputs, Executor(worker.queue, claim, app.provider)
+                )
+            elif state == "failed":
+                await worker.queue.fail(claim, "template_analysis_failed")
+            elif state == "retry_wait":
+                await worker.queue.rate_limit(claim, ModelRateLimited(app.clock()))
+
+        record = (await client.get(path)).json()
+        request = {"expected_revision": record["revision"]}
+        for _ in range(2):
+            assert (
+                await client.request("DELETE", path, json=request)
+            ).status_code == 204
+        if claim:
+            with pytest.raises(ClaimLost):
+                await worker.queue.fail(claim, "internal_error")
+            if outcome:
+                with pytest.raises(ClaimLost):
+                    await worker.queue.succeed(claim, outcome)
+        assert await worker.queue.claim_next() is None
+
+    assert (await client.get(path)).status_code == 404
+    assert (await client.get("/templates")).json()["proposals"] == []
+    assert (await confirm(client, proposal_id, record["revision"])).status_code == 404
+    files = [file_part("file", "template.docx", docx)]
+    replay = await client.post("/templates", files=files, headers=key("discard"))
+    assert replay.status_code == 404 and replay.json()["code"] == "not_found"
+    assert await upload_template(client, "fresh", docx) != proposal_id
+
+
+async def test_confirmed_proposal_keeps_version_and_reports(app: PortalTest) -> None:
+    client = app.client
+    version_id = await active_template(app)
+    original = (await client.get("/templates")).json()["proposals"][0]
+    path = f"/templates/{original['proposal_id']}"
+    position_id = (await position(client))["position_id"]
+    parts = [file_part("files", "cv.pdf", pdf_bytes())]
+    saved = (await batch(client, position_id, parts, "historical")).json()
+    historical = saved["accepted"][0]["candidate_id"]
+    await app.work()
+    before = await download(client, historical)
+    assert before.status_code == 200
+    queued = (await batch(client, position_id, parts, "queued")).json()["accepted"][0][
+        "candidate_id"
+    ]
+    blocked = await client.request(
+        "DELETE", path, json={"expected_revision": original["revision"]}
+    )
+    assert blocked.status_code == 409
+    assert blocked.json()["code"] == "template_already_confirmed"
+    assert (await client.get("/templates")).json()["active_version_id"] == version_id
+    draft = await client.post(f"/templates/{version_id}/draft")
+    assert draft.status_code == 201 and draft.json()["mapping"] == original["mapping"]
+    await app.work()
+    assert (await download(client, historical)).content == before.content
+    assert (await download(client, queued)).status_code == 200
 
 
 async def test_retry_legacy_analysis_reuses_source_job_and_revision(

@@ -586,6 +586,7 @@ addition to the common status rules below.
 | `POST /templates/{id}/confirm`        | Manager     | JSON `ConfirmTemplate`     | `200 TemplateVersion`                                    | `409 template_not_reviewable`, `409 template_proposal_changed`, `409 template_mapping_blocked` |
 | `POST /templates/{id}/activate`       | Manager     | Empty                      | `200 TemplateVersion`                                    |                                                                                                |
 | `POST /templates/{id}/cancel`         | Manager     | Empty                      | `204`                                                    | `409 template_already_confirmed`                                                               |
+| `DELETE /templates/{id}`              | Manager     | JSON `TemplateRevision`    | `204`                                                    | `409 template_already_confirmed`, `409 template_proposal_changed`                              |
 | `DELETE /positions/{id}`              | Manager     | Empty                      | `204`                                                    |                                                                                                |
 | `DELETE /candidates/{id}`             | Manager     | Empty                      | `204`                                                    |                                                                                                |
 
@@ -900,6 +901,12 @@ Use the Word engine's validated IDs and plain-text descriptions.
   in-flight work and discard the unconfirmed mapping and DOCX. Keep
   proposal metadata for status and request replay. A canceled proposal
   remains canceled on repeat. A confirmed proposal cannot be canceled.
+- **Delete.** Delete a pending, failed, canceled or reviewable proposal at the
+  expected revision. Remove its Word source, review and analysis job in one
+  transaction. An already absent proposal returns `204`. Replaying an unexpired
+  upload key for a deleted proposal returns `404 not_found`. A fresh upload
+  requires a new key. Confirmed proposals stay linked to their versions in
+  Version history and return `409 template_already_confirmed` on deletion.
 
 ```json
 {

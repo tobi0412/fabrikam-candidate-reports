@@ -180,6 +180,7 @@ export function ConfirmAction({
   description,
   pendingLabel,
   disabled = false,
+  onOpen,
   onConfirm,
   afterConfirm,
 }: {
@@ -188,6 +189,7 @@ export function ConfirmAction({
   description: string;
   pendingLabel: string;
   disabled?: boolean;
+  onOpen?: () => void;
   onConfirm: () => Promise<void>;
   afterConfirm?: () => void;
 }) {
@@ -212,6 +214,7 @@ export function ConfirmAction({
         aria-haspopup="dialog"
         onClick={() => {
           setError("");
+          onOpen?.();
           dialog.current?.showModal();
           cancel.current?.focus();
         }}

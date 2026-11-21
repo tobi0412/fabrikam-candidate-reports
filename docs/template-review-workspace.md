@@ -23,3 +23,11 @@ A Manager who uploaded a readable Word template can recover its failed analysis,
 - Docker and local PostgreSQL: start with an existing failed proposal with retained source. Recover it on its original ID, reproduce a duplicate, correct it from the page, reload, preview, confirm, and verify that activation is still a separate operation. Reopen the preview DOCX and assert both field values, correct locations, and preserved authored Comments. Verify the previously affected template through an isolated Docker replay without changing its historical records.
 - Automated tests stub Azure. Cover valid first pass, successful repair, exhausted repair with an editable draft, genuine ambiguity, rate limit or restart at repair, concurrent Managers and duplicate retry clicks, stale preview, protected/forged locations, canceled or source-less proposals, and Consultant denial. Include a browser workflow for recovery through preview. Check legacy reviews, backend tests on PostgreSQL, frontend typecheck/build and browser tests.
 - Coordinator owns integration, durable decision notes, exact Docker verification and reporting. Verify before committing implementation. Keep inputs, generated reports and credentials out of source control.
+
+# Deleting a proposal
+
+Managers can select **Delete proposal** on a pending, failed, canceled or
+reviewable proposal. The confirmation names the Word file and defaults to
+**Keep proposal**. If the draft changes, review its current state before
+reopening the confirmation. Confirmed proposals remain available with their
+versions in Version history.

@@ -18,6 +18,7 @@ from fabrikam.api.http import (
     MappingSelection,
     TemplateRevision,
     invalid,
+    invalidate_submissions,
     read_json,
     read_uploads,
     require_empty,
@@ -235,6 +236,42 @@ async def get_template(
     return JSONResponse(proposal_view(record))
 
 
+@router.delete(
+    "/templates/{id}", status_code=204, openapi_extra=transport(TemplateRevision)
+)
+async def delete_template(
+    id: str, request: Request, _: Manager, connection: Database
+) -> Response:
+    body = await read_json(request, TemplateRevision)
+    async with connection.transaction():
+        await write_lock(connection)
+        record = await fetch(
+            connection,
+            """
+            SELECT p.state, p.revision, v.id AS confirmed_version_id
+            FROM template_proposals p
+            LEFT JOIN template_versions v ON v.proposal_id = p.id
+            WHERE p.id = %s
+            """,
+            (id,),
+        )
+        if record is not None:
+            if record["state"] == "confirmed" or record["confirmed_version_id"]:
+                raise ApiError(
+                    409,
+                    "template_already_confirmed",
+                    "A confirmed proposal must be kept with its template version.",
+                )
+            require_revision(record, body.expected_revision)
+            await invalidate_submissions(connection, [id])
+            # Removing the job under the worker write lock revokes its claim.
+            await connection.execute("DELETE FROM jobs WHERE proposal_id = %s", (id,))
+            await connection.execute(
+                "DELETE FROM template_proposals WHERE id = %s", (id,)
+            )
+    return Response(status_code=204)
+
+
 @router.post(
     "/templates/{id}/retry-analysis",
     status_code=202,
@@ -406,7 +443,7 @@ async def get_field_editor(
         require_reviewable(record, body.expected_revision)
         docx = await source(connection, id)
     try:
-        return await run_in_threadpool(
+        options = await run_in_threadpool(
             config.word.field_editor_options,
             docx,
             mapping_review(record),
@@ -415,6 +452,8 @@ async def get_field_editor(
         )
     except (FieldEditError, MappingValidationError) as error:
         raise ApiError(422, "invalid_field_edit", str(error)) from None
+    require_reviewable(await proposal(connection, id), body.expected_revision)
+    return options
 
 
 @router.patch(
