@@ -26,18 +26,13 @@ Azure Container Apps requires Linux AMD64 images. Use an AMD64 builder or enable
 
 ## Run against local PostgreSQL
 
-Keep the same `LOCAL_DB_PASSWORD` for the lifetime of the Compose database volume. The hex value can be embedded in the local connection URI. Run the migration before starting the API and worker.
+Set `LOCAL_DB_PASSWORD` and both sets of portal credentials as described in [Local setup](../README.md#start-with-docker-compose). Start Compose with the images built in the previous step.
 
 ```bash
-export LOCAL_DB_PASSWORD=$(openssl rand -hex 24)
-docker compose up -d --wait db
-docker compose run --rm api python -m fabrikam.migrations
-docker compose run --rm api python -m fabrikam.accounts demo-manager Manager
-docker compose run --rm api python -m fabrikam.accounts demo-consultant Consultant
-docker compose up -d web
+docker compose up -d --no-build web
 ```
 
-Enter the synthetic account passwords at the prompts. Export `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`, and `AZURE_OPENAI_API_KEY` through your secret manager to try generation with the provisioned model. Start the worker with `docker compose up -d worker`. For automated generation checks, use the integration suite with its injected model provider and dedicated PostgreSQL database.
+Compose runs migrations and provisions the synthetic accounts before it starts the API. Set `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`, and `AZURE_OPENAI_API_KEY` through your secret manager to try generation with the provisioned model. Start the worker with `docker compose up -d --no-build worker`. For automated generation checks, use the integration suite with its injected model provider and dedicated PostgreSQL database.
 
 Open `http://localhost:3000` and sign in with both roles. Check that `GET /api/v1/session` through the same origin returns HTTP 401 without a session. Verify that the Consultant receives HTTP 403 from `GET /api/v1/templates` and that the Manager can open the template list. Run `docker compose ps` to check that the worker stays up and the API and database have no published host ports. Stop these services with `docker compose down`. The PostgreSQL volume retains the accounts and test data.
 

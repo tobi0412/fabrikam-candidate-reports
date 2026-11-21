@@ -1,10 +1,8 @@
 x-backend: &backend
   image: fabrikam-backend:local
+  pull_policy: never
   environment: &database
     DATABASE_URL: postgresql://fabrikam:${LOCAL_DB_PASSWORD:?Set LOCAL_DB_PASSWORD}@db:5432/fabrikam
-  depends_on:
-    db:
-      condition: service_healthy
 
 services:
   db:
@@ -14,21 +12,53 @@ services:
       POSTGRES_PASSWORD: ${LOCAL_DB_PASSWORD:?Set LOCAL_DB_PASSWORD}
       POSTGRES_DB: fabrikam
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "fabrikam", "-d", "fabrikam"]
+      test:
+        [
+          "CMD",
+          "pg_isready",
+          "-h",
+          "127.0.0.1",
+          "-U",
+          "fabrikam",
+          "-d",
+          "fabrikam",
+        ]
       interval: 2s
       timeout: 3s
       retries: 15
     volumes:
       - postgres-data:/var/lib/postgresql/data
 
+  setup:
+    <<: *backend
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    command: ["python", "-m", "fabrikam.compose_setup"]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      <<: *database
+      LOCAL_MANAGER_ACCOUNTS:
+      LOCAL_CONSULTANT_ACCOUNTS:
+      LOCAL_MANAGER_USERNAME:
+      LOCAL_MANAGER_PASSWORD:
+      LOCAL_CONSULTANT_USERNAME:
+      LOCAL_CONSULTANT_PASSWORD:
+
   api:
     <<: *backend
+    depends_on: &initialized
+      setup:
+        condition: service_completed_successfully
     environment:
       <<: *database
       PORTAL_ORIGIN: http://localhost:3000
 
   worker:
     <<: *backend
+    depends_on: *initialized
     command: ["python", "-m", "fabrikam.worker"]
     environment:
       <<: *database
@@ -38,6 +68,10 @@ services:
 
   web:
     image: fabrikam-web:local
+    pull_policy: never
+    build:
+      context: .
+      dockerfile: Dockerfile.web
     environment:
       API_UPSTREAM: http://api:8000
     ports:

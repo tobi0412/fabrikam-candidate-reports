@@ -29,16 +29,58 @@ The web UI and API share one origin. The API and worker share validation and bus
 
 ## Local setup
 
-Install Node.js, uv, and PostgreSQL. Set `DATABASE_URL` in the ignored `.env` file for a local database. Use the provisioned Azure OpenAI settings for actual model calls.
+### Start with Docker Compose
 
-From the repository root, install the dependencies, apply the schema, and provision two named accounts. The account command prompts for a password. For scripted setup, use `--password-env VARIABLE`.
+Start Docker Desktop, or start Docker Engine with BuildKit and Compose. From the repository root, copy `.env.example` to `.env` if you need a new file. The example contains demo credentials for two Managers and two Consultants.
+
+To set your own database password for a fresh database, run `openssl rand -hex 24` and save the result as `LOCAL_DB_PASSWORD`. Reuse the same password for the lifetime of the database volume.
+
+Configure portal accounts in the two JSON arrays in `.env`. Add a username and password object for each user, and keep each array on one line.
+
+```dotenv
+LOCAL_MANAGER_ACCOUNTS='[{"username":"demo-manager","password":"password"},{"username":"demo-manager-2","password":"password"}]'
+LOCAL_CONSULTANT_ACCOUNTS='[{"username":"demo-consultant","password":"password"}]'
+```
+
+Choose a unique username across both lists. Existing `LOCAL_MANAGER_USERNAME` and `LOCAL_MANAGER_PASSWORD` pairs still work, as do the corresponding Consultant variables. If you move an existing pair into a list, remove the pair from `.env` to avoid a duplicate.
+
+Start the portal with the example settings.
+
+```sh
+docker compose up -d web
+```
+
+This starts PostgreSQL, runs setup, and starts the API and web portal. Setup applies pending migrations and creates or updates the configured accounts. An existing username must already have the configured role. Accounts omitted from the configuration stay in the database.
+
+Open [http://localhost:3000](http://localhost:3000) and sign in. Compose exposes the portal on loopback and keeps FastAPI and PostgreSQL on its internal network.
+
+For template mapping and report generation, set `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`, and `AZURE_OPENAI_API_KEY` in `.env`, then start the full stack with `docker compose up -d`.
+
+Run `docker compose down` to stop the services and retain the database volume. Add `--build` to your startup command after pulling changes or editing the application code.
+
+### Run directly on your machine
+
+Install Node.js, uv, and PostgreSQL. If you need an `.env` file, copy `.env.example`. Set the database password in `DATABASE_URL`. Use the provisioned Azure OpenAI settings for actual model calls.
+
+Start PostgreSQL. For Homebrew PostgreSQL 17, run `brew services start postgresql@17`.
+
+From the repository root, install dependencies and initialize the local database.
 
 ```sh
 uv sync --python 3.12
-uv run python -m fabrikam.migrations
+uv run python -m fabrikam.local_db
+npm --prefix web ci
+```
+
+The setup command waits for PostgreSQL, creates the role and database from `DATABASE_URL` if they are missing, and applies migrations. Run it again after pulling new migrations. It preserves existing passwords and data.
+
+The command connects as your OS user through a local PostgreSQL socket in `/tmp` by default. Set `PGUSER` for a different PostgreSQL administrator or `PGHOST` for a different socket directory. If you have already provisioned the role and database and only need to apply migrations, run `uv run python -m fabrikam.migrations`.
+
+Create local sign-in accounts. The account command prompts for a password and resets the password if the username exists. For scripted setup, use `--password-env VARIABLE`.
+
+```sh
 uv run python -m fabrikam.accounts demo-manager Manager
 uv run python -m fabrikam.accounts demo-consultant Consultant
-npm --prefix web ci
 ```
 
 Start each process in its own terminal from the repository root.
@@ -55,12 +97,12 @@ Set `FABRIKAM_MODEL_PROVIDER` to a server-side `module:factory` for a stub model
 
 The server configuration is described in [.env.example](.env.example).
 
-| Variable                  | Purpose                                                                                                             |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `AZURE_OPENAI_ENDPOINT`   | Provisioned Azure OpenAI endpoint.                                                                                  |
-| `AZURE_OPENAI_DEPLOYMENT` | Deployment name supplied for the challenge.                                                                         |
-| `AZURE_OPENAI_API_KEY`    | Server-side model credential.                                                                                       |
-| `DATABASE_URL`            | PostgreSQL connection string. Replace the password placeholder in the local example with your development password. |
+| Variable                  | Purpose                                              |
+| ------------------------- | ---------------------------------------------------- |
+| `AZURE_OPENAI_ENDPOINT`   | Provisioned Azure OpenAI endpoint.                   |
+| `AZURE_OPENAI_DEPLOYMENT` | Deployment name supplied for the challenge.          |
+| `AZURE_OPENAI_API_KEY`    | Server-side model credential.                        |
+| `DATABASE_URL`            | PostgreSQL connection string for native development. |
 
 Store local credentials in `.env` and keep it outside version control. Keep CVs, extracted evidence, and generated Word reports out of logs. Keep reference materials local.
 

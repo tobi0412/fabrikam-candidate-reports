@@ -350,6 +350,28 @@ The local Python project uses uv and Python 3.12+. Synthetic fixtures are built
 in memory. Automated workflows inject a model provider and use a dedicated local
 PostgreSQL database. Q17 and Q21 guide implementation pending client feedback.
 
+### Local PostgreSQL setup
+
+Document Docker Compose as the default local startup path. It gives reviewers
+the same PostgreSQL version and initializes the application database in a
+dedicated volume. The local configuration publishes only the portal on loopback.
+
+Run a setup service after PostgreSQL accepts TCP connections. The API and
+worker wait for the setup service to apply pending migrations and provision any
+local accounts configured in `.env`. Each role accepts a JSON array of
+credentials. Existing single-account variables continue to work. Require unique
+usernames across both formats and roles. For an existing account with the same
+role, apply password changes and keep its identity. Reject a username that
+already has the other role. Keep accounts omitted from the configuration.
+
+Use a separate setup command for native development. Connect to the local
+PostgreSQL maintenance database through a Unix socket on the port in
+`DATABASE_URL`. Wait for the server to accept the local administrator
+connection, create any missing application role and database, then migrate as
+the application role. Preserve existing credentials and data on reruns. Compose
+provisions its database through the PostgreSQL image. Azure provisions its
+database separately and runs the migration command with the application role.
+
 ### Release packaging and Azure prerequisites
 
 Package the API, worker, migrations, and account CLI in one Python image. Use a
@@ -386,12 +408,12 @@ Use refined two-stage extraction in production. The first model call decides whe
 
 The original evaluation used nine fictional PDFs covering text CVs, scans, non-CVs, and mixed documents. A case passed when its CV decision, extracted fields, and source evidence met all expected checks.
 
-| Variant | How it worked | Cases passed |
-| --- | --- | ---: |
-| Original combined | Decide whether the document contains a CV and extract fields in the same request. | 6/9 |
-| Initial two-stage | Classify and select CV regions first. Extract fields from the selected content in a separate request. | 6/9 |
-| Refined combined | Keep classification and extraction together. Add exact template field keys, original PDF page IDs, and numbered source references. | 9/9 |
-| Refined two-stage | Use the separate CV decision and apply the same field and citation refinements to the extraction request. | 9/9 |
+| Variant           | How it worked                                                                                                                      | Cases passed |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------- | -----------: |
+| Original combined | Decide whether the document contains a CV and extract fields in the same request.                                                  |          6/9 |
+| Initial two-stage | Classify and select CV regions first. Extract fields from the selected content in a separate request.                              |          6/9 |
+| Refined combined  | Keep classification and extraction together. Add exact template field keys, original PDF page IDs, and numbered source references. |          9/9 |
+| Refined two-stage | Use the separate CV decision and apply the same field and citation refinements to the extraction request.                          |          9/9 |
 
 On the nine-PDF set, refined two-stage used 17,541 Azure tokens and took 363 seconds. Refined combined used 24,840 tokens and took 603 seconds. Elapsed time includes waiting for Azure quota.
 
