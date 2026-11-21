@@ -165,6 +165,50 @@ async def test_v1_has_its_own_schema_and_mapped_fields() -> None:
     )
 
 
+async def test_mapping_keys_are_listed_by_scope_on_both_mixed_document_calls() -> None:
+    request = ExtractionRequest(
+        template_version_id="custom",
+        fields=(RequestedField(id="person", description="The candidate's name"),),
+        groups=(
+            RequestedGroup(
+                id="engagements",
+                fields=(RequestedField(id="organization", description="Company"),),
+                groups=(
+                    RequestedGroup(
+                        id="assignments",
+                        fields=(RequestedField(id="summary", description="Work done"),),
+                        groups=(),
+                    ),
+                ),
+            ),
+        ),
+    )
+    raw = json.loads(cv_response("combined-scan", phase="image").output_json)
+    fields = raw["root"]["fields"]
+    raw["root"] = {"fields": {"person": fields["candidate_name"]}, "groups": {}}
+    provider = ScriptedModelProvider(
+        cv_response("combined-scan"),
+        ModelResponse(output_json=json.dumps(raw)),
+    )
+    result = await extract_cv(
+        pdf_bytes("combined-scan"), request, executor=_Executor(provider)
+    )
+    assert result.is_cv is True
+    assert result.root.fields["person"] is not None
+    text_call, image_call = provider.requests
+    assert text_call.system_prompt == image_call.system_prompt
+    assert '$.root fields=["person"] groups=["engagements"]' in image_call.system_prompt
+    assert (
+        '$.root.groups["engagements"][*] fields=["organization"] groups=["assignments"]'
+        in image_call.system_prompt
+    )
+    assert (
+        '$.root.groups["engagements"][*].groups["assignments"][*] fields=["summary"] groups=[]'
+        in image_call.system_prompt
+    )
+    assert "candidate_name" not in image_call.system_prompt
+
+
 async def test_scan_fallback_keeps_text_and_same_employer_tree() -> None:
     provider = ScriptedModelProvider(
         cv_response("scan"), cv_response("scan", phase="image")
@@ -595,6 +639,8 @@ async def test_missing_keys_are_filled_and_empty_repeated_items_are_omitted() ->
     "failure",
     [
         "unknown_field",
+        "unknown_group",
+        "wrong_field_scope",
         "wrong_nesting",
         "malformed",
         "bad_value",
@@ -610,6 +656,10 @@ async def test_invalid_result_structure_is_rejected(failure: str) -> None:
     raw = json.loads(cv_response(version="v1").output_json)
     if failure == "unknown_field":
         raw["root"]["fields"]["location"] = None
+    elif failure == "unknown_group":
+        raw["root"]["groups"]["credentials"] = []
+    elif failure == "wrong_field_scope":
+        raw["root"]["groups"]["employment"][0]["fields"]["candidate_name"] = None
     elif failure == "wrong_nesting":
         raw["root"]["groups"]["roles"] = []
     elif failure == "malformed":
