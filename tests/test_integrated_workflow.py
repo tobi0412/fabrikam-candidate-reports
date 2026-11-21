@@ -14,7 +14,11 @@ from fabrikam.worker.queue import Queue, worker_lease
 from httpx import ASGITransport, AsyncClient
 
 from tests.fixtures.documents import pdf_bytes, template_bytes
-from tests.fixtures.model_responses import cv_response
+from tests.fixtures.model_responses import (
+    cv_response,
+    extraction_response,
+    selection_response,
+)
 from tests.fixtures.portal import Clock
 from tests.fixtures.template_analysis import template_analysis_response
 from tests.test_portal import (
@@ -36,6 +40,9 @@ __all__ = ["database"]
 
 
 class WorkflowProvider:
+    def __init__(self) -> None:
+        self.cv_calls: list[str] = []
+
     def estimate_input_tokens(self, request: ModelRequest) -> int:
         return 600
 
@@ -48,12 +55,18 @@ class WorkflowProvider:
             else "v1"
         )
         if "Application letter" in request.input_text:
-            return cv_response("letter", version=version)
-        if "Principal Engineer" in request.input_text:
-            return cv_response("revised", version=version)
-        if "Synthetic Engineering Guild" not in request.input_text:
-            return cv_response("missing", version=version)
-        return cv_response(version=version)
+            response = cv_response("letter", version=version)
+        elif "Principal Engineer" in request.input_text:
+            response = cv_response("revised", version=version)
+        elif "Synthetic Engineering Guild" not in request.input_text:
+            response = cv_response("missing", version=version)
+        else:
+            response = cv_response(version=version)
+        if "root" in request.response_schema["properties"]:
+            self.cv_calls.append("extract")
+            return extraction_response(response)
+        self.cv_calls.append("classify")
+        return selection_response(response)
 
 
 async def test_revised_template_download_traces_to_revision(database: str) -> None:
@@ -81,6 +94,7 @@ async def test_revised_template_download_traces_to_revision(database: str) -> No
         await sign_in(client, "consultant")
         pos = (await position(client))["position_id"]
         confirmed_versions: dict[str, str] = {}
+        candidates: dict[str, str] = {}
         for variant in versions:
             await sign_in(client, "manager")
             proposal = await upload_template(client, variant, template_bytes(variant))
@@ -101,7 +115,10 @@ async def test_revised_template_download_traces_to_revision(database: str) -> No
             )
             assert response.status_code == 201
             item = response.json()["accepted"][0]
+            candidates[variant] = item["candidate_id"]
+            before = len(provider.cv_calls)
             assert await worker.run_once()
+            assert provider.cv_calls[before:] == ["classify", "extract"]
             attachment = await download(client, item["candidate_id"])
             rendered = report_text(attachment)
             assert ("Membership: Synthetic Engineering Guild" in rendered) == (
@@ -132,6 +149,20 @@ async def test_revised_template_download_traces_to_revision(database: str) -> No
                 with pymupdf.open(stream=saved["pdf"]) as cv:
                     assert evidence["quote"] in cv[evidence["page"] - 1].get_text()
 
+        # Reuse the v1 revision's selection while extracting for the newly active v2 mapping.
+        original = candidates["v1"]
+        regenerate = await client.post(
+            f"/candidates/{original}/generations",
+            headers={"Idempotency-Key": "same-revision-v2"},
+        )
+        assert regenerate.status_code == 202
+        before = len(provider.cv_calls)
+        assert await worker.run_once()
+        assert provider.cv_calls[before:] == ["extract"]
+        assert "Membership: Synthetic Engineering Guild" in report_text(
+            await download(client, original)
+        )
+
         # Enqueue while v2 is active, then roll back before the worker takes the batch.
         letter = pdf_bytes("letter")
         mixed_parts = [
@@ -158,6 +189,16 @@ async def test_revised_template_download_traces_to_revision(database: str) -> No
         failure = (await client.get(f"/candidates/{rejected}")).json()
         assert failure["latest_attempt"]["error_code"] == "not_a_cv"
         assert (await download(client, rejected)).status_code == 404
+        queued = await client.post(
+            f"/candidates/{rejected}/generations",
+            headers={"Idempotency-Key": "same-non-cv"},
+        )
+        assert queued.status_code == 202
+        before = len(provider.cv_calls)
+        assert await worker.run_once()
+        assert provider.cv_calls[before:] == []
+        failure = (await client.get(f"/candidates/{rejected}")).json()
+        assert failure["latest_attempt"]["error_code"] == "not_a_cv"
 
         # The same Candidate recovers under v1 and retains that CV report on a rejected rerun.
         base = f"/candidates/{rejected}"
@@ -175,12 +216,16 @@ async def test_revised_template_download_traces_to_revision(database: str) -> No
             assert queued.status_code == 202
             assert await worker.run_once()
 
+        before = len(provider.cv_calls)
         await generate_replacement("fixed", pdf_bytes("revised"))
+        assert provider.cv_calls[before:] == ["classify", "extract"]
         fixed_report = await download(client, rejected)
         output = report_text(fixed_report)
         assert "Principal Engineer" in output and "Membership:" not in output
 
+        before = len(provider.cv_calls)
         await generate_replacement("letter-again", letter)
+        assert provider.cv_calls[before:] == ["classify"]
         assert (await client.get(base)).json()["latest_attempt"][
             "error_code"
         ] == "not_a_cv"

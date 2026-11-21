@@ -56,6 +56,8 @@ other document with a clear message.
 generation job, use a single Boolean `is_cv` to decide if the document
 contains a CV. Accept sparse CVs. Treat uncertainty as `false` and use
 `cv_regions` to restrict evidence to the CV portion of a mixed PDF.
+Save the validated decision and regions on the immutable PDF revision.
+Reuse either decision for later jobs on that revision.
 A `false` result leads to `not_a_cv` and
 the message **Upload the candidate's full CV to generate a report.** Show
 the replacement action on that Candidate. This keeps a mixed batch moving
@@ -111,8 +113,9 @@ Start with PyMuPDF (`fitz`) text blocks and coordinates. Normalize wrapped token
 The model classifies the supplied document independently of the requested
 fields. A CV classification identifies the CV regions with inclusive line
 ranges for normalized text and bounding boxes for fallback page images.
-Evidence for a CV value must fit within those regions. Region coordinates
-are validated during extraction and stay out of the stored result.
+Evidence for a CV value must fit within those regions. The worker stores
+validated region coordinates on the PDF revision. The report artifact
+stores field evidence in its original source coordinates.
 
 **Consequence**
 
@@ -128,11 +131,10 @@ within its parent's bounds. Image transcription comes from the model.
 Validate that the cited image was sent, that its region is in bounds, and
 that the transcription contains the value.
 
-Render fallback images with a longest side of at most 1,600 pixels. Allow
-up to 3,072 output tokens for each extraction call. A second call supplies
-the validated text result and asks for a complete tree. An image response
-that loses supported text facts or citations fails with
-`invalid_extraction_result`.
+Render fallback images with a longest side of at most 1,600 pixels. The
+classification call can return up to 768 output tokens. For a verified CV,
+send only the selected text lines and image crops to the extraction call.
+Allow up to 3,072 output tokens for the complete mapped tree.
 
 Use `AzureOpenAIProvider(endpoint=..., deployment=..., api_key=...)` with
 the server-side Azure variables in `.env.example`. The deployment must
@@ -377,3 +379,30 @@ retention, identity, or access as a separate product decision.
 The dashboard uses the Position summary list as its only Position read. The shortlist count appears on Position detail, where the response includes Candidates. Report availability and the latest attempt are shown separately because a failed or pending attempt can coexist with a downloadable report.
 
 Template history displays confirmation dates. The portal labels activation of a version confirmed before the active version as rollback. Both actions call the same activation route and affect future jobs. Proposals use their review state because their payload has no upload timestamp. The mapping review shows the Word engine's warnings and blockers alongside CV and Position sources. Missing-field behavior stays in the approved Word mapping.
+
+### CV classification and extraction
+
+Use refined two-stage extraction in production. The first model call decides whether the PDF contains a CV and identifies the pages or page regions that belong to it. If the decision is positive, a separate call extracts the fields requested by the active template from those regions. Text citations resolve to source quotes. Scan citations resolve to original PDF coordinates. The validator rejects unknown or misplaced fields.
+
+The original evaluation used nine fictional PDFs covering text CVs, scans, non-CVs, and mixed documents. A case passed when its CV decision, extracted fields, and source evidence met all expected checks.
+
+| Variant | How it worked | Cases passed |
+| --- | --- | ---: |
+| Original combined | Decide whether the document contains a CV and extract fields in the same request. | 6/9 |
+| Initial two-stage | Classify and select CV regions first. Extract fields from the selected content in a separate request. | 6/9 |
+| Refined combined | Keep classification and extraction together. Add exact template field keys, original PDF page IDs, and numbered source references. | 9/9 |
+| Refined two-stage | Use the separate CV decision and apply the same field and citation refinements to the extraction request. | 9/9 |
+
+On the nine-PDF set, refined two-stage used 17,541 Azure tokens and took 363 seconds. Refined combined used 24,840 tokens and took 603 seconds. Elapsed time includes waiting for Azure quota.
+
+A separate set of ten fictional PDFs contained six CVs and four non-CVs. Refined two-stage classified all ten correctly and passed all checks on five cases. Refined combined passed six cases end to end and misclassified one cover letter as a CV. After the prompts were tightened to require explicit membership evidence and exclude career details in application letters, the rerun covered only the cases each variant had failed. Refined combined passed three of four. Refined two-stage passed four of five. Each variant still failed four source-citation checks on the scanned CV. [Live evaluation results](README.md#live-azure-extraction-evaluation)
+
+Save the validated CV decision and source regions before extraction. This lets regeneration, rate-limit retries, and worker recovery skip classification for the same PDF revision. Regeneration still extracts fields requested by the template version saved on the job. A replacement PDF requires its own decision. A revision without a saved decision is classified when processed.
+
+### Live extraction evaluation
+
+The opt-in runner builds synthetic PDFs in memory and uses a fixed synthetic v2 template mapping so each run asks Azure for the same fields. It scores the normalized result from the production extraction path, including the page and source of evidence. Template proposal generation and final Word rendering remain separate checks. The runner operates independently of the app database and uses its own rolling 9,000-token-per-minute reservation budget. It sends requests sequentially and permits up to two retries per request for rate limits. The scorecards run offline in the regular test suite.
+
+The runner defaults to refined two-stage and can run refined combined for comparison. Each option uses the same scorecards and quota. The runner starts each synthetic case without a saved selection.
+
+The combined and two-stage prompts distinguish standalone CV sections from career facts in application letters. A professional membership field requires an explicit affiliation in the CV. The value contains the organization name, and the citation shows the affiliation in context. A scan citation uses a numbered line when available. For other spans, the model estimates a bounding box.

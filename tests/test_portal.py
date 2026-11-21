@@ -15,6 +15,7 @@ from fabrikam.accounts import seed_account
 from fabrikam.api.app import create_app
 from fabrikam.api.dependencies import COOKIE
 from fabrikam.api.http import Submission
+from fabrikam.contracts.extraction import CvSelection, TextRegion
 from fabrikam.contracts.model import (
     ModelExecutionError,
     ModelImage,
@@ -457,7 +458,7 @@ async def test_migration_preserves_history_and_reselects_eligible_downloads(
                 identity = f"{cid}-{generation}"
                 revision_id, job_id = f"cv-{identity}", f"job-{identity}"
                 await connection.execute(
-                    "INSERT INTO cv_revisions VALUES (%s, %s, %s, %s)",
+                    "INSERT INTO cv_revisions (id, candidate_id, filename, pdf) VALUES (%s, %s, %s, %s)",
                     (
                         revision_id,
                         cid,
@@ -1057,6 +1058,11 @@ async def test_recovery_replays_snapshot_and_fences_old_claim(app: PortalTest) -
         await Executor(interrupted.queue, old, app.provider).execute(
             model_request("cv_extraction")
         )
+        selection = CvSelection(
+            is_cv=True,
+            cv_regions=(TextRegion(kind="text", page=1, first_line=1, last_line=1),),
+        )
+        await interrupted.queue.save_cv_selection(old, selection)
         async with worker_lease(app.url) as peer:
             assert peer is None
 
@@ -1074,11 +1080,14 @@ async def test_recovery_replays_snapshot_and_fences_old_claim(app: PortalTest) -
         assert restored["version_id"] == saved["version_id"] == v2
         assert restored["pdf"] == saved["pdf"]
         assert restored["source_docx"] == saved["source_docx"]
+        assert restored["cv_selection"] == selection.model_dump(mode="json")
         outcome = await replacement.generate(
             restored, Executor(replacement.queue, current, app.provider)
         )
         with pytest.raises(ClaimLost):
             await replacement.queue.succeed(old, outcome)
+        with pytest.raises(ClaimLost):
+            await replacement.queue.save_cv_selection(old, selection)
         await replacement.queue.rate_limit(old, ModelRateLimited(app.clock()))
         assert (await replacement.queue.current(current))["retry_count"] == 0
         await replacement.queue.succeed(current, outcome)
@@ -1088,7 +1097,7 @@ async def test_recovery_replays_snapshot_and_fences_old_claim(app: PortalTest) -
     assert "Location:" not in report_text(await download(client, cid))
     assert [item.purpose for item in app.provider.calls] == [
         "template_analysis"
-    ] * 2 + ["cv_extraction"] * 3
+    ] * 2 + ["cv_extraction"] * 2
     async with connect(app.url) as connection:
         assert (await fetch(connection, "SELECT COUNT(*) AS n FROM report_artifacts"))[
             "n"
@@ -1188,7 +1197,7 @@ async def test_retries_replay_after_later_429_and_persist_shared_pause(
     assert (await status(client, cid))["latest_attempt"]["state"] == "succeeded"
     assert [call.purpose for call in app.provider.calls[length:]].count(
         "cv_extraction"
-    ) == 2
+    ) == 1
 
 
 async def test_two_retries_jitter_and_final_pause(app: PortalTest) -> None:

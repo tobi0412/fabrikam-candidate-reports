@@ -79,6 +79,10 @@ The release runbook covers local image builds and smoke tests, database migratio
 - Run `npm --prefix web run typecheck` and `npm --prefix web run build`. Install the Playwright Chromium browser with `npx --prefix web playwright install chromium`, then run `npm --prefix web test`.
 - Use the six supplied PDFs for local manual and demo verification. Verify that the application letter is rejected. Keep the supplied PDFs out of automated test fixtures and version control.
 
+### Live Azure extraction evaluation
+
+Run the synthetic extraction suite against Azure and compare classification, field accuracy, and citations. [Commands, scorecards, and measured results](evals/README.md)
+
 ## Decision log
 
 The decision log records Fabrikam’s answers, the choices delegated to the delivery, and the engineering decisions. [Decision log](DECISIONS.md)
@@ -93,7 +97,7 @@ The decision log records Fabrikam’s answers, the choices delegated to the deli
 | Q6 · Rate limit                      | Use the durable queue, shared token budget, and 429 backoff.                                      | Users can see queued and retrying work.                                                    |
 | Q7 · Persistence                     | Store records, files, and jobs in PostgreSQL. Apply a per-file upload limit.                      | An upload and its queued work can be saved together.                                       |
 | Q8 · Identity                        | Provision named Consultant and Manager accounts.                                                  | The evaluation can exercise both roles.                                                    |
-| Q9 · Sessions                        | Use Entra on Azure and database-backed sessions locally.                                           | The server can revoke sessions.                                                            |
+| Q9 · Sessions                        | Use Entra on Azure and database-backed sessions locally.                                          | The server can revoke sessions.                                                            |
 | Q10 · Hosting                        | Use Azure Container Apps Consumption and Flexible Server with TLS and firewall rules.             | Web and worker can be released independently.                                              |
 | Q11 · Position access                | Allow authenticated Consultants and Managers to collaborate.                                      | Record the Position creator and enforce Manager-only permissions.                          |
 | Q12 · Cover letters                  | Generate reports only from CVs.                                                                   | Ask for a replacement CV when a document is rejected.                                      |

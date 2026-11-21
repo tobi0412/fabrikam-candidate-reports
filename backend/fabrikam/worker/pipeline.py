@@ -3,9 +3,10 @@ from dataclasses import dataclass
 
 from psycopg import Error as DatabaseError
 from psycopg.rows import DictRow
+from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from fabrikam.contracts.extraction import ExtractionError
+from fabrikam.contracts.extraction import CvSelection, ExtractionError
 from fabrikam.contracts.model import (
     ModelExecutionError,
     ModelProvider,
@@ -47,7 +48,26 @@ class Worker:
         docx = row["source_docx"]
         mapping = MappingReview.model_validate_json(json.dumps(row["review"])).mapping
         request = self.word.build_extraction_request(row["version_id"], mapping)
-        extraction = await self.pdf.extract_cv(row["pdf"], request, executor=executor)
+        saved = row["cv_selection"]
+        try:
+            selection = (
+                CvSelection.model_validate_json(json.dumps(saved))
+                if saved is not None
+                else None
+            )
+        except ValidationError:
+            raise ExtractionError("invalid_extraction_result") from None
+
+        async def save_selection(value: CvSelection) -> None:
+            await self.queue.save_cv_selection(executor.claim, value)
+
+        extraction = await self.pdf.extract_cv(
+            row["pdf"],
+            request,
+            executor=executor,
+            selection=selection,
+            save_selection=save_selection,
+        )
         if not extraction.is_cv:
             raise NotACv()
         position = PositionValues(

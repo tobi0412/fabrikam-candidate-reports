@@ -10,7 +10,7 @@ from secrets import randbelow
 from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
 
-from fabrikam.contracts.extraction import ExtractionResult
+from fabrikam.contracts.extraction import CvSelection, ExtractionResult
 from fabrikam.contracts.model import (
     ModelExecutionError,
     ModelProvider,
@@ -129,7 +129,7 @@ class Queue:
         row = await fetch(
             self.connection,
             """
-            SELECT j.*, p.docx AS source_docx, p.review, cv.pdf
+            SELECT j.*, p.docx AS source_docx, p.review, cv.pdf, cv.cv_selection
             FROM jobs j
             LEFT JOIN cv_revisions cv ON cv.id = j.cv_revision_id
             LEFT JOIN template_versions v ON v.id = j.version_id
@@ -141,6 +141,18 @@ class Queue:
         if row is None:
             raise ClaimLost()
         return row
+
+    async def save_cv_selection(self, claim: Claim, selection: CvSelection) -> None:
+        async with self.connection.transaction():
+            await write_lock(self.connection)
+            row = await self.current(claim)
+            await self.connection.execute(
+                """
+                UPDATE cv_revisions SET cv_selection = %s
+                WHERE id = %s AND cv_selection IS NULL
+                """,
+                (Jsonb(selection.model_dump(mode="json")), row["cv_revision_id"]),
+            )
 
     async def succeed(self, claim: Claim, outcome: Analysis | Report) -> None:
         async with self.connection.transaction():

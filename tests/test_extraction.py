@@ -1,4 +1,5 @@
 import json
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from io import BytesIO
@@ -164,6 +165,60 @@ async def test_v1_has_its_own_schema_and_mapped_fields() -> None:
     )
 
 
+async def test_mapping_keys_are_listed_by_scope_on_both_mixed_document_calls() -> None:
+    request = ExtractionRequest(
+        template_version_id="custom",
+        fields=(RequestedField(id="person", description="The candidate's name"),),
+        groups=(
+            RequestedGroup(
+                id="engagements",
+                fields=(RequestedField(id="organization", description="Company"),),
+                groups=(
+                    RequestedGroup(
+                        id="assignments",
+                        fields=(RequestedField(id="summary", description="Work done"),),
+                        groups=(),
+                    ),
+                ),
+            ),
+        ),
+    )
+    raw = json.loads(cv_response("combined-scan", phase="image").output_json)
+    fields = raw["root"]["fields"]
+    raw["root"] = {"fields": {"person": fields["candidate_name"]}, "groups": {}}
+    provider = ScriptedModelProvider(
+        cv_response("combined-scan"),
+        ModelResponse(output_json=json.dumps(raw)),
+    )
+    result = await extract_cv(
+        pdf_bytes("combined-scan"), request, executor=_Executor(provider)
+    )
+    assert result.is_cv is True
+    assert result.root.fields["person"] is not None
+    text_call, image_call = provider.requests
+    text_prompt, text_pages = text_call.system_prompt.rsplit("\n", 1)
+    image_prompt, image_pages = image_call.system_prompt.rsplit("\n", 1)
+    assert text_prompt == image_prompt
+    assert text_pages == "Available original PDF page IDs by kind: text=[1] image=[]"
+    assert image_pages == "Available original PDF page IDs by kind: text=[1] image=[2]"
+    assert "Treat an application letter as a letter" in image_prompt
+    assert "Copy the organization name alone" in image_prompt
+    assert "transcribe the whole line exactly" in image_prompt
+    assert (
+        '$.root {"fields":{"person":null},"groups":{"engagements":[]}}'
+        in image_call.system_prompt
+    )
+    assert (
+        '$.root.groups["engagements"][*] {"fields":{"organization":null},'
+        '"groups":{"assignments":[]}}' in image_call.system_prompt
+    )
+    assert (
+        '$.root.groups["engagements"][*].groups["assignments"][*] '
+        '{"fields":{"summary":null},"groups":{}}' in image_call.system_prompt
+    )
+    assert "candidate_name" not in image_call.system_prompt
+
+
 async def test_scan_fallback_keeps_text_and_same_employer_tree() -> None:
     provider = ScriptedModelProvider(
         cv_response("scan"), cv_response("scan", phase="image")
@@ -286,6 +341,99 @@ async def test_same_page_cv_region_excludes_letter_lines_and_crossing_quotes() -
     (entry,) = name.evidence
     assert isinstance(entry, TextEvidence)
     assert entry.quote == "Curriculum Vitae Alex Example"
+
+
+async def test_text_line_reference_grounds_only_the_selected_cv_lines() -> None:
+    raw = json.loads(cv_response("sparse").output_json)
+    raw["cv_regions"][0].update(first_line=3, last_line=5)
+    fields = raw["root"]["fields"]
+    fields["candidate_name"]["evidence"] = [
+        {"kind": "text_lines", "page": 1, "first_line": 1, "last_line": 2},
+        {"kind": "text_lines", "page": 1, "first_line": 2, "last_line": 4},
+        {"kind": "text_lines", "page": 1, "first_line": 4, "last_line": 4},
+        {"kind": "text_lines", "page": 1, "first_line": 4, "last_line": 6},
+    ]
+    fields["location"] = {
+        "value": "Berlin",
+        "evidence": [
+            {"kind": "text_lines", "page": 1, "first_line": 4, "last_line": 4}
+        ],
+    }
+    provider = ScriptedModelProvider(ModelResponse(output_json=json.dumps(raw)))
+    result = await extract_cv(
+        _simple_pdf("Berlin\nAlex Example\nCurriculum Vitae\nAlex Example\nEducation"),
+        _request(),
+        executor=_Executor(provider),
+    )
+    name = result.root.fields["candidate_name"]
+    assert name is not None
+    assert name.evidence == (TextEvidence(kind="text", page=1, quote="Alex Example"),)
+    assert result.root.fields["location"] is None
+
+
+async def test_scanned_line_reference_keeps_the_entire_role_in_original_coordinates() -> (
+    None
+):
+    raw = json.loads(cv_response("scan", phase="image").output_json)
+    role = raw["root"]["groups"]["employment"][0]["groups"]["roles"][1]
+    line = {
+        "kind": "image_line",
+        "page": 2,
+        "line": 1,
+        "transcription": "Lead Engineer, Mar 2023–Present",
+    }
+    for field in role["fields"].values():
+        field["evidence"] = [line, {**line, "line": 2}]
+    provider = ScriptedModelProvider(
+        cv_response("scan"), ModelResponse(output_json=json.dumps(raw))
+    )
+    result = await extract_cv(
+        pdf_bytes("scan"), _request(), executor=_Executor(provider)
+    )
+    _, image_call = provider.requests
+    assert re.search(r"PDF page 2.*image line 1", image_call.input_text, re.DOTALL)
+    role_result = result.root.groups["employment"][0].groups["roles"][1]
+    for key, value in (("title", "Lead Engineer"), ("dates", "Mar 2023–Present")):
+        supported = role_result.fields[key]
+        assert supported is not None
+        assert supported.value == value
+        (entry,) = supported.evidence
+        assert isinstance(entry, ImageEvidence)
+        assert entry.page == 2
+        assert entry.bbox == pytest.approx((0.06, 0.08, 0.34, 0.092), abs=0.01)
+
+
+async def test_scan_line_reference_requires_a_sent_page_cv_region_and_matching_text() -> (
+    None
+):
+    raw = json.loads(cv_response("combined-scan", phase="image").output_json)
+    raw["cv_regions"][0]["bbox"] = [0, 0.093, 1, 1]
+    line = {
+        "kind": "image_line",
+        "page": 2,
+        "line": 2,
+        "transcription": "Alex Example",
+    }
+    raw["root"]["fields"]["candidate_name"]["evidence"] = [
+        {**line, "page": 1},
+        {**line, "line": 1},
+        {**line, "transcription": "Curriculum Vitae"},
+        line,
+    ]
+    provider = ScriptedModelProvider(
+        cv_response("combined-scan"),
+        ModelResponse(output_json=json.dumps(raw)),
+    )
+    result = await extract_cv(
+        pdf_bytes("combined-scan"), _request(), executor=_Executor(provider)
+    )
+    name = result.root.fields["candidate_name"]
+    assert name is not None
+    (entry,) = name.evidence
+    assert isinstance(entry, ImageEvidence)
+    assert entry.page == 2
+    assert entry.bbox == pytest.approx((0.06, 0.098, 0.17, 0.11), abs=0.006)
+    assert entry.transcription == name.value
 
 
 async def test_image_evidence_box_must_fit_inside_the_cv_region() -> None:
@@ -501,6 +649,8 @@ async def test_missing_keys_are_filled_and_empty_repeated_items_are_omitted() ->
     "failure",
     [
         "unknown_field",
+        "unknown_group",
+        "wrong_field_scope",
         "wrong_nesting",
         "malformed",
         "bad_value",
@@ -516,6 +666,10 @@ async def test_invalid_result_structure_is_rejected(failure: str) -> None:
     raw = json.loads(cv_response(version="v1").output_json)
     if failure == "unknown_field":
         raw["root"]["fields"]["location"] = None
+    elif failure == "unknown_group":
+        raw["root"]["groups"]["credentials"] = []
+    elif failure == "wrong_field_scope":
+        raw["root"]["groups"]["employment"][0]["fields"]["candidate_name"] = None
     elif failure == "wrong_nesting":
         raw["root"]["groups"]["roles"] = []
     elif failure == "malformed":
