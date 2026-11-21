@@ -12,7 +12,6 @@ from pydantic import Field, JsonValue, TypeAdapter, ValidationError
 
 from fabrikam.contracts.base import ContractModel
 from fabrikam.contracts.extraction import (
-    DocumentKind,
     Evidence,
     ExtractionError,
     ExtractionRequest,
@@ -53,7 +52,7 @@ type _Region = Annotated[_TextRegion | _ImageRegion, Field(discriminator="kind")
 
 
 class _SourceSelection(ContractModel):
-    document_kind: DocumentKind
+    is_cv: bool
     cv_regions: tuple[_Region, ...]
 
 
@@ -142,19 +141,23 @@ def validate_result(
     except ValidationError:
         raise ExtractionError("invalid_extraction_result") from None
 
+    if draft.is_cv != bool(draft.cv_regions):
+        raise ExtractionError("invalid_extraction_result")
+    if not draft.is_cv:
+        return ExtractionResult(is_cv=False, root=ResultItem(fields={}, groups={}))
+
     comparable_pages = {
         page: _PageText.from_lines(source) for page, source in text.items()
     }
-    if (draft.document_kind == "cv") != bool(draft.cv_regions) or any(
+    if any(
         not _valid_region(region, comparable_pages, image_pages)
         for region in draft.cv_regions
     ):
         raise ExtractionError("invalid_extraction_result")
-    regions = draft.cv_regions if draft.document_kind == "cv" else None
-    located = _locate_item(draft.root, request, comparable_pages, image_pages, regions)
-    return ExtractionResult(
-        document_kind=draft.document_kind, root=_in_context(located)
+    located = _locate_item(
+        draft.root, request, comparable_pages, image_pages, draft.cv_regions
     )
+    return ExtractionResult(is_cv=True, root=_in_context(located))
 
 
 def _valid_bbox(box: tuple[float, float, float, float]) -> bool:
@@ -182,7 +185,7 @@ def _locate_item(
     scope: _Scope,
     text: dict[int, _PageText],
     image_pages: frozenset[int],
-    regions: tuple[_Region, ...] | None,
+    regions: tuple[_Region, ...],
 ) -> _LocatedItem:
     if draft.fields.keys() - {field.id for field in scope.fields} or (
         draft.groups.keys() - {group.id for group in scope.groups}
@@ -209,7 +212,7 @@ def _locate_value(
     draft: _RawValue | None,
     text: dict[int, _PageText],
     image_pages: frozenset[int],
-    regions: tuple[_Region, ...] | None,
+    regions: tuple[_Region, ...],
 ) -> _LocatedValue | None:
     if draft is None or not (value := comparable_text(draft.value)):
         return None
@@ -233,7 +236,7 @@ def _locate_evidence(
     value_pattern: re.Pattern[str],
     text: dict[int, _PageText],
     image_pages: frozenset[int],
-    regions: tuple[_Region, ...] | None,
+    regions: tuple[_Region, ...],
 ) -> tuple[_Position, ...]:
     if isinstance(entry, TextEvidence):
         quote = comparable_text(entry.quote)
@@ -244,8 +247,7 @@ def _locate_evidence(
         return tuple(
             (entry.page, float(source.line_at(position)), 0.0)
             for occurrence in re.finditer(re.escape(quote), source.text)
-            if regions is None
-            or any(
+            if any(
                 isinstance(region, _TextRegion)
                 and region.page == entry.page
                 and region.first_line <= source.line_at(occurrence.start())
@@ -260,15 +262,12 @@ def _locate_evidence(
     if (
         entry.page in image_pages
         and _valid_bbox(entry.bbox)
-        and (
-            regions is None
-            or any(
-                isinstance(region, _ImageRegion)
-                and region.page == entry.page
-                and region.bbox[0] <= left < right <= region.bbox[2]
-                and region.bbox[1] <= top < bottom <= region.bbox[3]
-                for region in regions
-            )
+        and any(
+            isinstance(region, _ImageRegion)
+            and region.page == entry.page
+            and region.bbox[0] <= left < right <= region.bbox[2]
+            and region.bbox[1] <= top < bottom <= region.bbox[3]
+            for region in regions
         )
         and value_pattern.search(comparable_text(entry.transcription))
     ):

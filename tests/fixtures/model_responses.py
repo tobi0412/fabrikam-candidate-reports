@@ -27,26 +27,23 @@ def cv_response(
     version: Literal["v1", "v2"] = "v2",
     phase: Literal["text", "image"] = "text",
 ) -> ModelResponse:
+    if variant in {"letter", "invoice", "unverified"} or (
+        variant == "combined-scan" and phase == "text"
+    ):
+        return ModelResponse(
+            output_json='{"is_cv":false,"cv_regions":[],"root":{"fields":{},"groups":{}}}'
+        )
+
     result = json.loads(Path(__file__).with_name("v2-result.json").read_bytes())
     root = result["root"]
     fields = root["fields"]
     employer = root["groups"]["employment"][0]
     roles = employer["groups"]["roles"]
     regions: list[dict[str, object]] = [_text_region(1, 4), _text_region(2, 1)]
-    if variant in {"letter", "invoice", "unverified", "sparse", "combined-scan"}:
+    if variant in {"sparse", "combined-scan"}:
         fields["professional_membership"] = None
         root["groups"]["employment"] = []
-        if variant == "invoice":
-            result["document_kind"] = "other"
-            fields["candidate_name"] = None
-            regions = []
-        elif variant == "unverified":
-            result["document_kind"] = "unknown"
-            regions = []
-        elif variant == "letter" or (variant == "combined-scan" and phase == "text"):
-            result["document_kind"] = "cover_letter"
-            regions = []
-        elif variant == "sparse":
+        if variant == "sparse":
             regions = [_text_region(1, 4)]
         else:
             regions = [{"kind": "image", "page": 2, "bbox": [0, 0, 1, 1]}]

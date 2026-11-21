@@ -52,10 +52,11 @@ with named accounts.
 **Client answer.** Generate reports exclusively from CVs. Reject any
 other document with a clear message.
 
-**Decision and rationale.** Validate the PDF format at upload and classify
-its contents in the existing asynchronous generation job. Generate only
-after positive CV classification, including for sparse CVs. A cover letter,
-another non-CV, or an unverified document type results in `not_a_cv` and
+**Decision and rationale.** Validate the PDF format at upload. In the
+generation job, use a single Boolean `is_cv` to decide if the document
+contains a CV. Accept sparse CVs. Treat uncertainty as `false` and use
+`cv_regions` to restrict evidence to the CV portion of a mixed PDF.
+A `false` result leads to `not_a_cv` and
 the message **Upload the candidate's full CV to generate a report.** Show
 the replacement action on that Candidate. This keeps a mixed batch moving
 and gives the Consultant a recovery path. A previously generated report

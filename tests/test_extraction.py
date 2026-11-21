@@ -83,6 +83,37 @@ def _expected_result(response: ModelResponse) -> ExtractionResult:
     return ExtractionResult.model_validate_json(json.dumps(raw))
 
 
+async def test_non_cv_response_discards_extracted_facts() -> None:
+    response = ModelResponse(
+        output_json=json.dumps(
+            {
+                "is_cv": False,
+                "cv_regions": [],
+                "root": {
+                    "fields": {
+                        "candidate_name": {
+                            "value": "Alex Example",
+                            "evidence": [
+                                {"kind": "text", "page": 1, "quote": "Alex Example"}
+                            ],
+                        }
+                    },
+                    "groups": {},
+                },
+            }
+        )
+    )
+    provider = ScriptedModelProvider(response)
+    result = await extract_cv(
+        pdf_bytes("letter"), _request(), executor=_Executor(provider)
+    )
+
+    assert result.model_dump(mode="json") == {
+        "is_cv": False,
+        "root": {"fields": {}, "groups": {}},
+    }
+
+
 @pytest.mark.parametrize(
     "variant",
     [
@@ -110,6 +141,8 @@ async def test_text_extraction(variant: CvVariant) -> None:
     schema = json.dumps(call.response_schema)
     assert "Name of the professional organization" in schema
     assert '"assignment_title"' not in schema
+    assert '"is_cv"' in schema
+    assert '"document_kind"' not in schema
     if variant == "columns":
         assert call.input_text.splitlines()[1:] == [
             "1 | Alex Example",
@@ -175,7 +208,7 @@ async def test_combined_document_rejects_text_cited_from_introductory_letter() -
     result = await extract_cv(
         pdf_bytes("combined"), _request(), executor=_Executor(provider)
     )
-    assert result.document_kind == "cv"
+    assert result.is_cv is True
     assert result.root.fields["location"] is None
     name = result.root.fields["candidate_name"]
     assert name is not None
@@ -204,7 +237,7 @@ async def test_fallback_classifies_a_scanned_cv_after_a_text_letter(
     text_call, image_call = provider.requests
     assert not text_call.images
     assert [image.page for image in image_call.images] == [2]
-    assert result.document_kind == "cv"
+    assert result.is_cv is True
     if request_fields:
         name = result.root.fields["candidate_name"]
         assert name is not None
@@ -229,7 +262,7 @@ def _simple_pdf(*page_lines: str) -> bytes:
 
 def _empty_result() -> ModelResponse:
     return ModelResponse(
-        output_json='{"document_kind":"unknown","cv_regions":[],"root":{"fields":{},"groups":{}}}'
+        output_json='{"is_cv":false,"cv_regions":[],"root":{"fields":{},"groups":{}}}'
     )
 
 
@@ -282,8 +315,8 @@ async def test_no_usable_text_uses_images_only(unusable: str) -> None:
     )
     (call,) = provider.requests
     assert [image.page for image in call.images] == [1]
-    assert result.document_kind == "unknown"
-    assert result.root.groups["employment"] == ()
+    assert result.is_cv is False
+    assert not result.root.groups
 
 
 async def test_text_overlaid_in_distinct_blocks_falls_back() -> None:
@@ -318,10 +351,10 @@ async def test_page_wide_heading_does_not_split_column_reading_order() -> None:
     ]
 
 
-async def test_unknown_document_keeps_nfc_matched_value() -> None:
+async def test_cv_keeps_nfc_matched_value() -> None:
     raw = {
-        "document_kind": "unknown",
-        "cv_regions": [],
+        "is_cv": True,
+        "cv_regions": [{"kind": "text", "page": 1, "first_line": 1, "last_line": 2}],
         "root": {
             "fields": {
                 "candidate_name": {
@@ -344,7 +377,7 @@ async def test_unknown_document_keeps_nfc_matched_value() -> None:
         _request(),
         executor=_Executor(provider),
     )
-    assert result.document_kind == "unknown"
+    assert result.is_cv is True
     assert result.root.fields["candidate_name"] is not None
     assert result.root.fields["location"] is None
 
@@ -473,6 +506,10 @@ async def test_missing_keys_are_filled_and_empty_repeated_items_are_omitted() ->
         "bad_value",
         "bad_json",
         "bad_region",
+        "missing_is_cv",
+        "non_boolean_is_cv",
+        "cv_without_region",
+        "non_cv_with_region",
     ],
 )
 async def test_invalid_result_structure_is_rejected(failure: str) -> None:
@@ -487,6 +524,14 @@ async def test_invalid_result_structure_is_rejected(failure: str) -> None:
         raw["root"]["fields"]["candidate_name"]["value"] = 9
     elif failure == "bad_region":
         raw["cv_regions"][0]["last_line"] = 99
+    elif failure == "missing_is_cv":
+        del raw["is_cv"]
+    elif failure == "non_boolean_is_cv":
+        raw["is_cv"] = "true"
+    elif failure == "cv_without_region":
+        raw["cv_regions"] = []
+    elif failure == "non_cv_with_region":
+        raw["is_cv"] = False
     output = "private unfinished output" if failure == "bad_json" else json.dumps(raw)
     provider = ScriptedModelProvider(ModelResponse(output_json=output))
     with pytest.raises(ExtractionError, match="^invalid_extraction_result$"):
@@ -511,7 +556,7 @@ async def test_context_rejects_other_employers_role_and_restores_source_order() 
     # Candidate membership and semantic group ownership are separate checks.
     wrong = role("Architect", "2020–Present", second)
     raw = {
-        "document_kind": "cv",
+        "is_cv": True,
         "cv_regions": [{"kind": "text", "page": 1, "first_line": 1, "last_line": 4}],
         "root": {
             "fields": {},

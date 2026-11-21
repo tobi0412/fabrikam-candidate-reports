@@ -240,7 +240,7 @@ def render_report(
     position: PositionValues,
     extraction: ExtractionResult,
 ) -> RenderedReport:
-    if extraction.document_kind != "cv":
+    if not extraction.is_cv:
         raise RenderError("A report requires a verified CV.")
     try:
         package = Package(docx_bytes)

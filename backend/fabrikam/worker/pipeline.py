@@ -48,7 +48,7 @@ class Worker:
         mapping = MappingReview.model_validate_json(json.dumps(row["review"])).mapping
         request = self.word.build_extraction_request(row["version_id"], mapping)
         extraction = await self.pdf.extract_cv(row["pdf"], request, executor=executor)
-        if extraction.document_kind != "cv":
+        if not extraction.is_cv:
             raise NotACv()
         position = PositionValues(
             job_title=row["job_title"], hiring_company=row["hiring_company"]

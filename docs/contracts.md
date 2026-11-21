@@ -252,7 +252,7 @@ class ResultItem(ContractModel):
 	groups: dict[str, tuple[ResultItem, ...]]
 
 class ExtractionResult(ContractModel):
-	document_kind: Literal["cv", "cover_letter", "other", "unknown"]
+	is_cv: bool
 	root: ResultItem
 
 def build_extraction_request(
@@ -289,7 +289,7 @@ async def extract_cv(
   supports the associated value in that context. The model transcribes
   the region. The extractor validates the provenance, coordinates, and
   support in that transcription.
-- The extractor checks the field and group keys at each result item
+- For a CV, the extractor checks the field and group keys at each result item
   against the request. Reject unknown keys, wrong nesting, and malformed
   result structure as `ExtractionError("invalid_extraction_result")`.
   Validate raw value and evidence entries before creating a
@@ -299,23 +299,23 @@ async def extract_cv(
   absent requested fields to `null` and absent requested groups to empty
   tuples, serialized as JSON arrays. Omit a repeated item with no
   supported fields or supported child items.
-- When text and image calls both run, the final result must preserve the
-  valid text evidence and retain one tree for the CV. Include the
-  normalized text and validated text result in the image call. Request
+- When text and image calls both run, include the normalized text in the
+  image call. Include the validated text result if it identifies a CV.
+  If both calls identify a CV, the final result must preserve the valid
+  text evidence and retain one tree for the CV. Request
   a complete result in the same schema, with image observations assigned
   to their owning groups in source order. Validate the final tree against
   the text and images supplied. If every page needs images, use the image
   call alone.
-- Classify the document using the complete usable source, including
-  fallback images. Use `cv` when the document contains a CV, including a
-  sparse CV or a CV with an introductory letter. Use `cover_letter` for a
-  standalone application letter, `other` for an identifiable non-CV, and
-  `unknown` when the available content does not establish the type.
-  Classification is independent of which facts the template requests.
-  When a PDF contains both a letter and a CV, use evidence from the
-  CV portion to support report values.
+- Return `is_cv: true` when the complete usable source establishes that the
+  document contains a CV, including a sparse CV or a CV with an introductory
+  letter. Require a nonempty list of valid `cv_regions` and use evidence
+  only from those regions. Return `is_cv: false` and an
+  empty result when the source is a standalone letter, another non-CV, or
+  inconclusive. Require an empty `cv_regions` list for `false`. Decide
+  independently of which facts the template requests.
 - The engine propagates model execution failures. The worker invokes
-  rendering only for `document_kind: "cv"`. For the other kinds, publish
+  rendering only when `is_cv` is true. For `false`, publish
   a terminal job failure with `not_a_cv` under the current claim. Retain
   the uploaded revision for replacement on the same Candidate. Save no
   new report artifact or extracted evidence for that generation.
@@ -1036,13 +1036,13 @@ PDF extraction.
 
 | Filename                                             | Contents                                                                                                                                                                                                                                        | Result                                                                                                                                                                                                                                                   |
 | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `example-cv.pdf`                                     | Page 1 lines `Alex Example`, `Example Systems`, `Engineer, 2021–Present`, `Member of the Synthetic Engineering Guild`. Page 2 line `Lead Engineer, Mar 2023–Present`, a continuation under Example Systems.                                     | `cv`. One employer and two concurrent roles in CV order. Membership is supported in v2. Location is missing. No image request.                                                                                                                           |
+| `example-cv.pdf`                                     | Page 1 lines `Alex Example`, `Example Systems`, `Engineer, 2021–Present`, `Member of the Synthetic Engineering Guild`. Page 2 line `Lead Engineer, Mar 2023–Present`, a continuation under Example Systems.                                     | `is_cv: true`. One employer and two concurrent roles in CV order. Membership is supported in v2. Location is missing. No image request.                                                                                                                  |
 | `example-cv-revised.pdf`                             | Same pages as `example-cv.pdf` with `Principal Engineer, Mar 2023–Present` replacing the page 2 line.                                                                                                                                           | Same tree and evidence pages, with the second `title` and associated quotes updated. No image request.                                                                                                                                                   |
-| `example-letter.pdf`                                 | Page 1 lines `Application letter`, `I am applying for the Platform Lead position.`, `Regards,`, `Alex Example`.                                                                                                                                 | Classify as `cover_letter`. The worker returns `not_a_cv` before rendering, even though the name is supported.                                                                                                                                           |
-| `example-cv-missing.pdf`                             | Same two pages as `example-cv.pdf` without the membership line.                                                                                                                                                                                 | `cv`. Keep the roles and dates. Membership and location are missing if requested.                                                                                                                                                                        |
-| `example-invoice.pdf`                                | Page 1 lines `Invoice 1001`, `Consulting services`, `Total: 200`.                                                                                                                                                                               | Classify as `other`. The worker returns `not_a_cv`.                                                                                                                                                                                                      |
-| `example-unverified.pdf`                             | Page 1 shows only `Alex Example`.                                                                                                                                                                                                               | Classify as `unknown`. A name alone does not establish that the document is a CV. The worker returns `not_a_cv`.                                                                                                                                         |
-| `example-columns.pdf`                                | Page 1 left column has `Alex Example`, `Example Systems`, `Engineer, 2021–Present`. Right column starts with `Member of the Synthetic Engi­neering Guild`, with a line break at the soft hyphen.                                                | Text request reads those four lines in that order. The normalized membership quote matches. `cv` with the same root fields and one role, no images.                                                                                                      |
+| `example-letter.pdf`                                 | Page 1 lines `Application letter`, `I am applying for the Platform Lead position.`, `Regards,`, `Alex Example`.                                                                                                                                 | Return `is_cv: false`. The worker returns `not_a_cv` before rendering.                                                                                                                                                                                   |
+| `example-cv-missing.pdf`                             | Same two pages as `example-cv.pdf` without the membership line.                                                                                                                                                                                 | `is_cv: true`. Keep the roles and dates. Membership and location are missing if requested.                                                                                                                                                               |
+| `example-invoice.pdf`                                | Page 1 lines `Invoice 1001`, `Consulting services`, `Total: 200`.                                                                                                                                                                               | `is_cv: false`. The worker returns `not_a_cv`.                                                                                                                                                                                                           |
+| `example-unverified.pdf`                             | Page 1 shows only `Alex Example`.                                                                                                                                                                                                               | `is_cv: false`. A name alone does not establish that the document is a CV. The worker returns `not_a_cv`.                                                                                                                                                |
+| `example-columns.pdf`                                | Page 1 left column has `Alex Example`, `Example Systems`, `Engineer, 2021–Present`. Right column starts with `Member of the Synthetic Engi­neering Guild`, with a line break at the soft hyphen.                                                | Text request reads those four lines in that order. The normalized membership quote matches. `is_cv: true` with the same root fields and one role, no images.                                                                                             |
 | `example-scan.pdf`                                   | Page 1 is the text layer of page 1 of `example-cv.pdf`. Page 2 has only an image with `Lead Engineer, Mar 2023–Present` in its upper left quarter.                                                                                              | Send text for page 1 first and only the image of page 2 next. Keep the page 1 evidence. Use image evidence with page 2, box `[0.05, 0.05, 0.45, 0.20]`, and that exact transcription for the page 2 role and dates. Output matches the normal v2 report. |
 | `unreadable.pdf`                                     | Bytes `not a PDF`.                                                                                                                                                                                                                              | `invalid_pdf`. No model request.                                                                                                                                                                                                                         |
 | `cv-at-limit.pdf`, `cv-over-limit.pdf`               | Insert PDF comment bytes before the final `startxref` line to reach 15,728,640 and 15,728,641 bytes respectively. Keep the cross-reference offset and EOF marker intact. Verify both files open before testing the API.                         | At-limit succeeds. Over-limit returns `file_too_large`.                                                                                                                                                                                                  |
@@ -1060,7 +1060,7 @@ request includes `assignment_title` or `client_name`.
 
 ```json
 {
-  "document_kind": "cv",
+  "is_cv": true,
   "root": {
     "fields": {
       "candidate_name": {
@@ -1196,9 +1196,9 @@ non-CV generation has no Word output.
 For the classification boundary, also test a sparse CV and a combined
 application letter and CV. For the sparse CV, use a page headed
 `Curriculum Vitae` with `Engineer at Example Systems, 2021` under
-`Experience`. Expect `cv` and a report with missing fields handled
+`Experience`. Expect `is_cv: true` and a report with missing fields handled
 by the mapping. For the combined PDF, prepend `example-letter.pdf`
-to `example-cv.pdf`. Expect `cv` and the usual report with evidence
+to `example-cv.pdf`. Expect `is_cv: true` and the usual report with evidence
 from the CV pages at their new page numbers.
 
 | Setup and request                                                                                                                                                             | Expected result                                                                                                                                                                                                                            |

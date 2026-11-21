@@ -1,5 +1,5 @@
 {
-  "document_kind": "cv",
+  "is_cv": true,
   "root": {
     "fields": {
       "candidate_name": {

@@ -124,6 +124,7 @@ async def test_revised_template_download_traces_to_revision(database: str) -> No
                 assert saved["version_id"] == version
                 assert saved["id"] == item["cv_revision_id"]
                 assert saved["pdf"] == source
+                assert saved["extraction"]["is_cv"] is True
                 field = saved["extraction"]["root"]["fields"]["professional_membership"]
                 assert field["value"] in rendered
                 evidence = field["evidence"][0]
