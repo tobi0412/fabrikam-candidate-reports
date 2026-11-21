@@ -172,6 +172,18 @@ test("a Consultant can retry a mixed batch across activation and replace a rejec
   const cvCard = candidateCard(page, "cv.pdf");
   const letterCard = candidateCard(page, "letter.pdf");
   await expect(cvCard.getByText("Queued", { exact: true })).toBeVisible();
+  const progress = page.getByRole("group", {
+    name: "Filter by report progress",
+  });
+  await expect(
+    progress.getByRole("button", { name: "In progress 1" })
+  ).toBeVisible();
+  const attention = progress.getByRole("button", { name: "Needs attention 1" });
+  await attention.click();
+  await expect(attention).toHaveAttribute("aria-pressed", "true");
+  await expect(cvCard).toHaveCount(0);
+  await expect(letterCard).toBeVisible();
+  await progress.getByRole("button", { name: "All candidates 2" }).click();
   expect(batchKeys[1]).toBe(batchKeys[0]);
   await expect(page.getByText("This PDF could not be read.")).toBeVisible();
   await expect(letterCard.getByText("Failed", { exact: true })).toBeVisible();
@@ -277,6 +289,17 @@ test("a failed replacement keeps the previous report until a valid CV succeeds o
   await originalCard
     .getByLabel("Choose replacement CV")
     .setInputFiles(file("invoice.pdf"));
+  const progress = page.getByRole("group", {
+    name: "Filter by report progress",
+  });
+  await progress.getByRole("button", { name: "In progress 0" }).click();
+  await expect(
+    page.getByText("No candidates match this filter.")
+  ).toBeVisible();
+  await progress.getByRole("button", { name: "All candidates 1" }).click();
+  await expect(
+    originalCard.getByText("invoice.pdf", { exact: true })
+  ).toBeVisible();
   await originalCard.getByRole("button", { name: "Save replacement" }).click();
   const invoiceCard = candidateCard(page, "invoice.pdf");
   await expect(
@@ -293,7 +316,7 @@ test("a failed replacement keeps the previous report until a valid CV succeeds o
   });
   await expect(priorReport).toBeVisible();
   await expect(
-    invoiceCard.getByText(`Generation 1 · ${oldFilename}`)
+    invoiceCard.getByText(`${oldFilename} (generation 1)`)
   ).toBeVisible();
 
   cv.latest_attempt.state = "failed";
@@ -331,13 +354,13 @@ test("a failed replacement keeps the previous report until a valid CV succeeds o
     filename: "Alex_Example_Updated_Platform_Lead_Fabrikam.docx",
   };
   await expect(
-    updatedCard.getByText("Succeeded", { exact: true })
+    updatedCard.getByText("Report ready", { exact: true })
   ).toBeVisible();
   await expect(
     updatedCard.getByText(fullCvInstruction, { exact: true })
   ).toHaveCount(0);
   await expect(
-    updatedCard.getByText(`Generation 3 · ${cv.available_artifact.filename}`)
+    updatedCard.getByText(`${cv.available_artifact.filename} (generation 3)`)
   ).toBeVisible();
   await expect(page.getByRole("article")).toHaveCount(1);
 });
@@ -586,6 +609,9 @@ test("a Consultant creates and searches Positions with keyboard focus and inline
   await page.getByLabel("Hiring company").fill(" Contoso  ");
   await page.keyboard.press("Enter");
   await expect(page.getByRole("link", { name: "Design Lead" })).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Open shortlist" })
+  ).toHaveAttribute("href", "/positions/new");
   await expect(createButton).toBeFocused();
   await page
     .getByRole("searchbox", { name: "Search Positions" })
@@ -594,7 +620,9 @@ test("a Consultant creates and searches Positions with keyboard focus and inline
   await expect(page.getByRole("link", { name: "Platform Lead" })).toHaveCount(
     0
   );
-  await expect(page.getByText("1 of 2 Positions")).toBeVisible();
+  await expect(
+    page.getByText("1 of 2 positions", { exact: true })
+  ).toBeVisible();
 });
 
 test("a Manager can drop CVs and must confirm Candidate removal", async ({
@@ -603,6 +631,9 @@ test("a Manager can drop CVs and must confirm Candidate removal", async ({
   const cv = firstCandidate("candidate", "queued.pdf");
   const detail = { ...position, candidates: [cv] };
   let deletionCount = 0;
+  page.on("dialog", (dialog) => {
+    throw new Error(`Unexpected browser dialog: ${dialog.type()}`);
+  });
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
@@ -613,6 +644,12 @@ test("a Manager can drop CVs and must confirm Candidate removal", async ({
       request.method() === "DELETE"
     ) {
       deletionCount += 1;
+      if (deletionCount === 1)
+        return respond(
+          route,
+          { code: "internal_error", message: "Try deleting again." },
+          500
+        );
       detail.candidates = [];
       return route.fulfill({ status: 204 });
     }
@@ -642,15 +679,100 @@ test("a Manager can drop CVs and must confirm Candidate removal", async ({
 
   const card = candidateCard(page, "queued.pdf");
   await card.getByText("Manage candidate", { exact: true }).click();
-  const remove = card.getByRole("button", { name: "Delete Candidate" });
-  page.once("dialog", (dialog) => dialog.dismiss());
+  const remove = card.getByRole("button", {
+    name: "Delete candidate",
+    exact: true,
+  });
+  const confirmation = page.getByRole("dialog", { name: "Delete candidate?" });
   await remove.click();
+  await expect(
+    confirmation.getByRole("button", { name: "Keep candidate" })
+  ).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(confirmation).toBeHidden();
+  await expect(remove).toBeFocused();
   await expect(card).toBeVisible();
   expect(deletionCount).toBe(0);
-  page.once("dialog", (dialog) => dialog.accept());
   await remove.click();
+  const confirm = confirmation.getByRole("button", {
+    name: "Delete candidate",
+  });
+  await confirm.click();
+  await expect(confirmation.getByRole("alert")).toHaveText(
+    "Try deleting again."
+  );
+  await confirm.click();
   await expect(page.getByText(/The shortlist is empty/)).toBeVisible();
-  expect(deletionCount).toBe(1);
+  await expect(
+    page.getByRole("heading", { name: "Candidate shortlist" })
+  ).toBeFocused();
+  expect(deletionCount).toBe(2);
+});
+
+test("a Manager confirms position deletion and proposal cancellation in the portal", async ({
+  page,
+}) => {
+  const review: Proposal = {
+    proposal_id: "draft",
+    filename: "draft.docx",
+    revision: 1,
+    analysis_job_id: "job",
+    analysis_state: "failed",
+    next_attempt_at: null,
+    error_code: "template_analysis_failed",
+    review_state: "pending",
+    confirmed_version_id: null,
+    mapping: null,
+    issues: [],
+  };
+  const writes: string[] = [];
+  await page.route("**/api/v1/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.replace("/api/v1", "");
+    if (path === "/session") return respond(route, account("Manager"));
+    if (path === "/positions") return respond(route, { positions: [] });
+    if (path === "/positions/pos" && request.method() === "GET")
+      return respond(route, position);
+    if (path === "/templates")
+      return respond(route, {
+        active_version_id: null,
+        versions: [],
+        proposals: [review],
+      });
+    if (path === "/positions/pos" && request.method() === "DELETE") {
+      writes.push("delete position");
+      return route.fulfill({ status: 204 });
+    }
+    if (path === "/templates/draft/cancel" && request.method() === "POST") {
+      writes.push("cancel proposal");
+      review.review_state = "canceled";
+      review.analysis_state = null;
+      review.error_code = null;
+      return route.fulfill({ status: 204 });
+    }
+    return route.abort();
+  });
+
+  await page.goto("/positions/pos");
+  await page.getByRole("button", { name: "Delete position" }).click();
+  const deletion = page.getByRole("dialog", { name: "Delete position?" });
+  await deletion.getByRole("button", { name: "Keep position" }).click();
+  await expect(deletion).toBeHidden();
+  expect(writes).toEqual([]);
+  await page.getByRole("button", { name: "Delete position" }).click();
+  await deletion.getByRole("button", { name: "Delete position" }).click();
+  await expect(page).toHaveURL("/");
+
+  await page.getByRole("link", { name: "Templates" }).click();
+  await page.getByRole("button", { name: "Cancel proposal" }).click();
+  const cancellation = page.getByRole("dialog", { name: "Cancel proposal?" });
+  await cancellation.getByRole("button", { name: "Keep proposal" }).click();
+  await expect(cancellation).toBeHidden();
+  expect(writes).toEqual(["delete position"]);
+  await page.getByRole("button", { name: "Cancel proposal" }).click();
+  await cancellation.getByRole("button", { name: "Cancel proposal" }).click();
+  await expect(page.getByText("Canceled", { exact: true })).toBeVisible();
+  expect(writes).toEqual(["delete position", "cancel proposal"]);
 });
 
 test("local sign-in and sign-out use the existing session route", async ({
@@ -675,10 +797,15 @@ test("local sign-in and sign-out use the existing session route", async ({
         );
   });
   await page.goto("/");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("main").getByRole("alert")).toHaveText(
+    "Enter your username."
+  );
+  await expect(page.getByLabel("Username")).toBeFocused();
   await page.getByLabel("Username").fill("synthetic.account");
   await page.getByLabel("Password").fill("synthetic-test-input");
   await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page.getByText(/No Positions yet/)).toBeVisible();
+  await expect(page.getByText(/No positions yet/)).toBeVisible();
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible();
 });

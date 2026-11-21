@@ -6,6 +6,8 @@ import {
   useContext,
   useEffect,
   useEffectEvent,
+  useId,
+  useRef,
   useState,
   type FormEvent,
   type ReactNode,
@@ -72,6 +74,8 @@ const glyphs = {
   download: "M12 4v12 M7 11l5 5 5-5 M4 16v4h16v-4",
   search: "M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0Z M14.2 14.2 20 20",
   logout: "M10 4H4v16h6 M8 12h12 M16 8l4 4-4 4",
+  check: "m5 12 4 4L19 6",
+  warning: "M12 4 3 20h18L12 4Z M12 10v4 M12 17h.01",
 };
 
 export function Icon({
@@ -105,11 +109,17 @@ export function Loading({ children }: { children: string }) {
   );
 }
 
-export function Status({ state }: { state: JobState }) {
+export function Status({
+  state,
+  label = jobLabel[state],
+}: {
+  state: JobState;
+  label?: string;
+}) {
   return (
     <span className={`status ${state}`}>
       <span aria-hidden="true" />
-      {jobLabel[state]}
+      {label}
     </span>
   );
 }
@@ -120,6 +130,147 @@ export function ErrorMessage({ children }: { children: string }) {
       {children}
     </p>
   ) : null;
+}
+
+export function Workflow({
+  label,
+  steps,
+}: {
+  label: string;
+  steps: {
+    label: string;
+    description: string;
+    href?: string;
+  }[];
+}) {
+  return (
+    <ol className="workflow" role="list" aria-label={label}>
+      {steps.map((step, index) => {
+        const content = (
+          <>
+            <span className="step-number" aria-hidden="true">
+              {index + 1}
+            </span>
+            <span className="step-text">
+              <strong>{step.label}</strong>
+              <small>{step.description}</small>
+            </span>
+          </>
+        );
+        return (
+          <li key={step.label}>
+            {step.href ? (
+              <a href={step.href}>{content}</a>
+            ) : (
+              <div>{content}</div>
+            )}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+export function ConfirmAction({
+  label,
+  cancelLabel,
+  description,
+  pendingLabel,
+  disabled = false,
+  onConfirm,
+  afterConfirm,
+}: {
+  label: string;
+  cancelLabel: string;
+  description: string;
+  pendingLabel: string;
+  disabled?: boolean;
+  onConfirm: () => Promise<void>;
+  afterConfirm?: () => void;
+}) {
+  const id = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  const submission = useSubmit();
+  const [error, setError] = useState("");
+
+  function dismiss() {
+    dialog.current?.close();
+    trigger.current?.focus();
+  }
+
+  return (
+    <>
+      <button
+        className="danger"
+        type="button"
+        disabled={disabled || submission.busy}
+        aria-haspopup="dialog"
+        onClick={() => {
+          setError("");
+          dialog.current?.showModal();
+          cancel.current?.focus();
+        }}
+        ref={trigger}
+      >
+        {label}
+      </button>
+      <dialog
+        className="confirmation"
+        aria-labelledby={id + "-title"}
+        aria-describedby={id + "-description"}
+        ref={dialog}
+        onCancel={(event) => {
+          event.preventDefault();
+          if (!submission.busy) dismiss();
+        }}
+      >
+        <div className="confirmation-heading">
+          <Icon name="warning" />
+          <h2 id={id + "-title"}>{label}?</h2>
+        </div>
+        <p id={id + "-description"} className="muted">
+          {description}
+        </p>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submission.run(async () => {
+              setError("");
+              try {
+                await onConfirm();
+                dialog.current?.close();
+                afterConfirm?.();
+              } catch (failure) {
+                setError(message(failure));
+              }
+            });
+          }}
+        >
+          <ErrorMessage>{error}</ErrorMessage>
+          <div className="confirmation-pending" role="status">
+            {submission.busy ? pendingLabel : ""}
+          </div>
+          <div className="actions">
+            <button
+              ref={cancel}
+              type="button"
+              aria-disabled={submission.busy || undefined}
+              onClick={() => {
+                if (!submission.busy) dismiss();
+              }}
+            >
+              {cancelLabel}
+            </button>
+            <button className="danger-primary" disabled={submission.busy}>
+              {submission.busy ? pendingLabel : label}
+            </button>
+          </div>
+        </form>
+      </dialog>
+    </>
+  );
 }
 
 export function usePolling(
@@ -159,14 +310,49 @@ function Brand() {
   );
 }
 
+function LoginFrame({ children }: { children: ReactNode }) {
+  return (
+    <main className="login">
+      <div className="login-frame">
+        <div className="login-intro">
+          <Brand />
+          <div>
+            <h1>From shortlist to Word report</h1>
+            <p>
+              Organize candidates by position, upload their CVs, and generate
+              editable reports from your firm’s Word template.
+            </p>
+          </div>
+        </div>
+        <div className="login-panel">{children}</div>
+      </div>
+    </main>
+  );
+}
+
 function SignIn({ onSignIn }: { onSignIn: (value: Session) => void }) {
   const [error, setError] = useState("");
+  const [invalid, setInvalid] = useState<"username" | "password">();
   const submission = useSubmit();
 
   function signIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
     const data = new FormData(form);
+    const missing = !data.get("username")
+      ? "username"
+      : !data.get("password")
+        ? "password"
+        : undefined;
+    setInvalid(missing);
+    if (missing) {
+      setError(
+        missing === "username" ? "Enter your username." : "Enter your password."
+      );
+      const field = form.elements.namedItem(missing);
+      if (field instanceof HTMLInputElement) field.focus();
+      return;
+    }
     void submission.run(async () => {
       setError("");
       try {
@@ -187,39 +373,46 @@ function SignIn({ onSignIn }: { onSignIn: (value: Session) => void }) {
   }
 
   return (
-    <main className="login">
-      <div className="login-panel">
-        <Brand />
-        <h1>Candidate reports</h1>
-        <p className="muted">Sign in to your Fabrikam workspace.</p>
-        <form onSubmit={signIn} className="form-stack">
-          <label>
-            Username
-            <input
-              name="username"
-              autoComplete="username"
-              spellCheck={false}
-              required
-              disabled={submission.busy}
-            />
-          </label>
-          <label>
-            Password
-            <input
-              name="password"
-              type="password"
-              autoComplete="current-password"
-              required
-              disabled={submission.busy}
-            />
-          </label>
-          <ErrorMessage>{error}</ErrorMessage>
-          <button className="primary" disabled={submission.busy}>
-            {submission.busy ? "Signing in…" : "Sign in"}
-          </button>
-        </form>
-      </div>
-    </main>
+    <LoginFrame>
+      <h2>Sign in</h2>
+      <p className="muted">Sign in to your Fabrikam workspace.</p>
+      <form
+        onSubmit={signIn}
+        className="form-stack"
+        noValidate
+        onChange={() => {
+          setError("");
+          setInvalid(undefined);
+        }}
+      >
+        <label>
+          Username
+          <input
+            name="username"
+            autoComplete="username"
+            spellCheck={false}
+            required
+            aria-invalid={invalid === "username" || undefined}
+            disabled={submission.busy}
+          />
+        </label>
+        <label>
+          Password
+          <input
+            name="password"
+            type="password"
+            autoComplete="current-password"
+            required
+            aria-invalid={invalid === "password" || undefined}
+            disabled={submission.busy}
+          />
+        </label>
+        <ErrorMessage>{error}</ErrorMessage>
+        <button className="primary" disabled={submission.busy}>
+          {submission.busy ? "Signing in…" : "Sign in"}
+        </button>
+      </form>
+    </LoginFrame>
   );
 }
 
@@ -270,41 +463,35 @@ export function PortalShell({
 
   if (account === undefined) {
     return (
-      <main className="login">
-        <div className="login-panel">
-          <Brand />
-          {error ? (
-            <ErrorMessage>{error}</ErrorMessage>
-          ) : (
-            <Loading>Opening your workspace…</Loading>
-          )}
-          {entra && error && <a href="/.auth/logout">Sign out of Microsoft</a>}
-          {error && (
-            <button
-              onClick={() => {
-                setError("");
-                setLoad(load + 1);
-              }}
-            >
-              Try again
-            </button>
-          )}
-        </div>
-      </main>
+      <LoginFrame>
+        {error ? (
+          <ErrorMessage>{error}</ErrorMessage>
+        ) : (
+          <Loading>Opening your workspace…</Loading>
+        )}
+        {entra && error && <a href="/.auth/logout">Sign out of Microsoft</a>}
+        {error && (
+          <button
+            onClick={() => {
+              setError("");
+              setLoad(load + 1);
+            }}
+          >
+            Try again
+          </button>
+        )}
+      </LoginFrame>
     );
   }
 
   if (account === null && entra)
     return (
-      <main className="login">
-        <div className="login-panel">
-          <Brand />
-          <h1>Sign in</h1>
-          <a className="button primary" href="/.auth/login/aad">
-            Sign in with Microsoft
-          </a>
-        </div>
-      </main>
+      <LoginFrame>
+        <h2>Sign in</h2>
+        <a className="button primary" href="/.auth/login/aad">
+          Sign in with Microsoft
+        </a>
+      </LoginFrame>
     );
   if (account === null) return <SignIn onSignIn={setAccount} />;
 
