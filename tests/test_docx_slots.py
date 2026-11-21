@@ -13,13 +13,14 @@ from fabrikam.contracts.extraction import (
 )
 from fabrikam.contracts.model import ModelRequest, ModelResponse
 from fabrikam.contracts.render import PositionValues
-from fabrikam.contracts.word import MappingReview, MappingValidationError
+from fabrikam.contracts.word import MappingReview, MappingValidationError, TextTarget
 from fabrikam.docx import (
     analyze_template,
     render_report,
     select_mapping_target,
     validate_approved_mapping,
 )
+from fabrikam.docx.package import Package
 
 from evals.template_cases import CASES, Layout, generate_template
 
@@ -493,3 +494,252 @@ async def test_inventory_cannot_map_authored_comments_in_a_table() -> None:
     assert review.mapping.fields[1].target is not None
     with pytest.raises(MappingValidationError, match="unresolved target"):
         validate_approved_mapping(source, review.mapping)
+
+
+@pytest.mark.parametrize("inventory", [False, True])
+async def test_comments_cell_protects_authored_notes_in_neighboring_cells(
+    inventory: bool,
+) -> None:
+    doc = Document()
+    doc.add_paragraph(
+        "Assignment: Sample assignment" if inventory else "Assignment: [TITLE]"
+    )
+    table = doc.add_table(rows=2 if inventory else 1, cols=2)
+    heading, notes = table.rows[0].cells
+    heading.paragraphs[0].style = "Heading 1"
+    heading.paragraphs[0].text = "Comments"
+    notes.paragraphs[0].add_run(
+        "Manager notes: Add your assessment here"
+        if inventory
+        else "Manager notes: [Add your assessment here]"
+    ).italic = True
+    if inventory:
+        table.cell(1, 0).text = "Private discussion"
+        table.cell(1, 1).text = "Keep this author guidance."
+    stream = BytesIO()
+    doc.save(stream)
+    source = stream.getvalue()
+
+    class CommentsExecutor:
+        def __init__(self, *, conflict: bool = False) -> None:
+            self.conflict = conflict
+
+        async def execute(self, request: ModelRequest) -> ModelResponse:
+            payload = json.loads(request.input_text)
+            if not inventory:
+                (slot,) = payload["slots"]
+                assert slot["marker"] == "[TITLE]"
+                return ModelResponse(
+                    output_json=json.dumps(
+                        {
+                            "fields": {
+                                slot["id"]: {
+                                    "label": "Assignment",
+                                    "description": "Position title",
+                                    "position": "job_title",
+                                }
+                            }
+                        }
+                    )
+                )
+            paragraphs = {p["text"]: p["id"] for p in payload["paragraphs"]}
+            table_id = next(
+                c["id"] for c in payload["containers"] if c["kind"] == "table"
+            )
+            assignment = {
+                "id": "assignment",
+                "label": "Assignment",
+                "description": "Position title",
+                "source": {"kind": "position", "key": "job_title"},
+                "candidates": [
+                    {"target": [paragraphs[doc.paragraphs[0].text], 12, 29]}
+                ],
+            }
+            fields = [assignment]
+            if self.conflict:
+                for field_id, note in (
+                    ("notes", notes.text),
+                    ("guidance", table.cell(1, 1).text),
+                ):
+                    fields.append(
+                        {
+                            "id": field_id,
+                            "label": field_id,
+                            "description": "Manager notes",
+                            "candidates": [
+                                {"target": [paragraphs[note], 0, len(note)]}
+                            ],
+                        }
+                    )
+            return ModelResponse(
+                output_json=json.dumps(
+                    {
+                        "fields": fields,
+                        "groups": [],
+                        "candidate_name_field_id": None,
+                        "protected_regions": [
+                            {
+                                "kind": "comments",
+                                "span_kind": "block",
+                                "span": [table_id, 2, 4],
+                            }
+                        ],
+                    }
+                )
+            )
+
+    if inventory:
+        blocked = await analyze_template(
+            source, executor=CommentsExecutor(conflict=True)
+        )
+        assert {
+            (i.field_id, i.code) for i in blocked.issues if i.severity == "blocking"
+        } == {("notes", "overlapping_targets"), ("guidance", "overlapping_targets")}
+        with pytest.raises(MappingValidationError, match="unresolved target"):
+            validate_approved_mapping(source, blocked.mapping)
+    review = await analyze_template(source, executor=CommentsExecutor())
+    validate_approved_mapping(source, review.mapping)
+    rendered = render_report(
+        source,
+        review.mapping,
+        PositionValues(job_title="Platform Lead", hiring_company="Example Hiring"),
+        ExtractionResult(is_cv=True, root=ResultItem(fields={}, groups={})),
+    )
+    reopened = Document(BytesIO(rendered.docx_bytes))
+    assert reopened.paragraphs[0].text == "Assignment: Platform Lead"
+    assert reopened.tables[0]._tbl.xml == table._tbl.xml
+
+    # Simulate a conflicting edit submitted with concrete locators at approval.
+    package = Package(source)
+    paragraph = next(p for p in package.paragraphs.values() if p.text == notes.text)
+    (assignment_field,) = review.mapping.fields
+    conflicting_target = TextTarget(
+        kind="text", paragraph=paragraph.path, start=0, end=len(paragraph.text)
+    )
+    conflict = review.mapping.model_copy(
+        update={
+            "fields": (
+                assignment_field.model_copy(update={"target": conflicting_target}),
+            )
+        }
+    )
+    with pytest.raises(MappingValidationError, match="overlaps protected Word content"):
+        validate_approved_mapping(source, conflict)
+
+
+@pytest.mark.parametrize(
+    "resolution",
+    ["populated", "missing", "unresolved", "fixed_identity", "alternate_identity"],
+)
+async def test_mixed_template_reviews_standalone_candidate_and_blank_tab(
+    resolution: str,
+) -> None:
+    doc = Document()
+    doc.add_paragraph("Candidate")
+    doc.add_paragraph().add_run("Sample Person").bold = True
+    doc.add_paragraph("Assignment: [TITLE]")
+    blank = doc.add_paragraph("Membership")
+    blank.add_run("\t").italic = True
+    blank.paragraph_format.tab_stops.add_tab_stop(1143000)
+    notice = doc.add_paragraph("Confidentiality: For internal review only.")
+    stream = BytesIO()
+    doc.save(stream)
+    source = stream.getvalue()
+
+    class MixedExecutor:
+        calls = 0
+
+        async def execute(self, request: ModelRequest) -> ModelResponse:
+            self.calls += 1
+            slots = {
+                slot["marker"]: slot for slot in json.loads(request.input_text)["slots"]
+            }
+            assert set(slots) == {
+                "[TITLE]",
+                "Sample Person",
+                "",
+                "For internal review only.",
+            }
+            identity = slots["Sample Person"]
+            membership = slots[""]
+            assert identity["sample"] and identity["context"] == "Candidate"
+            assert "Membership" in membership["context"]
+            fields = {
+                slots["[TITLE]"]["id"]: {
+                    "label": "Assignment",
+                    "description": "Position title",
+                    "position": "job_title",
+                },
+            }
+            fixed = [slots["For internal review only."]["id"]]
+            proposal = {"fields": fields, "fixed_samples": fixed}
+            if resolution == "alternate_identity":
+                fields[identity["id"]] = {
+                    "label": "Candidate",
+                    "description": "Full name",
+                    "alternatives": [membership["id"]],
+                }
+                proposal["candidate_name_slot"] = identity["id"]
+            elif resolution != "unresolved":
+                fields[membership["id"]] = {
+                    "label": "Membership",
+                    "description": "Professional affiliation",
+                }
+                if resolution == "fixed_identity":
+                    fixed.append(identity["id"])
+                else:
+                    fields[identity["id"]] = {
+                        "label": "Candidate",
+                        "description": "Full name",
+                    }
+                    proposal["candidate_name_slot"] = identity["id"]
+            return ModelResponse(output_json=json.dumps(proposal))
+
+    executor = MixedExecutor()
+    review = await analyze_template(source, executor=executor)
+    assert executor.calls == 1
+    if resolution == "alternate_identity":
+        blockers = [issue for issue in review.issues if issue.severity == "blocking"]
+        assert any(
+            issue.location == "Candidate" and not issue.choices for issue in blockers
+        )
+        with pytest.raises(MappingValidationError, match="unresolved target"):
+            validate_approved_mapping(source, review.mapping)
+        return
+    if resolution in ("unresolved", "fixed_identity"):
+        blockers = [issue for issue in review.issues if issue.severity == "blocking"]
+        assert len(blockers) == (2 if resolution == "unresolved" else 1)
+        assert any(issue.location == "Candidate" for issue in blockers)
+        with pytest.raises(MappingValidationError, match="unresolved target"):
+            validate_approved_mapping(source, review.mapping)
+        return
+    validate_approved_mapping(source, review.mapping)
+    fields = {
+        key: SupportedValue(
+            value=value, evidence=(TextEvidence(kind="text", page=1, quote=value),)
+        )
+        for key, value in (
+            {"candidate": "Alex Example", "membership": "Example Guild"}
+            if resolution == "populated"
+            else {}
+        ).items()
+    }
+    output = render_report(
+        source,
+        review.mapping,
+        PositionValues(job_title="Platform Lead", hiring_company="Example Hiring"),
+        ExtractionResult(is_cv=True, root=ResultItem(fields=fields, groups={})),
+    )
+    assert output.candidate_name == ("Alex Example" if fields else None)
+    reopened = Document(BytesIO(output.docx_bytes))
+    assert reopened.paragraphs[0]._p.xml == doc.paragraphs[0]._p.xml
+    assert reopened.paragraphs[1].text == ("Alex Example" if fields else "")
+    assert reopened.paragraphs[1].runs[0].bold
+    assert reopened.paragraphs[2].text == "Assignment: Platform Lead"
+    membership = reopened.paragraphs[3]
+    assert membership.text == (
+        "Membership\tExample Guild" if fields else "Membership\t"
+    )
+    assert membership.runs[1].italic
+    assert membership.paragraph_format.tab_stops[0].position == 1143000
+    assert reopened.paragraphs[4]._p.xml == notice._p.xml

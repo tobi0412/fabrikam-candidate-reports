@@ -226,8 +226,13 @@ def _is_heading(paragraph: Paragraph) -> bool:
 
 
 def blank_anchor(paragraph: Paragraph) -> InsertionAnchor | None:
-    if paragraph.visible.endswith("\t") and paragraph.text.rstrip().endswith(":"):
-        return "after_tab"
+    if paragraph.visible.endswith("\t"):
+        label = paragraph.visible.rstrip("\t").strip()
+        if paragraph.text.rstrip().endswith(":") or (
+            re.fullmatch(r"[^:\t\n.!?\[\]{}]+", label)
+            and any(char.isalpha() for char in label)
+        ):
+            return "after_tab"
     node = paragraph.element
     cell = node.getparent()
     left = cell.getprevious()
@@ -346,6 +351,25 @@ class Package:
                     ),
                 )
             )
+            cell = paragraph.element.getparent()
+            row = cell.getparent()
+            if cell.tag == W + "tc" and row is not None and row.tag == W + "tr":
+                first = path.children[-2] + 1
+                row_children = children(row)
+                if any(child.tag == W + "tc" for child in row_children[first:]):
+                    regions.append(
+                        ProtectedRegion(
+                            kind="comments",
+                            region=BlockTarget(
+                                kind="block",
+                                container=container.model_copy(
+                                    update={"children": path.children[:-2]}
+                                ),
+                                start=first,
+                                end=len(row_children),
+                            ),
+                        )
+                    )
         return tuple(regions)
 
     def resolve(self, path: ElementPath) -> Element:

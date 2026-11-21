@@ -25,7 +25,7 @@ from fabrikam.contracts.word import (
     TextTarget,
 )
 
-from .mapping import Placement, _intersects, make_review
+from .mapping import Placement, _contains, make_review
 from .package import Element, Package, W, children
 from .slots import analyze_slots
 
@@ -232,7 +232,11 @@ async def analyze_inventory(package: Package, executor: ModelExecutor) -> Mappin
             if proposed.span_kind == "text"
             else block(proposed.span)
         )
-        if not any(_intersects(existing.region, region) for existing in comments):
+        if not any(
+            isinstance(existing.region, BlockTarget)
+            and _contains(existing.region, region)
+            for existing in comments
+        ):
             protected.append(ProtectedRegion(kind=proposed.kind, region=region))
 
     return make_review(

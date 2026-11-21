@@ -55,6 +55,7 @@ _SAMPLE_PROMPT = """
 Slots marked sample contain authored text. Use them as fields if the text is an example
 of a candidate or Position value. List IDs for permanent boilerplate in fixed_samples
 instead of fields. Only use fixed_samples for wording that stays the same in every report.
+Map an example name beneath a standalone Candidate label as the root CV name with no alternatives.
 The review blocks approval for any slot left unclassified."""
 
 
@@ -87,6 +88,11 @@ class Slot:
     target: FieldTarget
     valid: bool
     sample: bool = False
+    candidate_label: str | None = None
+
+    @property
+    def context(self) -> str:
+        return self.candidate_label or self.paragraph.context
 
     @property
     def marker(self) -> str:
@@ -106,37 +112,55 @@ def _line(paragraph: Paragraph) -> BlockTarget:
     )
 
 
-def _sample_target(paragraph: Paragraph) -> TextTarget | None:
+def _candidate_label(package: Package, paragraph: Paragraph) -> str | None:
+    path = paragraph.path
+    previous = package.paragraphs.get(
+        (path.part, (*path.children[:-1], path.children[-1] - 1))
+    )
+    if previous is not None:
+        label = previous.visible.strip().removesuffix(":").rstrip()
+        if label.casefold() in {"candidate", "candidate name", "full name"}:
+            return label
+    return None
+
+
+def _sample_target(
+    package: Package, paragraph: Paragraph
+) -> tuple[TextTarget, str | None] | None:
     if heading_level(paragraph.element) is not None:
         return None
+    candidate_label = None
     match = _LABELED_VALUE.fullmatch(paragraph.visible)
     if match is not None and any(
         char.isalpha() for char in match[0][: match.start("value")]
     ):
         start = len(paragraph.visible[: match.start("value")].replace("\t", ""))
     else:
+        if not paragraph.text.strip():
+            return None
+        candidate_label = _candidate_label(package, paragraph)
         cell = paragraph.element.getparent()
         left = cell.getprevious()
-        if (
-            not paragraph.text.strip()
-            or cell.tag != W + "tc"
+        if not candidate_label and (
+            cell.tag != W + "tc"
             or left is None
             or left.tag != W + "tc"
             or not any(text.strip() for text in left.itertext(tag=W + "t"))
         ):
             return None
         start = len(paragraph.text) - len(paragraph.text.lstrip())
-    return TextTarget(
+    target = TextTarget(
         kind="text",
         paragraph=paragraph.path,
         start=start,
         end=len(paragraph.text.rstrip()),
     )
+    return target, candidate_label
 
 
 def _scan(package: Package, protected: list[ProtectedRegion]) -> list[Slot]:
     slots: list[Slot] = []
-    samples: list[tuple[Paragraph, TextTarget]] = []
+    samples: list[tuple[Paragraph, TextTarget, str | None]] = []
     comments = [
         item.region for item in protected if isinstance(item.region, BlockTarget)
     ]
@@ -161,9 +185,9 @@ def _scan(package: Package, protected: list[ProtectedRegion]) -> list[Slot]:
         if (
             anchor is None
             and not markers
-            and (sample := _sample_target(paragraph)) is not None
+            and (sample := _sample_target(package, paragraph)) is not None
         ):
-            samples.append((paragraph, sample))
+            samples.append((paragraph, *sample))
         for match in markers:
             target = TextTarget(
                 kind="text",
@@ -179,14 +203,22 @@ def _scan(package: Package, protected: list[ProtectedRegion]) -> list[Slot]:
                 valid = True
             slots.append(Slot(paragraph, target, valid))
     if slots:
-        for paragraph, target in samples:
+        for paragraph, target, candidate_label in samples:
             try:
                 package.text_target(target)
             except LocatorError:
                 valid = False
             else:
                 valid = True
-            slots.append(Slot(paragraph, target, valid, sample=True))
+            slots.append(
+                Slot(
+                    paragraph,
+                    target,
+                    valid,
+                    sample=True,
+                    candidate_label=candidate_label,
+                )
+            )
     return slots
 
 
@@ -262,7 +294,7 @@ async def analyze_slots(
         {
             "id": index,
             "marker": slot.marker,
-            "context": slot.paragraph.context,
+            "context": slot.context,
             "part": slot.target.paragraph.part,
             **({"sample": True} if slot.sample else {}),
         }
@@ -297,6 +329,7 @@ async def analyze_slots(
     fields_by_group: dict[str | None, list[Field]] = {None: []}
     used_slots: set[int] = set()
     used_ids: set[str] = set()
+    identity_slots = {index for index, slot in enumerate(slots) if slot.candidate_label}
     candidate_name = None
 
     def identifier(label: str, fallback: str) -> str:
@@ -318,6 +351,13 @@ async def analyze_slots(
 
     def add_field(index: int, item: SlotField, groups: tuple[RepeatGroup, ...]) -> None:
         nonlocal candidate_name
+        indexes = (index, *item.alternatives)
+        if identity_slots.intersection(indexes) and (
+            item.alternatives
+            or item.position is not None
+            or assignments.candidate_name_slot != index
+        ):
+            return
         label = item.label.strip() or "Field"
         field_id = identifier(item.key or label, "field")
         source = (
@@ -326,7 +366,6 @@ async def analyze_slots(
             else PositionSource(kind="position", key=item.position)
         )
         options = []
-        indexes = (index, *item.alternatives)
         for slot_id in indexes:
             slot = slot_at(slot_id)
             if slot_id in used_slots:
@@ -401,11 +440,17 @@ async def analyze_slots(
             raise MappingValidationError(
                 "The model used an invalid fixed sample location."
             )
+        if slot.candidate_label:
+            continue
         used_slots.add(index)
         protected.append(
             ProtectedRegion(kind="fixed_text", region=_line(slot.paragraph))
         )
-    if assignments.candidate_name_slot is not None and candidate_name is None:
+    if (
+        assignments.candidate_name_slot is not None
+        and assignments.candidate_name_slot not in identity_slots
+        and candidate_name is None
+    ):
         raise MappingValidationError(
             "The Candidate name must refer to a root CV field."
         )
@@ -414,9 +459,7 @@ async def analyze_slots(
         if index in used_slots:
             continue
         label = (
-            slot.paragraph.context
-            if slot.sample
-            else slot.marker.strip("[]{}_ ") or slot.paragraph.context
+            slot.context if slot.sample else slot.marker.strip("[]{}_ ") or slot.context
         )
         fields.append(
             Field(
@@ -436,7 +479,7 @@ async def analyze_slots(
                 message="The sample value needs review. Replace it with an explicit placeholder in Word and upload the template again.",
                 field_id=field_id,
                 group_id=None,
-                location=slot.paragraph.context,
+                location=slot.context,
                 choices=(),
             )
         elif not slot.valid:

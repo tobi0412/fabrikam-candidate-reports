@@ -141,7 +141,8 @@ Quoted literals and IDs are case-sensitive.
   into the paragraph's concatenated `w:t` text. A block range indexes full
   element children such as paragraphs or table rows. Both ranges are
   half-open, nonempty, and in bounds.
-- An insertion target locates the blank after a label and trailing tab or
+- An insertion target locates the blank after a label and trailing tab,
+  with an optional colon before the tab, or
   the first paragraph in a labeled empty table cell. The engine validates
   the anchor against the source paragraph and uses the neighboring run
   formatting. Saved text replacement targets remain valid.
@@ -149,8 +150,11 @@ Quoted literals and IDs are case-sensitive.
   resolves Word locators locally and sends slot IDs and context to the
   model. In mixed templates, it also offers sample text after a colon or
   tab label, or in a table cell beside a label, in paragraphs without
-  explicit slots. The model classifies each offered sample as a field or
-  as fixed wording. Unclassified or unsupported samples block approval.
+  explicit slots. It also offers the sample name in the paragraph
+  immediately after a standalone Candidate, Candidate name, or Full name
+  label. That sample requires a unique root CV name target. The model
+  classifies other samples as fields or fixed wording. Unclassified or
+  unsupported samples block approval.
   The review tells the Manager where to add an explicit placeholder before
   uploading the template again. Templates without explicit slots use the
   Word inventory to resolve model-proposed spans.
@@ -164,8 +168,11 @@ Quoted literals and IDs are case-sensitive.
   entire tables and nested content. Protection ends at a Word section
   break, the end of the container, or a sibling Word heading at the same
   or higher level. After an unstyled `Comments` heading, the next styled
-  heading or outline heading ends protection. Protected Comments belong
-  outside editable and repeated regions.
+  heading or outline heading ends protection. For a heading in a table
+  cell, protection also covers subsequent cells in the same row. The
+  inventory path retains proposed protected regions that extend beyond
+  the locally protected content. Protected Comments belong outside
+  editable and repeated regions.
 - The first engine supports ordinary text runs in body, table-cell,
   header, and footer paragraphs. Repeat complete paragraphs and table
   rows under one container, including nested blocks. Report a blocking
