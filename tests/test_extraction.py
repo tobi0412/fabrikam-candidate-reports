@@ -201,6 +201,9 @@ async def test_mapping_keys_are_listed_by_scope_on_both_mixed_document_calls() -
     assert text_prompt == image_prompt
     assert text_pages == "Available original PDF page IDs by kind: text=[1] image=[]"
     assert image_pages == "Available original PDF page IDs by kind: text=[1] image=[2]"
+    assert "Treat an application letter as a letter" in image_prompt
+    assert "Copy the organization name alone" in image_prompt
+    assert "transcribe the whole line exactly" in image_prompt
     assert (
         '$.root {"fields":{"person":null},"groups":{"engagements":[]}}'
         in image_call.system_prompt
