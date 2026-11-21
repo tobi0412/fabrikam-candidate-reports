@@ -234,6 +234,7 @@ secrets/
 
 # === Challenge Sensitive Documents & Uploads ===
 *.pdf
+!/evals/fixtures/synthetic-pdfs/*.pdf
 *.docx
 *.doc
 *.zip

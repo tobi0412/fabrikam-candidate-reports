@@ -1,4 +1,5 @@
-import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { execFileSync, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 
 const diffOptions = ["diff", "--cached", "--no-renames", "--no-ext-diff"];
@@ -23,6 +24,22 @@ function runDiff(options) {
   return { output: child.stdout, completion };
 }
 
+function approvedSyntheticPdf(path) {
+  const directory = "evals/fixtures/synthetic-pdfs/";
+  if (!path.startsWith(directory)) return false;
+  const name = path.slice(directory.length);
+  if (!/^[a-z0-9-]+\.pdf$/.test(name)) return false;
+
+  const manifest = execFileSync("git", ["show", `:${directory}SHA256SUMS`], {
+    encoding: "utf8",
+  });
+  const bytes = execFileSync("git", ["show", `:${path}`], {
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  return manifest.split("\n").includes(`${digest}  ${name}`);
+}
+
 function protectedPathReason(path) {
   const parts = path.toLowerCase().split("/");
   const name = parts.pop();
@@ -41,9 +58,10 @@ function protectedPathReason(path) {
   }
   if (
     documentExtensions.some((extension) => name.endsWith(extension)) &&
-    !path.startsWith("backend/tests/fixtures/")
+    !path.startsWith("backend/tests/fixtures/") &&
+    !approvedSyntheticPdf(path)
   ) {
-    return "documents or archives outside backend/tests/fixtures/";
+    return "documents or archives outside approved fixtures";
   }
 }
 

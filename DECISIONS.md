@@ -428,3 +428,8 @@ The opt-in runner builds synthetic PDFs in memory and uses a fixed synthetic v2 
 The runner defaults to refined two-stage and can run refined combined for comparison. Each option uses the same scorecards and quota. The runner starts each synthetic case without a saved selection.
 
 The combined and two-stage prompts distinguish standalone CV sections from career facts in application letters. A professional membership field requires an explicit affiliation in the CV. The value contains the organization name, and the citation shows the affiliation in context. A scan citation uses a numbered line when available. For other spans, the model estimates a bounding box.
+
+Use [the synthetic PDF fixture set](evals/fixtures/synthetic-pdfs/README.md) for
+manual portal uploads and comparison against expected classifications, CV fields,
+and evidence pages. Store these fictional documents under `evals/fixtures/` to
+keep the supplied candidate documents separate.
