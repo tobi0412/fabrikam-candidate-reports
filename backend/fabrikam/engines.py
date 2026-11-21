@@ -9,7 +9,12 @@ from fabrikam.contracts.extraction import (
 )
 from fabrikam.contracts.model import ModelExecutor
 from fabrikam.contracts.render import PositionValues, RenderedReport
-from fabrikam.contracts.word import MappingReview, MappingSummary, TemplateMapping
+from fabrikam.contracts.word import (
+    EditableFieldTargets,
+    MappingReview,
+    MappingSummary,
+    TemplateMapping,
+)
 from fabrikam.extraction import two_stage
 
 
@@ -21,12 +26,18 @@ class WordEngine(Protocol):
     def describe_mapping(
         self, docx_bytes: bytes, review: MappingReview
     ) -> MappingSummary: ...
+    def editable_targets(
+        self, docx_bytes: bytes, review: MappingReview
+    ) -> tuple[EditableFieldTargets, ...]: ...
     def select_mapping_target(
         self, docx_bytes: bytes, review: MappingReview, *, field_id: str, choice_id: str
     ) -> MappingReview: ...
     def validate_approved_mapping(
         self, docx_bytes: bytes, mapping: TemplateMapping
     ) -> None: ...
+    def render_mapping_preview(
+        self, docx_bytes: bytes, review: MappingReview
+    ) -> bytes: ...
     def build_extraction_request(
         self, template_version_id: str, mapping: TemplateMapping
     ) -> ExtractionRequest: ...

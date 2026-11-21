@@ -1,6 +1,7 @@
 """Validate mappings and project review choices against source coordinates."""
 
 import re
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
 from hashlib import sha256
@@ -9,6 +10,7 @@ from fabrikam.contracts.uploads import UploadFormatError
 from fabrikam.contracts.word import (
     BlockTarget,
     CVSource,
+    EditableFieldTargets,
     ElementPath,
     Field,
     FieldTarget,
@@ -138,6 +140,19 @@ class MappingCheck:
                 "The mapping has invalid field or group metadata."
             )
         self.fields = {field.id: (field, group) for field, group in owners}
+        self.required_targets = {
+            field.id: field.required_target
+            for field, _ in owners
+            if field.required_target is not None
+        }
+        self.protected_regions = (
+            *mapping.protected_regions,
+            *(
+                region
+                for region in package.comments_regions()
+                if region not in mapping.protected_regions
+            ),
+        )
         if mapping.candidate_name_field_id is not None and not any(
             field.id == mapping.candidate_name_field_id
             and isinstance(field.source, CVSource)
@@ -157,7 +172,10 @@ class MappingCheck:
                 location = self.context(group.block)
                 try:
                     self.package.block(group.block)
-                    if parent is not None and not _contains(parent.block, group.block):
+                    if parent is not None and (
+                        group.block == parent.block
+                        or not _contains(parent.block, group.block)
+                    ):
                         raise LocatorError(
                             "overlapping_targets",
                             "The repeat block must be inside its parent.",
@@ -176,7 +194,7 @@ class MappingCheck:
                 check_groups(group.groups, group)
 
         check_groups(self.mapping.groups)
-        for protected in self.mapping.protected_regions:
+        for protected in self.protected_regions:
             region = protected.region
             try:
                 if isinstance(region, BlockTarget):
@@ -204,6 +222,11 @@ class MappingCheck:
         field, owner = self.fields[field_id]
         target, removal = placement.target, placement.removable_block
         try:
+            if field.required_target is not None and target != field.required_target:
+                raise LocatorError(
+                    "target_not_found",
+                    "This field requires its original Word location.",
+                )
             paragraph = (
                 self.package.insertion_target(target)
                 if isinstance(target, InsertionTarget)
@@ -249,10 +272,18 @@ class MappingCheck:
                 )
             if any(
                 _intersects(protected.region, footprint)
-                for protected in self.mapping.protected_regions
+                for protected in self.protected_regions
             ):
                 raise LocatorError(
                     "overlapping_targets", "The field overlaps protected Word content."
+                )
+            if any(
+                other_id != field_id and _intersects(required, footprint)
+                for other_id, required in self.required_targets.items()
+            ):
+                raise LocatorError(
+                    "overlapping_targets",
+                    "The target overlaps a required Word location.",
                 )
         except LocatorError as error:
             return _issue(
@@ -480,55 +511,216 @@ def make_review(
     )
 
 
+def _saved_choices(review: MappingReview) -> dict[str, tuple[TargetChoice, ...]]:
+    return {
+        issue.field_id: issue.choices
+        for issue in review.issues
+        if issue.field_id is not None and issue.severity == "blocking" and issue.choices
+    }
+
+
+def _accepted(mapping: TemplateMapping) -> dict[str, Placement]:
+    return {
+        field.id: Placement(field.target, field.removable_block)
+        for field, _ in _fields(mapping)
+        if field.target is not None
+    }
+
+
+def _overlaps_accepted(
+    field_id: str, placement: Placement, accepted: dict[str, Placement]
+) -> bool:
+    return any(
+        other_id != field_id and _intersects(placement.footprint, other.footprint)
+        for other_id, other in accepted.items()
+    )
+
+
+def _editable_targets(
+    check: MappingCheck, review: MappingReview
+) -> tuple[EditableFieldTargets, ...]:
+    # Slot analysis also uses the mapping validator.
+    from .slots import Slot, _removable, _sample_target, _scan
+
+    if check.structure_issues():
+        return ()
+    package = check.package
+    slots = _scan(package, list(check.protected_regions))
+    if not slots:
+        for paragraph in package.paragraphs.values():
+            if (sample := _sample_target(package, paragraph)) is not None:
+                target, label = sample
+                slots.append(
+                    Slot(paragraph, target, True, sample=True, candidate_label=label)
+                )
+    marker_counts = Counter(
+        (slot.target.paragraph.part, slot.target.paragraph.children)
+        for slot in slots
+        if slot.valid and not slot.sample
+    )
+    saved = _saved_choices(review)
+    accepted = _accepted(review.mapping)
+    draft = sha256(review.model_dump_json().encode()).digest()
+    scopes: dict[str, str] = {}
+
+    def index_scopes(groups: tuple[RepeatGroup, ...], parent: tuple[str, ...]) -> None:
+        for group in groups:
+            path = (*parent, group.id.replace("_", " ").capitalize())
+            scopes[group.id] = " / ".join(path)
+            index_scopes(group.groups, path)
+
+    index_scopes(review.mapping.groups, ())
+
+    def choices_for(
+        field: Field, group: RepeatGroup | None
+    ) -> tuple[TargetChoice, ...]:
+        field_id = field.id
+        stored = saved.get(field_id, ())
+        candidates: list[TargetChoice] = []
+        seen: set[str] = set()
+        prefer_removal = field.removable_block is not None or any(
+            choice.removable_block is not None for choice in stored
+        )
+
+        def offer(placement: Placement, context: str) -> None:
+            if placement.target == field.target:
+                return
+            key = placement.target.model_dump_json()
+            if (
+                key in seen
+                or check.placement_issue(field_id, placement)
+                or _overlaps_accepted(field_id, placement, accepted)
+            ):
+                return
+            seen.add(key)
+            digest = sha256(draft + field_id.encode() + b"\0" + key.encode())
+            candidates.append(
+                TargetChoice(
+                    id=f"target-{digest.hexdigest()[:32]}",
+                    context=f"{scopes[group.id]} / {context}" if group else context,
+                    target=placement.target,
+                    removable_block=placement.removable_block,
+                )
+            )
+
+        for choice in stored:
+            offer(Placement(choice.target, choice.removable_block), choice.context)
+        if field.required_target is not None:
+            offer(
+                Placement(field.required_target, None),
+                check.context(field.required_target) or field.label,
+            )
+        for slot in slots:
+            if not slot.valid or (
+                slot.candidate_label
+                and field_id != review.mapping.candidate_name_field_id
+                and slot.target != field.required_target
+            ):
+                continue
+            context = slot.context
+            path = slot.target.paragraph
+            if not slot.sample and marker_counts[path.part, path.children] > 1:
+                context = f"{context} / {slot.marker}"
+            if prefer_removal:
+                removal = _removable(package, slot, slots)
+                offer(Placement(slot.target, removal), context)
+            offer(Placement(slot.target, None), context)
+
+        candidates.sort(
+            key=lambda choice: (
+                package.order[choice.target.paragraph.part],
+                choice.target.paragraph.children,
+                choice.target.start if isinstance(choice.target, TextTarget) else -1,
+            )
+        )
+        counts = Counter(choice.context for choice in candidates)
+        occurrences: Counter[str] = Counter()
+        for index, choice in enumerate(candidates):
+            if counts[choice.context] > 1:
+                occurrences[choice.context] += 1
+                candidates[index] = choice.model_copy(
+                    update={
+                        "context": f"{choice.context} ({occurrences[choice.context]})"
+                    }
+                )
+        return tuple(candidates)
+
+    return tuple(
+        EditableFieldTargets(field_id=field.id, choices=choices)
+        for field, group in check.fields.values()
+        if (choices := choices_for(field, group))
+    )
+
+
+def editable_targets(
+    docx_bytes: bytes, review: MappingReview
+) -> tuple[EditableFieldTargets, ...]:
+    """Offer locally validated choices for the current draft's fields."""
+    check = MappingCheck(_open_for_mapping(docx_bytes), review.mapping)
+    return _editable_targets(check, review)
+
+
 def select_mapping_target(
     docx_bytes: bytes, review: MappingReview, *, field_id: str, choice_id: str
 ) -> MappingReview:
     package = _open_for_mapping(docx_bytes)
     check = MappingCheck(package, review.mapping)
-    proposals = {
-        field.id: (Placement(field.target, field.removable_block),)
-        for field, _ in check.fields.values()
-        if field.target is not None
-    }
-    failures: dict[str, MappingIssue] = {}
-    selected: TargetChoice | None = None
-    for issue in review.issues:
-        if issue.field_id is None or issue.severity != "blocking":
-            continue
-        if issue.code != "ambiguous_target":
-            failures[issue.field_id] = issue
-            continue
-        if issue.field_id == field_id:
-            selected = next(
-                (choice for choice in issue.choices if choice.id == choice_id), None
-            )
-            if selected is not None:
-                proposals[field_id] = (
-                    Placement(selected.target, selected.removable_block),
-                )
-        else:
-            proposals[issue.field_id] = tuple(
-                Placement(choice.target, choice.removable_block)
-                for choice in issue.choices
-            )
-    if (
-        selected is None
-        or field_id not in check.fields
-        or check.fields[field_id][0].target is not None
-    ):
-        raise InvalidMappingChoice("The choice was not offered for this field.")
-    updated = make_review(package, review.mapping, proposals, failures)
-    if any(
-        issue.severity == "blocking"
-        and issue.field_id in proposals
-        and (
-            issue.field_id == field_id
-            or check.fields[issue.field_id][0].target is not None
+    accepted = _accepted(review.mapping)
+    saved = _saved_choices(review)
+    selected = next(
+        (
+            choice
+            for entry in _editable_targets(check, review)
+            if entry.field_id == field_id
+            for choice in entry.choices
+            if choice.id == choice_id
+        ),
+        None,
+    )
+    if selected is None and field_id in check.fields and not check.structure_issues():
+        # Accept IDs from saved reviews created before editable targets were exposed.
+        selected = next(
+            (choice for choice in saved.get(field_id, ()) if choice.id == choice_id),
+            None,
         )
-        for issue in updated.issues
+    if selected is None or selected.target == check.fields[field_id][0].target:
+        raise InvalidMappingChoice("The choice was not offered for this field.")
+    placement = Placement(selected.target, selected.removable_block)
+    if check.placement_issue(field_id, placement) or _overlaps_accepted(
+        field_id, placement, accepted
     ):
         raise InvalidMappingChoice("The choice conflicts with the saved Word mapping.")
-    return updated
+    accepted[field_id] = placement
+    proposals = {id_: (placement,) for id_, placement in accepted.items()}
+    failures: dict[str, MappingIssue] = {}
+    preserved: list[MappingIssue] = []
+    for issue in review.issues:
+        id_ = issue.field_id
+        if issue.severity != "blocking" or id_ == field_id:
+            continue
+        if id_ is None or id_ in accepted or id_ not in check.fields:
+            preserved.append(issue)
+            continue
+        if issue.code == "ambiguous_target":
+            for choice in issue.choices:
+                prior = Placement(choice.target, choice.removable_block)
+                if failure := check.placement_issue(id_, prior):
+                    failures[id_] = failure
+                elif _overlaps_accepted(id_, prior, accepted):
+                    failures[id_] = check.overlap_issue(id_, prior)
+                else:
+                    proposals[id_] = (*proposals.get(id_, ()), prior)
+        failures.setdefault(id_, issue)
+
+    updated = make_review(package, review.mapping, proposals, failures)
+    resulting = _accepted(updated.mapping)
+    if any(resulting.get(id_) != prior for id_, prior in accepted.items()):
+        raise InvalidMappingChoice("The choice conflicts with the saved Word mapping.")
+    issues = (
+        *updated.issues,
+        *(issue for issue in preserved if issue not in updated.issues),
+    )
+    return updated.model_copy(update={"issues": issues})
 
 
 def describe_mapping(docx_bytes: bytes, review: MappingReview) -> MappingSummary:
@@ -569,7 +761,7 @@ def describe_mapping(docx_bytes: bytes, review: MappingReview) -> MappingSummary
         groups=tuple(describe_group(group) for group in mapping.groups),
         protected_regions=tuple(
             ReviewRegion(kind=region.kind, context=describe_region(region.region))
-            for region in mapping.protected_regions
+            for region in check.protected_regions
         ),
         candidate_name_field_id=mapping.candidate_name_field_id,
     )

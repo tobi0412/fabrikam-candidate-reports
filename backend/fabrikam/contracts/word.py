@@ -62,6 +62,7 @@ class Field(ContractModel):
     source: Annotated[CVSource | PositionSource, PydanticField(discriminator="kind")]
     target: FieldTarget | None
     removable_block: BlockTarget | None
+    required_target: FieldTarget | None = None
 
 
 class RepeatGroup(ContractModel):
@@ -89,6 +90,11 @@ class TargetChoice(ContractModel):
     context: str
     target: FieldTarget
     removable_block: BlockTarget | None
+
+
+class EditableFieldTargets(ContractModel):
+    field_id: str
+    choices: tuple[TargetChoice, ...]
 
 
 class MappingIssue(ContractModel):
