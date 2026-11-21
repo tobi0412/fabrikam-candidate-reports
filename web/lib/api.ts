@@ -85,6 +85,46 @@ export async function remove(path: string, method: "POST" | "DELETE") {
   await send(path, { method });
 }
 
+const wordMediaType =
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+function attachmentFilename(header: string) {
+  const ascii = /(?:^|;)\s*filename\s*=\s*(?:"([^"]+)"|([^;]+))/i.exec(header);
+  const utf8 = /(?:^|;)\s*filename\*\s*=\s*UTF-8'[^']*'([^;]+)/i.exec(header);
+  let filename = ascii?.[1] ?? ascii?.[2];
+  if (utf8) {
+    try {
+      filename = decodeURIComponent(utf8[1].trim());
+    } catch {
+      // Use the fallback filename if the extended parameter is malformed.
+    }
+  }
+  const safe = filename?.split(/[\\/]/).pop()?.trim();
+  return safe && /\.docx$/i.test(safe) ? safe : "Fabrikam_Template_Preview.docx";
+}
+
+export async function downloadWordPreview(path: string, expectedRevision: number) {
+  const response = await send(path, {
+    method: "POST",
+    body: { expected_revision: expectedRevision },
+  });
+  if (response.headers.get("content-type")?.split(";")[0] !== wordMediaType) {
+    throw new PortalError(
+      response.status,
+      "invalid_preview",
+      "The preview did not return a Word document. Try downloading it again."
+    );
+  }
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = attachmentFilename(response.headers.get("content-disposition") ?? "");
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export function fileForm(file: File) {
   const data = new FormData();
   data.append("file", file);

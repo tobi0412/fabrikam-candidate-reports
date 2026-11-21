@@ -1,8 +1,10 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
+import { readFile } from "node:fs/promises";
 import type {
   Candidate,
   Position,
   Proposal,
+  ReviewField,
   Session,
   TemplateList,
 } from "../lib/contract";
@@ -512,17 +514,15 @@ test("a Manager resolves a mapping conflict, then activates and rolls back acros
   await expect(page.getByRole("link", { name: "Templates" })).toBeVisible();
   const confirm = page.getByRole("button", { name: "Confirm template" });
   await expect(confirm).toBeDisabled();
-  await page
-    .getByRole("listitem")
-    .filter({ hasText: "Qualifications" })
-    .getByRole("button", { name: "Use this location" })
-    .click();
-  await expect(page.getByText(/Another Manager saved/)).toBeVisible();
-  await page
-    .getByRole("listitem")
-    .filter({ hasText: "Career summary" })
-    .getByRole("button", { name: "Use this location" })
-    .click();
+  const saveMapping = page.getByRole("button", { name: "Save and check" });
+  await page.getByRole("radio", { name: "Qualifications" }).check();
+  await saveMapping.click();
+  await expect(candidateCard(page, review.filename).getByRole("alert")).toContainText(
+    "Another Manager saved"
+  );
+  await expect(saveMapping).toBeDisabled();
+  await page.getByRole("radio", { name: "Career summary" }).check();
+  await saveMapping.click();
   await expect(confirm).toBeEnabled();
   await confirm.click();
   const older = page
@@ -764,6 +764,8 @@ test("a Manager confirms position deletion and proposal cancellation in the port
   await expect(page).toHaveURL("/");
 
   await page.getByRole("link", { name: "Templates" }).click();
+  await expect(page.getByText(/Upload a new copy to start another analysis/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Retry analysis" })).toHaveCount(0);
   await page.getByRole("button", { name: "Cancel proposal" }).click();
   const cancellation = page.getByRole("dialog", { name: "Cancel proposal?" });
   await cancellation.getByRole("button", { name: "Keep proposal" }).click();
@@ -808,4 +810,357 @@ test("local sign-in and sign-out use the existing session route", async ({
   await expect(page.getByText(/No positions yet/)).toBeVisible();
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible();
+});
+
+test("a Manager recovers the same proposal, corrects its nested fields, and previews before confirming", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+
+  const review: Proposal = {
+    proposal_id: "saved-proposal",
+    filename: "recovery.docx",
+    revision: 0,
+    analysis_job_id: "original-analysis",
+    analysis_state: "failed",
+    next_attempt_at: null,
+    error_code: "model_call_failed",
+    review_state: "pending",
+    confirmed_version_id: null,
+    mapping: null,
+    issues: [],
+    can_retry_analysis: true,
+    editable_targets: [],
+  };
+  const data: TemplateList = {
+    proposals: [review],
+    active_version_id: "active",
+    versions: [
+      {
+        template_version_id: "active",
+        proposal_id: "older",
+        filename: "active.docx",
+        confirmed_at: created,
+        is_active: true,
+      },
+    ],
+  };
+  const kept: ReviewField = {
+    field_id: "title",
+    label: "Role title",
+    description: "The candidate's role title.",
+    source: { kind: "cv" },
+    target_context: "Role title row",
+    can_remove_line: false,
+  };
+  const corrected = {
+    ...kept,
+    field_id: "scope",
+    label: "Role scope",
+    description: "The candidate's responsibility.",
+  };
+  const scopeContext = "Role details table — Responsibilities and scope";
+  const longContext = `Other role wording ${"UnbrokenLabel".repeat(12)}`;
+  const writes: string[] = [];
+  let retryRequests = 0;
+  let recoveryAttempts = 0;
+  let previewRequests = 0;
+  let releaseResponse: (() => void) | undefined;
+  const waitToLoseResponse = new Promise<void>((resolve) => {
+    releaseResponse = resolve;
+  });
+  const resource = "/templates/saved-proposal";
+
+  await page.route("**/api/v1/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.replace("/api/v1", "");
+    if (path === "/session") return respond(route, account("Manager"));
+    if (path === "/templates" && request.method() === "GET")
+      return respond(route, data);
+    if (path === resource + "/retry-analysis") {
+      expect(request.method()).toBe("POST");
+      expect(request.postDataJSON()).toEqual({ expected_revision: 0 });
+      retryRequests++;
+      if (retryRequests === 1) {
+        recoveryAttempts++;
+        review.analysis_state = "queued";
+        review.analysis_job_id = "recovery-analysis";
+        review.can_retry_analysis = false;
+        review.error_code = null;
+        await waitToLoseResponse;
+        return route.abort();
+      }
+      return respond(route, review, 202);
+    }
+    if (path === resource + "/mapping") {
+      expect(request.method()).toBe("PATCH");
+      const resolvingBlocker = review.revision === 1;
+      expect(request.postDataJSON()).toEqual({
+        expected_revision: review.revision,
+        field_id: "scope",
+        choice_id: resolvingBlocker ? "scope-correct" : "scope-alternative",
+      });
+      expect(kept.target_context).toBe("Role title row");
+      writes.push("mapping");
+      corrected.target_context = resolvingBlocker ? scopeContext : longContext;
+      review.revision++;
+      review.issues = [];
+      review.editable_targets = [
+        {
+          field_id: "scope",
+          choices: [{ id: "scope-alternative", context: longContext }],
+        },
+      ];
+      return respond(route, review);
+    }
+    if (path === resource + "/preview") {
+      expect(request.method()).toBe("POST");
+      expect(request.postDataJSON()).toEqual({
+        expected_revision: review.revision,
+      });
+      previewRequests++;
+      if (previewRequests === 1) {
+        review.revision++;
+        return respond(
+          route,
+          {
+            code: "template_proposal_changed",
+            message: "Reload the current template review.",
+            current_revision: review.revision,
+          },
+          409
+        );
+      }
+      return route.fulfill({
+        contentType:
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers: {
+          "Content-Disposition":
+            "attachment; filename=\"Fabrikam_Template_Preview.docx\"; filename*=UTF-8''Fabrikam_%C3%89chantillon.docx",
+        },
+        body: Buffer.from("synthetic preview bytes"),
+      });
+    }
+    if (path === resource + "/confirm") {
+      expect(request.method()).toBe("POST");
+      expect(request.postDataJSON()).toEqual({ expected_revision: 4 });
+      writes.push("confirm");
+      const confirmed = {
+        template_version_id: "recovered-version",
+        proposal_id: review.proposal_id,
+        filename: review.filename,
+        confirmed_at: created,
+        is_active: false,
+      };
+      review.confirmed_version_id = confirmed.template_version_id;
+      review.review_state = "confirmed";
+      data.versions.unshift(confirmed);
+      return respond(route, confirmed);
+    }
+    if (path === "/templates/recovered-version/activate") {
+      expect(request.method()).toBe("POST");
+      writes.push("activate");
+      data.active_version_id = "recovered-version";
+      data.versions.forEach((item) => {
+        item.is_active = item.template_version_id === data.active_version_id;
+      });
+      return respond(route, data.versions[0]);
+    }
+    return route.abort();
+  });
+
+  await page.goto("/templates");
+  const card = candidateCard(page, review.filename);
+  const title = card.getByRole("heading", { name: review.filename });
+  const retry = card.getByRole("button", { name: "Retry analysis" });
+  const preview = card.getByRole("button", {
+    name: "Preview sample Word report",
+  });
+  const confirm = card.getByRole("button", { name: "Confirm template" });
+  await expect(retry).toBeEnabled();
+  await retry.evaluate((button) => {
+    if (!(button instanceof HTMLButtonElement))
+      throw new Error("Expected a button.");
+    button.click();
+    button.click();
+  });
+  await expect(card.getByText("Requesting analysis retry…")).toBeVisible();
+  await expect(retry).toBeDisabled();
+  await expect(title).toBeFocused();
+  await expect.poll(() => retryRequests).toBe(1);
+  releaseResponse?.();
+  await expect(card.getByRole("alert")).toContainText("Try again");
+  await retry.click();
+  await expect(card.getByText("Queued", { exact: true })).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  expect(retryRequests).toBe(2);
+  expect(recoveryAttempts).toBe(1);
+
+  review.analysis_state = "retry_wait";
+  review.next_attempt_at = created;
+  await expect(
+    card.getByText("Waiting to retry", { exact: true })
+  ).toBeVisible();
+  await expect(card.getByText(/Next attempt/)).toBeVisible();
+
+  review.analysis_state = "succeeded";
+  review.next_attempt_at = null;
+  review.review_state = "reviewable";
+  review.revision = 1;
+  review.mapping = {
+    fields: [],
+    groups: [
+      {
+        group_id: "experience",
+        context: "Experience sections",
+        fields: [],
+        groups: [
+          {
+            group_id: "roles",
+            context: "Role details",
+            fields: [kept, corrected],
+            groups: [],
+          },
+        ],
+      },
+    ],
+    protected_regions: [
+      { kind: "comments", context: "Authored comments stay in the report." },
+    ],
+    candidate_name_field_id: null,
+  };
+  review.issues = [
+    {
+      code: "unmapped_optional",
+      message: "An optional line may be removed.",
+      field_id: null,
+      group_id: null,
+      location: null,
+      severity: "warning",
+      choices: [],
+    },
+    {
+      code: "overlapping_targets",
+      message: "Role title and Role scope share the Role title row.",
+      field_id: "scope",
+      group_id: "roles",
+      location: "Role title row",
+      severity: "blocking",
+      choices: [],
+    },
+  ];
+  review.editable_targets = [
+    {
+      field_id: "scope",
+      choices: [
+        { id: "scope-correct", context: scopeContext },
+        { id: "scope-alternative", context: longContext },
+      ],
+    },
+  ];
+
+  await expect(
+    card.getByText("Experience sections › Role details", { exact: true })
+  ).toBeVisible();
+  await expect(
+    card.getByText("Role title and Role scope share the Role title row.")
+  ).toBeVisible();
+  await expect(
+    card.getByText("Blocks confirmation · Role scope")
+  ).toBeVisible();
+  await expect(card.locator(".issues .notice").first()).toContainText(
+    "Blocks confirmation"
+  );
+  await expect(preview).toBeDisabled();
+  await expect(confirm).toBeDisabled();
+  await card.getByRole("radio", { name: scopeContext }).check();
+  await expect(
+    page.locator("html").evaluate((html) => html.scrollWidth)
+  ).resolves.toBe(375);
+  const save = card.getByRole("button", { name: "Save and check" });
+  await save.focus();
+  await page.keyboard.press("Enter");
+  await expect(title).toBeFocused();
+  await expect(
+    card.getByText("Mapping correction saved and checked.")
+  ).toBeVisible();
+  await expect(preview).toBeEnabled();
+  expect(writes).toEqual(["mapping"]);
+
+  await page.reload();
+  await expect(card.getByText("Ready for review")).toBeVisible();
+  await card.getByText("Experience sections", { exact: true }).click();
+  await card.getByText("Role details", { exact: true }).click();
+  await expect(card.getByText("Role title row", { exact: true })).toBeVisible();
+  await expect(card.getByText(scopeContext, { exact: true })).toBeVisible();
+  await card
+    .getByText("Change location for Role scope", { exact: true })
+    .click();
+  await card.getByRole("radio", { name: longContext }).check();
+  await save.click();
+  await expect(
+    card.locator("dd.word-context").filter({ hasText: longContext })
+  ).toBeVisible();
+  await expect(card.getByText("Role title row", { exact: true })).toBeVisible();
+  await expect(
+    card.getByText("Authored comments stay in the report.")
+  ).toBeVisible();
+
+  await preview.click();
+  await expect(card.getByRole("alert")).toContainText("Another Manager saved");
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    preview.click(),
+  ]);
+  expect(download.suggestedFilename()).toBe("Fabrikam_Échantillon.docx");
+  expect(await readFile(await download.path(), "utf8")).toBe(
+    "synthetic preview bytes"
+  );
+  await expect(card.getByRole("alert")).toHaveCount(0);
+  expect(writes).toEqual(["mapping", "mapping"]);
+
+  await confirm.click();
+  await expect(card.getByText("Confirmed", { exact: true })).toBeVisible();
+  const versions = page.getByRole("region", { name: "Version history" });
+  const existing = versions
+    .getByRole("listitem")
+    .filter({ hasText: "active.docx" });
+  const recovered = versions
+    .getByRole("listitem")
+    .filter({ hasText: review.filename });
+  await expect(existing.getByText("Active", { exact: true })).toBeVisible();
+  expect(writes).toEqual(["mapping", "mapping", "confirm"]);
+  await recovered.getByRole("button", { name: "Activate" }).click();
+  await expect(recovered.getByText("Active", { exact: true })).toBeVisible();
+  expect(writes).toEqual(["mapping", "mapping", "confirm", "activate"]);
+});
+
+test("the Templates route does not expose Manager actions to a Consultant", async ({
+  page,
+}) => {
+  const templateRequests: string[] = [];
+  await page.route("**/api/v1/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/v1/session")
+      return respond(route, account("Consultant"));
+    templateRequests.push(path);
+    return route.abort();
+  });
+  await page.goto("/templates");
+  await expect(
+    page.getByText("A Manager account is required to manage templates.")
+  ).toBeVisible();
+  await expect(page.getByRole("link", { name: "Templates" })).toHaveCount(0);
+  for (const action of [
+    "Retry analysis",
+    "Save and check",
+    "Preview sample Word report",
+    "Confirm template",
+    "Activate",
+  ]) {
+    await expect(
+      page.getByRole("button", { name: action, exact: true })
+    ).toHaveCount(0);
+  }
+  expect(templateRequests).toEqual([]);
 });

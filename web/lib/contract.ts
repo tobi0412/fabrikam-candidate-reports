@@ -124,6 +124,8 @@ const summary = z.object({
   candidate_name_field_id: z.nullable(id),
 });
 
+const reviewChoice = z.object({ id, context: z.string() });
+
 export const proposal = z.object({
   proposal_id: id,
   filename: z.string(),
@@ -143,8 +145,12 @@ export const proposal = z.object({
       field_id: z.nullable(id),
       group_id: z.nullable(id),
       location: z.nullable(z.string()),
-      choices: z.array(z.object({ id, context: z.string() })),
+      choices: z.array(reviewChoice),
     })
+  ),
+  can_retry_analysis: z.optional(z.boolean()),
+  editable_targets: z.optional(
+    z.array(z.object({ field_id: id, choices: z.array(reviewChoice) }))
   ),
 });
 
@@ -170,4 +176,5 @@ export type Proposal = z.infer<typeof proposal>;
 export type TemplateList = z.infer<typeof templateList>;
 export type ReviewField = z.infer<typeof field>;
 export type ReviewGroup = z.infer<typeof group>;
+export type ReviewChoice = z.infer<typeof reviewChoice>;
 export type FileIssue = z.infer<typeof issue>;
