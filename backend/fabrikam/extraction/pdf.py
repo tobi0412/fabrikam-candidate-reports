@@ -80,15 +80,18 @@ def read_pages(pdf_bytes: bytes) -> DocumentPages:
                     matrix=pymupdf.Matrix(scale, scale), alpha=False, annots=False
                 )
                 images.append(ModelImage(page=number, png_bytes=pixmap.tobytes("png")))
-                image_lines[number] = _image_line_boxes(pixmap)
+                image_lines[number] = image_line_boxes(pixmap)
     return DocumentPages(text, tuple(images), image_lines)
 
 
-def _image_line_boxes(pixmap: pymupdf.Pixmap) -> tuple[PageBox, ...]:
+def image_line_boxes(
+    pixmap: pymupdf.Pixmap, *, page_height: int | None = None
+) -> tuple[PageBox, ...]:
     """Find separated rows of ink on the original page raster, without OCR."""
     gray = pymupdf.Pixmap(pymupdf.csGRAY, pixmap)
     samples = gray.samples
     width, height = gray.width, gray.height
+    max_line_height = (height if page_height is None else page_height) * 0.06
     rows = (
         samples[offset : offset + width].translate(_DARK_PIXELS)
         for offset in range(0, len(samples), gray.stride)
@@ -105,7 +108,7 @@ def _image_line_boxes(pixmap: pymupdf.Pixmap) -> tuple[PageBox, ...]:
             continue
         band = [(y, span) for y, span in run if span is not None]
         top, bottom = band[0][0], band[-1][0] + 1
-        if not 3 <= bottom - top <= height * 0.06:
+        if not 3 <= bottom - top <= max_line_height:
             continue
         left = min(span[0] for _, span in band)
         right = max(span[1] for _, span in band)

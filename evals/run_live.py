@@ -9,7 +9,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import asdict, dataclass, replace
 from time import monotonic
-from typing import NoReturn, Protocol
+from typing import Literal, NoReturn, Protocol
 
 from fabrikam.contracts.extraction import (
     ExtractionError,
@@ -24,6 +24,7 @@ from fabrikam.contracts.model import (
     ModelResponse,
 )
 from fabrikam.engines import default_pdf, default_word
+from fabrikam.extraction import two_stage
 from fabrikam.worker.__main__ import load_provider
 from fabrikam.worker.queue import BUDGET, WINDOW
 
@@ -33,6 +34,8 @@ from tests.fixtures.template_analysis import template_analysis_response
 _WINDOW_SECONDS = WINDOW.total_seconds()
 _MAX_ATTEMPTS = 3
 _CALL_TIMEOUT_SECONDS = 90
+
+type Extractor = Literal["production", "refined-two-stage"]
 
 
 class SyntheticCase(Protocol):
@@ -141,9 +144,15 @@ async def run_cases[CaseT: SyntheticCase](
     cases: Sequence[CaseT],
     score_case: Callable[[CaseT, ExtractionResult], dict[str, bool]],
     executor: LiveExecutor,
+    *,
+    extractor: Extractor = "production",
 ) -> int:
     request = await build_request()
-    pdf = default_pdf()
+    extract_cv = (
+        two_stage.extract_cv
+        if extractor == "refined-two-stage"
+        else default_pdf().extract_cv
+    )
     totals = {"passed": 0, "quality_failed": 0, "operational_error": 0}
     for case in cases:
         before = replace(executor.counts)
@@ -151,7 +160,7 @@ async def run_cases[CaseT: SyntheticCase](
         failed_check_codes: list[str] = []
         code = None
         try:
-            result = await pdf.extract_cv(
+            result = await extract_cv(
                 pdf_bytes(case.variant), request, executor=executor
             )
             checks = score_case(case, result)
@@ -206,6 +215,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     mode.add_argument("--list", action="store_true", help="list synthetic case IDs")
     mode.add_argument("--live", action="store_true", help="send requests to Azure")
     parser.add_argument("--case", action="append", help="select a case ID (repeatable)")
+    parser.add_argument(
+        "--extractor",
+        choices=("production", "refined-two-stage"),
+        default="production",
+        help="select the production extractor or the refined two-stage experiment",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -235,7 +250,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     logging.disable(logging.CRITICAL)
     try:
         return asyncio.run(
-            run_cases([by_id[case_id] for case_id in requested], score_case, executor)
+            run_cases(
+                [by_id[case_id] for case_id in requested],
+                score_case,
+                executor,
+                extractor=args.extractor,
+            )
         )
     except KeyboardInterrupt:
         _emit(event="error", code="interrupted", **asdict(executor.counts))

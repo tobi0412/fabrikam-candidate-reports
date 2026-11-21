@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import re
 from bisect import bisect_right
+from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import accumulate
 from json import dumps
@@ -82,18 +83,33 @@ class _SourceSelection(ContractModel):
     cv_regions: tuple[_Region, ...]
 
 
-class _RawResult(_SourceSelection):
+class _RawRoot(ContractModel):
     root: _RawItem
+
+
+class _RawResult(_SourceSelection, _RawRoot):
+    pass
 
 
 type _Scope = ExtractionRequest | RequestedGroup
 type _Position = tuple[int, float, float]
+type _MapImage = Callable[[ImageEvidence | _ImageLineEvidence], ImageEvidence | None]
 
 _evidence_adapter = TypeAdapter(_ModelEvidence)
 
 
-def model_response_schema() -> dict[str, JsonValue]:
-    schema = _SourceSelection.model_json_schema()
+def model_response_schema(*, include_selection: bool = True) -> dict[str, JsonValue]:
+    schema = (
+        _SourceSelection.model_json_schema()
+        if include_selection
+        else {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {},
+            "required": [],
+            "$defs": {},
+        }
+    )
     supported_value = _ModelValue.model_json_schema()
     schema["$defs"].update(supported_value.pop("$defs"))
     schema["$defs"]["SupportedValue"] = supported_value
@@ -169,29 +185,63 @@ def validate_result(
     request: ExtractionRequest,
     text: dict[int, str],
     image_lines: dict[int, tuple[PageBox, ...]],
+    *,
+    selection: _SourceSelection | None = None,
+    map_image: _MapImage | None = None,
 ) -> ExtractionResult:
     try:
-        draft = _RawResult.model_validate_json(output_json)
+        if selection is None:
+            draft = _RawResult.model_validate_json(output_json)
+            selection = draft
+        else:
+            draft = _RawRoot.model_validate_json(output_json)
     except ValidationError:
         raise ExtractionError("invalid_extraction_result") from None
 
-    if draft.is_cv != bool(draft.cv_regions):
-        raise ExtractionError("invalid_extraction_result")
-    if not draft.is_cv:
+    comparable_pages = _validate_selection(selection, text, image_lines)
+    if not selection.is_cv:
         return ExtractionResult(is_cv=False, root=ResultItem(fields={}, groups={}))
 
+    located = _locate_item(
+        draft.root,
+        request,
+        comparable_pages,
+        image_lines,
+        selection.cv_regions,
+        map_image,
+    )
+    return ExtractionResult(is_cv=True, root=_in_context(located))
+
+
+def parse_selection(
+    output_json: str, text: dict[int, str], image_lines: dict[int, tuple[PageBox, ...]]
+) -> _SourceSelection:
+    try:
+        selection = _SourceSelection.model_validate_json(output_json)
+    except ValidationError:
+        raise ExtractionError("invalid_extraction_result") from None
+    _validate_selection(selection, text, image_lines)
+    return selection
+
+
+def _validate_selection(
+    selection: _SourceSelection,
+    text: dict[int, str],
+    image_lines: dict[int, tuple[PageBox, ...]],
+) -> dict[int, _PageText]:
+    if selection.is_cv != bool(selection.cv_regions):
+        raise ExtractionError("invalid_extraction_result")
+    if not selection.is_cv:
+        return {}
     comparable_pages = {
         page: _PageText.from_lines(source) for page, source in text.items()
     }
     if any(
         not _valid_region(region, comparable_pages, image_lines)
-        for region in draft.cv_regions
+        for region in selection.cv_regions
     ):
         raise ExtractionError("invalid_extraction_result")
-    located = _locate_item(
-        draft.root, request, comparable_pages, image_lines, draft.cv_regions
-    )
-    return ExtractionResult(is_cv=True, root=_in_context(located))
+    return comparable_pages
 
 
 def _valid_bbox(box: PageBox) -> bool:
@@ -222,6 +272,7 @@ def _locate_item(
     text: dict[int, _PageText],
     image_lines: dict[int, tuple[PageBox, ...]],
     regions: tuple[_Region, ...],
+    map_image: _MapImage | None,
 ) -> _LocatedItem:
     if draft.fields.keys() - {field.id for field in scope.fields} or (
         draft.groups.keys() - {group.id for group in scope.groups}
@@ -230,13 +281,13 @@ def _locate_item(
     return _LocatedItem(
         fields={
             field.id: _locate_value(
-                draft.fields.get(field.id), text, image_lines, regions
+                draft.fields.get(field.id), text, image_lines, regions, map_image
             )
             for field in scope.fields
         },
         groups={
             group.id: tuple(
-                _locate_item(item, group, text, image_lines, regions)
+                _locate_item(item, group, text, image_lines, regions, map_image)
                 for item in draft.groups.get(group.id, ())
             )
             for group in scope.groups
@@ -249,6 +300,7 @@ def _locate_value(
     text: dict[int, _PageText],
     image_lines: dict[int, tuple[PageBox, ...]],
     regions: tuple[_Region, ...],
+    map_image: _MapImage | None,
 ) -> _LocatedValue | None:
     if draft is None or not (value := comparable_text(draft.value)):
         return None
@@ -259,7 +311,9 @@ def _locate_value(
             entry = _evidence_adapter.validate_json(dumps(raw), strict=True)
         except ValidationError:
             continue
-        located = _locate_evidence(entry, value_pattern, text, image_lines, regions)
+        located = _locate_evidence(
+            entry, value_pattern, text, image_lines, regions, map_image
+        )
         if located is not None:
             entries.append(located)
     if not entries:
@@ -273,6 +327,7 @@ def _locate_evidence(
     text: dict[int, _PageText],
     image_lines: dict[int, tuple[PageBox, ...]],
     regions: tuple[_Region, ...],
+    map_image: _MapImage | None,
 ) -> _LocatedEvidence | None:
     if isinstance(entry, (TextEvidence, _TextLineEvidence)):
         source = text.get(entry.page)
@@ -309,16 +364,12 @@ def _locate_evidence(
         )
         return _LocatedEvidence(entry, positions) if positions else None
 
-    if isinstance(entry, _ImageLineEvidence):
-        boxes = image_lines.get(entry.page, ())
-        if not 1 <= entry.line <= len(boxes):
-            return None
-        entry = ImageEvidence(
-            kind="image",
-            page=entry.page,
-            bbox=boxes[entry.line - 1],
-            transcription=entry.transcription,
-        )
+    if map_image is not None:
+        entry = map_image(entry)
+    elif isinstance(entry, _ImageLineEvidence):
+        entry = resolve_image_line(entry, image_lines.get(entry.page, ()))
+    if entry is None:
+        return None
 
     left, top, right, bottom = entry.bbox
     if (
@@ -335,6 +386,19 @@ def _locate_evidence(
     ):
         return _LocatedEvidence(entry, ((entry.page, top, left),))
     return None
+
+
+def resolve_image_line(
+    entry: _ImageLineEvidence, boxes: tuple[PageBox, ...]
+) -> ImageEvidence | None:
+    if not 1 <= entry.line <= len(boxes):
+        return None
+    return ImageEvidence(
+        kind="image",
+        page=entry.page,
+        bbox=boxes[entry.line - 1],
+        transcription=entry.transcription,
+    )
 
 
 def _within(

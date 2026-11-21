@@ -89,6 +89,8 @@ uv run --env-file .env python -m evals.run_live --live
 
 Use `--case cv --case letter` to run those two cases, or use `--list` in place of `--live` to list cases offline. Run one evaluation at a time while the application worker is idle if they share an Azure quota. Each output row contains the case ID, check counts, failed check names and call counts. Exit codes are 0 for a full pass, 1 for quality failures and 2 for operational or configuration errors.
 
+Pass `--extractor refined-two-stage` to evaluate separate CV classification and region selection followed by extraction with the refined mapping and citations. The default uses the production extractor. Both options use the same nine cases and scorecards.
+
 The original extractor passed five of nine synthetic cases in its first live run and six in a fresh comparison. The following measurements use the same nine documents and scorecards on the same Azure deployment. A case passes when all its checks pass.
 
 | Extractor                                                        | Cases passed | Checks passed | Azure calls | Azure tokens | Elapsed |

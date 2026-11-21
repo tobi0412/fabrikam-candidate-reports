@@ -82,8 +82,10 @@ def _item_schema(
     }
 
 
-def _response_schema(request: ExtractionRequest) -> dict[str, JsonValue]:
-    schema = model_response_schema()
+def _response_schema(
+    request: ExtractionRequest, *, include_selection: bool = True
+) -> dict[str, JsonValue]:
+    schema = model_response_schema(include_selection=include_selection)
     schema["properties"]["root"] = _item_schema(request.fields, request.groups)
     return schema
 
@@ -100,6 +102,10 @@ def _mapping_items(
         yield from _mapping_items(group, f"{path}.groups[{dumps(group.id)}][*]")
 
 
+_POPULATE_MAPPING = "Copy the keys verbatim. Replace nulls and populate arrays only with supported data."
+_MAPPED_KEYS_ONLY = "Never put unmapped observations in root, add keys, or move keys between item paths."
+
+
 async def extract_cv(
     pdf_bytes: bytes, request: ExtractionRequest, *, executor: ModelExecutor
 ) -> ExtractionResult:
@@ -110,9 +116,9 @@ async def extract_cv(
             _SYSTEM_PROMPT,
             "",
             "When is_cv is true, start from these JSON objects for root and each repeated item.",
-            "Copy the keys verbatim. Replace nulls and populate arrays only with supported data.",
+            _POPULATE_MAPPING,
             "Unmapped observations can inform is_cv and cv_regions only.",
-            "Never put unmapped observations in root, add keys, or move keys between item paths.",
+            _MAPPED_KEYS_ONLY,
             *_mapping_items(request),
         )
     )
