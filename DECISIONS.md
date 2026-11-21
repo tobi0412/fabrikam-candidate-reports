@@ -441,3 +441,7 @@ Use [the synthetic PDF fixture set](evals/fixtures/synthetic-pdfs/README.md) for
 manual portal uploads and comparison against expected classifications, CV fields,
 and evidence pages. Store these fictional documents under `evals/fixtures/` to
 keep the supplied candidate documents separate.
+
+### Live Word template evaluation
+
+Synthetic templates cover split runs, header and table fields, nested repeat groups, a blank value after a tab, and a dense document. The scorecards compare the approved Word spans, sources, and repeat scopes with independently authored expectations. Azure's reported usage measures tokens consumed. The mapper's review and approval results are recorded separately so successful model responses and safe but incomplete reviews are visible. If the basic model proposal fails, a separately labeled reference mapping isolates the live CV extraction and Word rendering control.
