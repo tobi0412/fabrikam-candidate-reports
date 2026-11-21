@@ -382,11 +382,22 @@ Template history displays confirmation dates. The portal labels activation of a 
 
 ### CV classification and extraction
 
-Use refined two-stage extraction in production. The first call decides whether the document contains a CV and selects its regions. The second receives only the selected content and the active template's mapped fields. Text line references resolve to source quotes. Scan citations resolve to original PDF coordinates. The validator rejects unknown or misplaced keys.
+Use refined two-stage extraction in production. The first model call decides whether the PDF contains a CV and identifies the pages or page regions that belong to it. If the decision is positive, a separate call extracts the fields requested by the active template from those regions. Text citations resolve to source quotes. Scan citations resolve to original PDF coordinates. The validator rejects unknown or misplaced fields.
 
-The nine-case synthetic evaluation compared the original combined extractor, the initial two-stage extractor, refined combined, and refined two-stage. The first two passed six cases each. The two refined paths passed all nine. Refined two-stage used 17,541 Azure tokens and 363 seconds. Refined combined used 24,840 tokens and 603 seconds. In a separate ten-PDF set, refined two-stage classified all ten correctly. Refined combined classified nine correctly and accepted a cover letter. Combined passed six cases end to end and two-stage passed five. After prompt refinement, the targeted reruns passed three of four and four of five cases, respectively. Both passed 15 of 19 checks on the scanned CV, with four citation checks still failing. [Live evaluation results](README.md#live-azure-extraction-evaluation)
+The original evaluation used nine fictional PDFs covering text CVs, scans, non-CVs, and mixed documents. A case passed when its CV decision, extracted fields, and source evidence met all expected checks.
 
-Save the selection before the extraction call so regeneration, rate-limit retries, and worker recovery can reuse it. Regeneration still extracts fields using the job's template snapshot. A replacement PDF has its own selection. Revisions with no saved selection are classified once when processed.
+| Variant | How it worked | Cases passed |
+| --- | --- | ---: |
+| Original combined | Decide whether the document contains a CV and extract fields in the same request. | 6/9 |
+| Initial two-stage | Classify and select CV regions first. Extract fields from the selected content in a separate request. | 6/9 |
+| Refined combined | Keep classification and extraction together. Add exact template field keys, original PDF page IDs, and numbered source references. | 9/9 |
+| Refined two-stage | Use the separate CV decision and apply the same field and citation refinements to the extraction request. | 9/9 |
+
+On the nine-PDF set, refined two-stage used 17,541 Azure tokens and took 363 seconds. Refined combined used 24,840 tokens and took 603 seconds. Elapsed time includes waiting for Azure quota.
+
+A separate set of ten fictional PDFs contained six CVs and four non-CVs. Refined two-stage classified all ten correctly and passed all checks on five cases. Refined combined passed six cases end to end and misclassified one cover letter as a CV. After the prompts were tightened to require explicit membership evidence and exclude career details in application letters, the rerun covered only the cases each variant had failed. Refined combined passed three of four. Refined two-stage passed four of five. Each variant still failed four source-citation checks on the scanned CV. [Live evaluation results](README.md#live-azure-extraction-evaluation)
+
+Save the validated CV decision and source regions before extraction. This lets regeneration, rate-limit retries, and worker recovery skip classification for the same PDF revision. Regeneration still extracts fields requested by the template version saved on the job. A replacement PDF requires its own decision. A revision without a saved decision is classified when processed.
 
 ### Live extraction evaluation
 
@@ -394,4 +405,4 @@ The opt-in runner builds synthetic PDFs in memory and uses a fixed synthetic v2 
 
 The runner defaults to refined two-stage and can run refined combined for comparison. Each option uses the same scorecards and quota. The runner starts each synthetic case without a saved selection.
 
-Both prompts distinguish standalone CV sections from career facts in application letters. A professional membership field requires an explicit affiliation in the CV. The value contains the organization name, and the citation shows the affiliation in context. Image citations use a numbered line when available, with a manually estimated box available for other spans.
+The combined and two-stage prompts distinguish standalone CV sections from career facts in application letters. A professional membership field requires an explicit affiliation in the CV. The value contains the organization name, and the citation shows the affiliation in context. A scan citation uses a numbered line when available. For other spans, the model estimates a bounding box.
