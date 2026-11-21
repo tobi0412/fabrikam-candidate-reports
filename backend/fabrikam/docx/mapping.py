@@ -540,19 +540,14 @@ def _editable_targets(
     check: MappingCheck, review: MappingReview
 ) -> tuple[EditableFieldTargets, ...]:
     # Slot analysis also uses the mapping validator.
-    from .slots import Slot, _removable, _sample_target, _scan
+    from .slots import _removable, _scan
 
     if check.structure_issues():
         return ()
     package = check.package
-    slots = _scan(package, list(check.protected_regions))
-    if not slots:
-        for paragraph in package.paragraphs.values():
-            if (sample := _sample_target(package, paragraph)) is not None:
-                target, label = sample
-                slots.append(
-                    Slot(paragraph, target, True, sample=True, candidate_label=label)
-                )
+    slots = _scan(
+        package, list(check.protected_regions), include_standalone_samples=True
+    )
     marker_counts = Counter(
         (slot.target.paragraph.part, slot.target.paragraph.children)
         for slot in slots
