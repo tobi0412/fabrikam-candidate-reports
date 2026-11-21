@@ -24,6 +24,8 @@ from fabrikam.contracts.word import (
     BlockTarget,
     CVSource,
     Field,
+    FieldTarget,
+    InsertionTarget,
     PositionSource,
     RepeatGroup,
     TemplateMapping,
@@ -31,7 +33,15 @@ from fabrikam.contracts.word import (
 )
 
 from .mapping import check_approved
-from .package import XML_SPACE, Element, Package, W, children, text_slices
+from .package import (
+    XML_SPACE,
+    Element,
+    Package,
+    W,
+    children,
+    insertion_run,
+    text_slices,
+)
 
 _PARAGRAPH_ID = "{http://schemas.microsoft.com/office/word/2010/wordml}paraId"
 _DRAWING_PROPERTIES = (
@@ -111,6 +121,17 @@ def _replace(paragraph: Element, target: TextTarget, value: str) -> None:
             item.node.set(XML_SPACE, "preserve")
 
 
+def _insert(paragraph: Element, target: InsertionTarget, value: str) -> None:
+    if value:
+        run = insertion_run(paragraph, target.anchor)
+        if run is None:
+            run = etree.SubElement(paragraph, W + "r")
+        text = etree.SubElement(run, W + "t")
+        text.text = value
+        if value != value.strip():
+            text.set(XML_SPACE, "preserve")
+
+
 def _remove(elements: tuple[Element, ...]) -> None:
     parent = elements[0].getparent()
     for element in elements:
@@ -139,7 +160,7 @@ class Renderer:
         result: ResultItem,
         node: Callable[[Element], Element],
     ) -> None:
-        edits: list[tuple[TextTarget, Element, str]] = []
+        edits: list[tuple[FieldTarget, Element, str]] = []
         for field in fields:
             target = field.target
             if target is None:
@@ -170,8 +191,14 @@ class Renderer:
                 )
             )
 
-        for target, paragraph, value in sorted(edits, key=lambda edit: -edit[0].start):
-            _replace(paragraph, target, value)
+        for target, paragraph, value in sorted(
+            edits,
+            key=lambda edit: -edit[0].start if isinstance(edit[0], TextTarget) else 1,
+        ):
+            if isinstance(target, InsertionTarget):
+                _insert(paragraph, target, value)
+            else:
+                _replace(paragraph, target, value)
 
         for group in groups:
             prototype = self._block(group.block)

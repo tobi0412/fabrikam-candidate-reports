@@ -94,6 +94,8 @@ Preserve the template’s Comments section as authored. If it contains a consult
 
 The previous template’s section stays empty, and the current template’s gray italic prompt remains available for the consultant to replace or clear in Word before sharing the report.
 
+The Word engine protects whole blocks after the Comments heading, including tables and nested content. The protection lasts until the next sibling heading at the same or higher outline level, a Word section break, or the end of the container. After an unstyled Comments heading, any sibling heading with a Word heading style or outline level ends the section.
+
 ### Q4 · Template interpretation and Word rendering
 
 **Decision**
@@ -103,6 +105,12 @@ Have the model propose a mapping for each uploaded template. A Manager reviews t
 **Consequence**
 
 New fields can enter the extraction request through a template change. Deterministic rendering preserves the source layout and formatting. Ambiguous or unsupported structures need to be surfaced at review and may prevent activation.
+
+The template analysis request assigns short integer IDs to Word paragraphs and block containers. The model returns spans using these IDs so it can describe more of the template within its output allowance. The worker resolves the IDs against that request's Word inventory and applies the same locator checks before saving a review. Stored mappings continue to use full Word paths.
+
+For templates with recognized placeholders or labeled blanks, the worker resolves Word targets locally and sends slot IDs and short context to the model. In a mixed template, the worker also offers sample values in paragraphs with a colon or tab label and in table cells beside a label. The model classifies each offered sample as a field or fixed wording. An unclassified or unsupported sample blocks approval and points the Manager to the content that needs an explicit placeholder. The worker computes repeat blocks from slot IDs, places fields in their deepest selected group, and protects Comments before approval. Templates with no explicit slots use the inventory path.
+
+An insertion target identifies a blank after a trailing tab or a labeled empty table cell. The worker validates the anchor against the original Word XML and fills it using the surrounding run formatting. An unavailable CV value leaves the blank in place unless the approved missing-value rule permits line removal. The Manager can select any valid insertion target offered for a field. Existing replacement mappings remain readable.
 
 ### Q5 · PDF extraction and evidence
 

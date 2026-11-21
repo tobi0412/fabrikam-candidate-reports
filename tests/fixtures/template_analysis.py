@@ -5,19 +5,19 @@ from typing import TypedDict, cast
 
 from fabrikam.contracts.model import ModelRequest, ModelResponse
 from fabrikam.contracts.word import (
-    BlockTarget,
     CVSource,
-    ElementPath,
+    PositionKey,
     PositionSource,
-    ProtectedRegion,
-    TextTarget,
 )
 from fabrikam.docx.analysis import (
     Proposal,
     ProposedField,
     ProposedGroup,
+    ProposedProtection,
     ProposedTarget,
+    Span,
 )
+from fabrikam.docx.slots import SlotField, SlotGroup, SlotProposal
 
 
 class _Path(TypedDict):
@@ -25,35 +25,61 @@ class _Path(TypedDict):
     children: list[int]
 
 
-class _Paragraph(TypedDict):
+class _Location(TypedDict):
+    id: int
     path: _Path
+
+
+class _Paragraph(_Location):
     text: str
 
 
-def _path(record: _Paragraph, *, trim: int = 0) -> ElementPath:
-    indexes = tuple(record["path"]["children"])
-    return ElementPath(
-        part=record["path"]["part"], children=indexes[:-trim] if trim else indexes
+class TemplateInventory(TypedDict):
+    containers: list[_Location]
+    paragraphs: list[_Paragraph]
+
+
+def template_inventory(request: ModelRequest) -> TemplateInventory:
+    return cast(TemplateInventory, json.loads(request.input_text))
+
+
+def _text(record: _Paragraph, start: int, end: int) -> Span:
+    return record["id"], start, end
+
+
+def _block(
+    containers: list[_Location], first: _Paragraph, last: _Paragraph, *, trim: int = 1
+) -> Span:
+    indexes = first["path"]["children"]
+    container = next(
+        record
+        for record in containers
+        if record["path"]["part"] == first["path"]["part"]
+        and record["path"]["children"] == indexes[:-trim]
     )
+    return container["id"], indexes[-trim], last["path"]["children"][-trim] + 1
 
 
-def _text(record: _Paragraph, start: int, end: int) -> TextTarget:
-    return TextTarget(kind="text", paragraph=_path(record), start=start, end=end)
-
-
-def _block(first: _Paragraph, last: _Paragraph, *, trim: int = 1) -> BlockTarget:
-    return BlockTarget(
-        kind="block",
-        container=_path(first, trim=trim),
-        start=first["path"]["children"][-trim],
-        end=last["path"]["children"][-trim] + 1,
+def template_target(
+    request: ModelRequest, token: str, *, removable: bool = False
+) -> ProposedTarget:
+    inventory = template_inventory(request)
+    paragraph = next(p for p in inventory["paragraphs"] if token in p["text"])
+    start = paragraph["text"].index(token)
+    return ProposedTarget(
+        target=_text(paragraph, start, start + len(token)),
+        removable_block=_block(inventory["containers"], paragraph, paragraph)
+        if removable
+        else None,
     )
 
 
 def template_analysis_proposal(request: ModelRequest) -> Proposal:
     """Build the proposal from the actual inventory of a shared synthetic template."""
     assert request.purpose == "template_analysis"
-    paragraphs = cast(list[_Paragraph], json.loads(request.input_text)["paragraphs"])
+    inventory = template_inventory(request)
+    paragraphs = inventory["paragraphs"]
+    containers = inventory["containers"]
 
     def find(text: str) -> _Paragraph:
         return next(paragraph for paragraph in paragraphs if text in paragraph["text"])
@@ -74,7 +100,7 @@ def template_analysis_proposal(request: ModelRequest) -> Proposal:
                 candidates.append(
                     ProposedTarget(
                         target=_text(paragraph, start, start + len(token)),
-                        removable_block=_block(paragraph, paragraph)
+                        removable_block=_block(containers, paragraph, paragraph)
                         if removable
                         else None,
                     )
@@ -129,12 +155,15 @@ def template_analysis_proposal(request: ModelRequest) -> Proposal:
     trim = 3 if len(role["path"]["children"]) > 2 else 1
     notice = find("Confidential for")
     comment_heading = find("Comments")
+    comment_container, comment_start, comment_end = _block(
+        containers, comment_heading, comment_heading
+    )
     return Proposal(
         fields=tuple(fields),
         groups=(
             ProposedGroup(
                 id="employment",
-                block=_block(employer, role, trim=trim),
+                block=_block(containers, employer, role, trim=trim),
                 fields=(
                     field(
                         "employer",
@@ -146,7 +175,7 @@ def template_analysis_proposal(request: ModelRequest) -> Proposal:
                 groups=(
                     ProposedGroup(
                         id="roles",
-                        block=_block(role, role, trim=trim),
+                        block=_block(containers, role, role, trim=trim),
                         groups=(),
                         fields=(
                             field(
@@ -168,7 +197,11 @@ def template_analysis_proposal(request: ModelRequest) -> Proposal:
         ),
         protected_regions=(
             *(
-                ProtectedRegion(kind="fixed_text", region=_text(p, 0, len(p["text"])))
+                ProposedProtection(
+                    kind="fixed_text",
+                    span_kind="text",
+                    span=_text(p, 0, len(p["text"])),
+                )
                 for text in (
                     "Candidate report",
                     "Career",
@@ -178,29 +211,116 @@ def template_analysis_proposal(request: ModelRequest) -> Proposal:
                 for p in paragraphs
                 if p["text"] == text
             ),
-            ProtectedRegion(
-                kind="fixed_text", region=_text(notice, 0, notice["text"].index("["))
-            ),
-            ProtectedRegion(
+            ProposedProtection(
                 kind="fixed_text",
-                region=_text(notice, len(notice["text"]) - 1, len(notice["text"])),
+                span_kind="text",
+                span=_text(notice, 0, notice["text"].index("[")),
             ),
-            ProtectedRegion(
+            ProposedProtection(
+                kind="fixed_text",
+                span_kind="text",
+                span=_text(notice, len(notice["text"]) - 1, len(notice["text"])),
+            ),
+            ProposedProtection(
                 kind="comments",
-                region=BlockTarget(
-                    kind="block",
-                    container=_path(comment_heading, trim=1),
-                    start=comment_heading["path"]["children"][-1],
-                    end=comment_heading["path"]["children"][-1] + 2,
-                ),
+                span_kind="block",
+                span=(comment_container, comment_start, comment_end + 1),
             ),
         ),
         candidate_name_field_id="candidate_name",
     )
 
 
+def _slot_response(request: ModelRequest) -> ModelResponse:
+    source = cast(list[dict[str, str | int]], json.loads(request.input_text)["slots"])
+    fields = {}
+
+    def find(marker: str) -> tuple[int, ...]:
+        return tuple(
+            cast(int, slot["id"]) for slot in source if slot["marker"] == marker
+        )
+
+    def assign(
+        marker: str,
+        key: str,
+        label: str,
+        description: str,
+        *,
+        position: PositionKey | None = None,
+        removable: bool = False,
+    ) -> int:
+        slot, *alternatives = find(marker)
+        fields[slot] = SlotField(
+            alternatives=tuple(alternatives),
+            key=key,
+            label=label,
+            description=description,
+            position=position,
+            remove_if_missing=removable,
+        )
+        return slot
+
+    candidate = assign("[NAME]", "candidate_name", "Candidate", "Full name on the CV")
+    assign(
+        "[TITLE]",
+        "assignment_title",
+        "Assignment",
+        "Title of this Position",
+        position="job_title",
+    )
+    assign(
+        "[COMPANY]",
+        "client_name",
+        "Confidential for",
+        "Company hiring for this Position",
+        position="hiring_company",
+    )
+    if find("[MEMBERSHIP]"):
+        assign(
+            "[MEMBERSHIP]",
+            "professional_membership",
+            "Membership",
+            "Name of the professional organization the candidate belongs to",
+        )
+    if find("[LOCATION]"):
+        assign(
+            "[LOCATION]",
+            "location",
+            "Location",
+            "Candidate's stated location",
+            removable=True,
+        )
+    employer = assign(
+        "[EMPLOYER]", "employer", "Employer", "Employer name for this career entry"
+    )
+    role = assign("[ROLE]", "title", "Role", "Title of this role at the employer")
+    dates = assign(
+        "[DATES]", "dates", "Dates", "Date range for this role as written in the CV"
+    )
+    return ModelResponse(
+        output_json=SlotProposal(
+            fields=fields,
+            groups=(
+                SlotGroup(
+                    label="employment",
+                    first_slot=employer,
+                    last_slot=dates,
+                    groups=(
+                        SlotGroup(label="roles", first_slot=role, last_slot=dates),
+                    ),
+                ),
+            ),
+            candidate_name_slot=candidate,
+        ).model_dump_json(exclude_defaults=True)
+    )
+
+
 def template_analysis_response(request: ModelRequest) -> ModelResponse:
     """Return a response suitable for the template-analysis branch of a stub provider."""
+    if "slots" in json.loads(request.input_text):
+        return _slot_response(request)
     return ModelResponse(
-        output_json=template_analysis_proposal(request).model_dump_json()
+        output_json=template_analysis_proposal(request).model_dump_json(
+            exclude_defaults=True
+        )
     )
