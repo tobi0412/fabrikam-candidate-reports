@@ -3,6 +3,7 @@ import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from itertools import groupby
 
 import pymupdf
 
@@ -16,6 +17,9 @@ pymupdf.TOOLS.mupdf_display_warnings(False)
 _CID_PLACEHOLDER = re.compile(r"\(?\bcid\s*:\s*\d+\)?", re.IGNORECASE)
 _SOFT_WRAP = re.compile(r"\u00ad[ \t]*\n[ \t]*")
 _MAX_IMAGE_SIDE = 1600
+_DARK_PIXELS = bytes(int(level < 192) for level in range(256))
+
+type PageBox = tuple[float, float, float, float]
 
 
 def normalize_text(text: str) -> str:
@@ -38,6 +42,7 @@ class TextBlock:
 class DocumentPages:
     text: dict[int, str]
     images: tuple[ModelImage, ...]
+    image_lines: dict[int, tuple[PageBox, ...]]
 
 
 @contextmanager
@@ -62,6 +67,7 @@ def validate_pdf_upload(pdf_bytes: bytes) -> None:
 def read_pages(pdf_bytes: bytes) -> DocumentPages:
     text: dict[int, str] = {}
     images: list[ModelImage] = []
+    image_lines: dict[int, tuple[PageBox, ...]] = {}
     with _open_pdf(pdf_bytes) as pdf:
         for number, page in enumerate(pdf, start=1):
             if page_text := _read_text(page):
@@ -74,7 +80,38 @@ def read_pages(pdf_bytes: bytes) -> DocumentPages:
                     matrix=pymupdf.Matrix(scale, scale), alpha=False, annots=False
                 )
                 images.append(ModelImage(page=number, png_bytes=pixmap.tobytes("png")))
-    return DocumentPages(text, tuple(images))
+                image_lines[number] = _image_line_boxes(pixmap)
+    return DocumentPages(text, tuple(images), image_lines)
+
+
+def _image_line_boxes(pixmap: pymupdf.Pixmap) -> tuple[PageBox, ...]:
+    """Find separated rows of ink on the original page raster, without OCR."""
+    gray = pymupdf.Pixmap(pymupdf.csGRAY, pixmap)
+    samples = gray.samples
+    width, height = gray.width, gray.height
+    rows = (
+        samples[offset : offset + width].translate(_DARK_PIXELS)
+        for offset in range(0, len(samples), gray.stride)
+    )
+    bounds = (
+        (row.find(b"\x01"), row.rfind(b"\x01") + 1) if row.count(b"\x01") >= 3 else None
+        for row in rows
+    )
+    boxes: list[PageBox] = []
+    for has_ink, run in groupby(
+        enumerate(bounds), key=lambda pair: pair[1] is not None
+    ):
+        if not has_ink:
+            continue
+        band = [(y, span) for y, span in run if span is not None]
+        top, bottom = band[0][0], band[-1][0] + 1
+        if not 3 <= bottom - top <= height * 0.06:
+            continue
+        left = min(span[0] for _, span in band)
+        right = max(span[1] for _, span in band)
+        boxes.append((left / width, top / height, right / width, bottom / height))
+    # Dense noise offers no useful line references and can inflate the prompt.
+    return tuple(boxes) if len(boxes) <= 64 else ()
 
 
 def _read_text(page: pymupdf.Page) -> str | None:

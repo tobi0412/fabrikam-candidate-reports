@@ -1,4 +1,5 @@
 import json
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from io import BytesIO
@@ -286,6 +287,99 @@ async def test_same_page_cv_region_excludes_letter_lines_and_crossing_quotes() -
     (entry,) = name.evidence
     assert isinstance(entry, TextEvidence)
     assert entry.quote == "Curriculum Vitae Alex Example"
+
+
+async def test_text_line_reference_grounds_only_the_selected_cv_lines() -> None:
+    raw = json.loads(cv_response("sparse").output_json)
+    raw["cv_regions"][0].update(first_line=3, last_line=5)
+    fields = raw["root"]["fields"]
+    fields["candidate_name"]["evidence"] = [
+        {"kind": "text_lines", "page": 1, "first_line": 1, "last_line": 2},
+        {"kind": "text_lines", "page": 1, "first_line": 2, "last_line": 4},
+        {"kind": "text_lines", "page": 1, "first_line": 4, "last_line": 4},
+        {"kind": "text_lines", "page": 1, "first_line": 4, "last_line": 6},
+    ]
+    fields["location"] = {
+        "value": "Berlin",
+        "evidence": [
+            {"kind": "text_lines", "page": 1, "first_line": 4, "last_line": 4}
+        ],
+    }
+    provider = ScriptedModelProvider(ModelResponse(output_json=json.dumps(raw)))
+    result = await extract_cv(
+        _simple_pdf("Berlin\nAlex Example\nCurriculum Vitae\nAlex Example\nEducation"),
+        _request(),
+        executor=_Executor(provider),
+    )
+    name = result.root.fields["candidate_name"]
+    assert name is not None
+    assert name.evidence == (TextEvidence(kind="text", page=1, quote="Alex Example"),)
+    assert result.root.fields["location"] is None
+
+
+async def test_scanned_line_reference_keeps_the_entire_role_in_original_coordinates() -> (
+    None
+):
+    raw = json.loads(cv_response("scan", phase="image").output_json)
+    role = raw["root"]["groups"]["employment"][0]["groups"]["roles"][1]
+    line = {
+        "kind": "image_line",
+        "page": 2,
+        "line": 1,
+        "transcription": "Lead Engineer, Mar 2023–Present",
+    }
+    for field in role["fields"].values():
+        field["evidence"] = [line, {**line, "line": 2}]
+    provider = ScriptedModelProvider(
+        cv_response("scan"), ModelResponse(output_json=json.dumps(raw))
+    )
+    result = await extract_cv(
+        pdf_bytes("scan"), _request(), executor=_Executor(provider)
+    )
+    _, image_call = provider.requests
+    assert re.search(r"PDF page 2.*image line 1", image_call.input_text, re.DOTALL)
+    role_result = result.root.groups["employment"][0].groups["roles"][1]
+    for key, value in (("title", "Lead Engineer"), ("dates", "Mar 2023–Present")):
+        supported = role_result.fields[key]
+        assert supported is not None
+        assert supported.value == value
+        (entry,) = supported.evidence
+        assert isinstance(entry, ImageEvidence)
+        assert entry.page == 2
+        assert entry.bbox == pytest.approx((0.06, 0.08, 0.34, 0.092), abs=0.01)
+
+
+async def test_scan_line_reference_requires_a_sent_page_cv_region_and_matching_text() -> (
+    None
+):
+    raw = json.loads(cv_response("combined-scan", phase="image").output_json)
+    raw["cv_regions"][0]["bbox"] = [0, 0.093, 1, 1]
+    line = {
+        "kind": "image_line",
+        "page": 2,
+        "line": 2,
+        "transcription": "Alex Example",
+    }
+    raw["root"]["fields"]["candidate_name"]["evidence"] = [
+        {**line, "page": 1},
+        {**line, "line": 1},
+        {**line, "transcription": "Curriculum Vitae"},
+        line,
+    ]
+    provider = ScriptedModelProvider(
+        cv_response("combined-scan"),
+        ModelResponse(output_json=json.dumps(raw)),
+    )
+    result = await extract_cv(
+        pdf_bytes("combined-scan"), _request(), executor=_Executor(provider)
+    )
+    name = result.root.fields["candidate_name"]
+    assert name is not None
+    (entry,) = name.evidence
+    assert isinstance(entry, ImageEvidence)
+    assert entry.page == 2
+    assert entry.bbox == pytest.approx((0.06, 0.098, 0.17, 0.11), abs=0.006)
+    assert entry.transcription == name.value
 
 
 async def test_image_evidence_box_must_fit_inside_the_cv_region() -> None:
