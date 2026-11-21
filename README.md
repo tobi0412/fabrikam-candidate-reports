@@ -89,7 +89,15 @@ uv run --env-file .env python -m evals.run_live --live
 
 Use `--case cv --case letter` to run those two cases, or use `--list` in place of `--live` to list cases offline. Run one evaluation at a time while the application worker is idle if they share an Azure quota. Each output row contains the case ID, check counts, failed check names and call counts. Exit codes are 0 for a full pass, 1 for quality failures and 2 for operational or configuration errors.
 
-The first live run passed all checks on five of nine cases. The cover letter, invoice, unverified document, CV with a missing field, and combined letter and CV passed. The standard and sparse CVs missed expected fields or their evidence. The two scan cases missed evidence checks. Azure completed all 11 extraction requests across the nine cases. These are single-run measurements on synthetic documents.
+The original extractor passed five of nine synthetic cases in its first live run and six in a fresh comparison. The following measurements use the same nine documents and scorecards on the same Azure deployment. A case passes when all its checks pass.
+
+| Extractor                                                        | Cases passed | Checks passed | Azure calls | Azure tokens | Elapsed |
+| ---------------------------------------------------------------- | -----------: | ------------: | ----------: | -----------: | ------: |
+| Original (`bd08997`)                                             |          6/9 |         59/63 |          11 |       20,184 |   604 s |
+| Separate classification and extraction (`61685e0`)               |          6/9 |         51/63 |          14 |       14,245 |   306 s |
+| Combined extraction with mapping and page references (`0b941bb`) |          9/9 |         63/63 |          11 |       24,840 |   603 s |
+
+The two-stage extractor rejected the standard CV before extracting its fields. The selected combined extractor correctly classified all nine documents. Its two focused repeats on the cover letter plus scanned CV scored 6/7 and 7/7. The missed check was the citation for the candidate's name. On the completed full run, 565 seconds went to quota reservations and 37 seconds to HTTP requests. An interrupted run is excluded from these totals.
 
 ## Decision log
 

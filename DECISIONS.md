@@ -378,6 +378,10 @@ The dashboard uses the Position summary list as its only Position read. The shor
 
 Template history displays confirmation dates. The portal labels activation of a version confirmed before the active version as rollback. Both actions call the same activation route and affect future jobs. Proposals use their review state because their payload has no upload timestamp. The mapping review shows the Word engine's warnings and blockers alongside CV and Position sources. Missing-field behavior stays in the approved Word mapping.
 
+### CV classification and extraction
+
+Keep the CV decision and mapped extraction together, with image fallback when needed. In the nine-document Azure comparison, a separate classification call rejected a verified CV before field extraction. The combined extractor gives the model the exact keys at each mapping path and the original page IDs for the text and images in that request. Text line references resolve to source quotes. Scan line references resolve to measured page coordinates. The validator continues to reject unknown or misplaced keys. [Live comparison and scan repeat results](README.md#live-azure-extraction-evaluation)
+
 ### Live extraction evaluation
 
 The opt-in runner builds synthetic PDFs in memory and uses a fixed synthetic v2 template mapping so each run asks Azure for the same fields. It scores the normalized result from the production extraction path, including the page and source of evidence. Template proposal generation and final Word rendering remain separate checks. The runner operates independently of the app database and uses its own rolling 9,000-token-per-minute reservation budget. It sends requests sequentially and permits up to two retries per request for rate limits. The scorecards run offline in the regular test suite.
