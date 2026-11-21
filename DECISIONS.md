@@ -417,6 +417,12 @@ After deleting the apps, bootstrap their credentials from the release secret
 store and install the Entra gateway before enabling external ingress. Database
 restores, schema migrations and directory assignments have separate lifecycles.
 
+Bootstrap receives the approved Entra client ID from the operator. Routine
+redeploys use the expected hosted registration or an explicit replacement ID.
+If installed gateway settings have drifted, the deployment keeps ingress
+private, reapplies the settings and reports failure. The operator verifies
+assignments before retrying. The environment disables application log export.
+
 ### Portal · Position activity and Word mapping review
 
 The dashboard uses the Position summary list as its only Position read. The shortlist count appears on Position detail, where the response includes Candidates. Report availability and the latest attempt are shown separately because a failed or pending attempt can coexist with a downloadable report.

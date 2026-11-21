@@ -13,6 +13,11 @@ resource environment 'Microsoft.App/managedEnvironments@2025-01-01' = {
   name: environmentName
   location: location
   properties: {
+    // Azure CLI sends null destinations for --logs-destination none.
+    appLogsConfiguration: {
+      destination: null
+      logAnalyticsConfiguration: null
+    }
     workloadProfiles: [
       {
         name: 'Consumption'

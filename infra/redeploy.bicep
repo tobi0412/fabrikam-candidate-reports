@@ -4,6 +4,8 @@ targetScope = 'resourceGroup'
 param webImage string?
 @description('Optional backend image reference, pinned by digest. Used by the API and worker.')
 param backendImage string?
+@description('Approved Entra app registration ID. Override when replacing the hosted registration.')
+param entraClientId string = 'a0de32a9-ac53-4935-9b61-36f31f54bb7c'
 
 resource portal 'Microsoft.App/containerApps@2025-01-01' existing = {
   name: 'fabrikam-portal'
@@ -29,7 +31,7 @@ module apps 'apps.bicep' = {
     registryPullIdentityId: pullIdentity.id
     webImage: webImage ?? currentWeb.image!
     backendImage: backendImage ?? currentWorker.image!
-    entraClientId: 'a0de32a9-ac53-4935-9b61-36f31f54bb7c'
+    entraClientId: entraClientId
     entraClientSecret: first(filter(portal.listSecrets().value, s => s.name == 'entra-login-secret'))!.value!
     databaseUrl: first(filter(portal.listSecrets().value, s => s.name == 'database-url'))!.value!
     modelApiKey: first(filter(worker.listSecrets().value, s => s.name == 'model-credential'))!.value!

@@ -29,7 +29,7 @@ resource appEnvironment 'Microsoft.App/managedEnvironments@2025-01-01' existing 
 
 var issuer = uri(environment().authentication.loginEndpoint, '/${tenant().tenantId}/v2.0')
 module authCheck 'portal-auth-ready.bicep' = if (!bootstrap) {
-  name: 'verify-portal-auth'
+  name: 'auth-${uniqueString(deployment().name, portalName)}'
   params: {
     portalName: portalName
     clientId: entraClientId
@@ -71,12 +71,12 @@ resource portal 'Microsoft.App/containerApps@2025-01-01' = {
     workloadProfileName: 'Consumption'
     configuration: {
       activeRevisionsMode: 'Single'
-      ingress: (bootstrap || authCheck!.outputs.ready) ? {
-        external: !bootstrap
+      ingress: {
+        external: bootstrap ? false : authCheck!.outputs.ready
         allowInsecure: false
         targetPort: 3000
         transport: 'auto'
-      } : null
+      }
       registries: [registry]
       identitySettings: [
         {
@@ -233,4 +233,6 @@ resource worker 'Microsoft.App/containerApps@2025-01-01' = {
   }
 }
 
-output portalOrigin string = bootstrap ? '' : 'https://${portalName}.${appEnvironment.properties.defaultDomain}'
+output portalOrigin string = bootstrap ? '' : (authCheck!.outputs.ready
+  ? 'https://${portalName}.${appEnvironment.properties.defaultDomain}'
+  : fail('The portal was kept private while its Entra settings were reapplied. Verify the registration and assigned roles, then rerun the deployment.'))

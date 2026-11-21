@@ -20,6 +20,12 @@ are prerequisites and stay outside the application deployment. To release new co
 Linux AMD64 images, apply any new database migrations, and append
 `--parameters webImage="$WEB_IMAGE" backendImage="$BACKEND_IMAGE"` using the new registry digests.
 
+If the hosted Entra registration has been replaced, pass its approved client ID with
+`--parameters entraClientId="$PORTAL_ENTRA_CLIENT_ID"` on each redeploy. If the gateway
+check detects a mismatch, the portal stays private while the template reapplies its
+auth settings. The command reports failure. Verify the registration, assignment
+requirement and role assignments, then rerun the same command to enable public ingress. If the gateway configuration was deleted entirely, use the private bootstrap step to recreate it with the release credentials first.
+
 ### Rebuild after resources have been removed
 
 Use the following order for the same hosted evaluation. Keep the published images, registry pull
@@ -32,8 +38,8 @@ export AZURE_RG=rg-microapp ACA_ENVIRONMENT=fabrikam-env POSTGRES_NAME=fabrikam-
 ```
 
 1. If the environment or database needs rebuilding, supply `POSTGRES_ADMIN_PASSWORD` from the release secret store. Use the existing administrator password when retaining a server. Run `az deployment group create -g rg-microapp --parameters infra/hosted-foundation.bicepparam -o none`. The environment is in East US and PostgreSQL is in Central US. A new server starts with an empty database. Restore a backup to recover existing reports.
-2. Create the application database login and run migrations as described below for a new database. Supply its hosted TLS connection string as `DATABASE_URL`. Use the backend image pinned in `infra/hosted-bootstrap.bicepparam` to migrate a clean database.
-3. Verify the Entra Web redirect URI against the environment’s current default domain. Supply `PORTAL_ENTRA_CLIENT_SECRET`, `AZURE_OPENAI_ENDPOINT` and `AZURE_OPENAI_DEPLOYMENT` in the release shell. Optionally supply `AZURE_OPENAI_API_KEY`, or set the worker secret `model-credential` and restart its active revision later.
+2. For a new database, continue at the migration-runner firewall step below. The hosted foundation already provisioned both regions. Create the application login and run migrations. Supply its hosted TLS connection string as `DATABASE_URL`. Use the backend image pinned in `infra/hosted-bootstrap.bicepparam` to migrate a clean database.
+3. Verify the Entra Web redirect URI against the environment’s current default domain. Supply the approved `PORTAL_ENTRA_CLIENT_ID`, its matching `PORTAL_ENTRA_CLIENT_SECRET`, `AZURE_OPENAI_ENDPOINT` and `AZURE_OPENAI_DEPLOYMENT` in the release shell. Optionally supply `AZURE_OPENAI_API_KEY`, or set the worker secret `model-credential` and restart its active revision later.
 4. Recreate the apps with private ingress using `az deployment group create -g rg-microapp --parameters infra/hosted-bootstrap.bicepparam -o none`. This first-install step sets application secrets from the environment. Use the redeploy command above for subsequent updates.
 5. Run `az deployment group create -g rg-microapp --template-file infra/hosted-egress.bicep -o none` to allowlist the new app egress addresses on PostgreSQL. On an existing firewall, review obsolete rules after connectivity has been verified.
 6. Run the redeploy command above to enable public HTTPS and print the URL. Follow the hosted verification steps below.
@@ -146,12 +152,16 @@ the migration repairs the download pointers. Start the upgraded processes
 together after migration. Existing queued jobs keep their saved template and
 CV revision. Historical artifacts stay in PostgreSQL.
 
-On the first release, deploy the foundation. The PostgreSQL firewall starts with no allowlist entries. Set `RELEASE_IP` to the public IPv4 address of your authorized migration runner. Add a temporary rule for that address. Use the same temporary rule for migrations on later releases.
+For a fresh installation outside the hosted evaluation, deploy the foundation. The PostgreSQL firewall starts with no allowlist entries. Set `RELEASE_IP` to the public IPv4 address of your authorized migration runner. Add a temporary rule for that address. Use the same temporary rule for migrations on later releases.
 
 ```bash
 az deployment group create --resource-group "$AZURE_RG" \
   --parameters infra/foundation.bicepparam --output none
+```
 
+After the foundation exists, allow the migration runner.
+
+```bash
 postgres_host=$(az postgres flexible-server show --resource-group "$AZURE_RG" \
   --name "$POSTGRES_NAME" --query fullyQualifiedDomainName -o tsv)
 az postgres flexible-server firewall-rule create --resource-group "$AZURE_RG" \
@@ -231,7 +241,7 @@ Check the current outbound IPs again after the rollout. Add any new addresses an
 
 ### Verify the hosted release
 
-1. Open the portal over HTTPS. Confirm the gateway redirects a signed-out browser to Microsoft. Sign in with a Manager and a Consultant in separate browser sessions. Confirm each role via `GET /api/v1/session`, and verify that Sign out ends the gateway session. An unassigned user must be denied.
+1. After a cold start, wait for the API to answer through the portal proxy. A successful web page load alone only verifies Next.js. Open the portal over HTTPS. Confirm the gateway redirects a signed-out browser to Microsoft. Sign in with a Manager and a Consultant in separate browser sessions. Confirm each role via `GET /api/v1/session`, and verify that Sign out ends the gateway session. An unassigned user must be denied.
 2. Verify that a Consultant gets HTTP 403 from `GET /api/v1/templates`. Verify that a request to change state with a mismatched `Origin` gets HTTP 403.
 3. As the Manager, upload a synthetic Word template, review the proposal, confirm the mapping, and activate the version.
 4. As the Consultant, create a synthetic Position, upload a synthetic PDF, and wait for the job to succeed. Download the Word report. Open it and check the synthetic candidate values, assignment title, and saved formatting.
