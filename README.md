@@ -81,26 +81,7 @@ The release runbook covers local image builds and smoke tests, database migratio
 
 ### Live Azure extraction evaluation
 
-From the repository root, run the nine synthetic cases against the deployment configured in your local `.env`:
-
-```sh
-uv run --env-file .env python -m evals.run_live --live
-```
-
-Use `--case cv --case letter` to run those two cases, or use `--list` in place of `--live` to list cases offline. Run one evaluation at a time while the application worker is idle if they share an Azure quota. Each output row contains the case ID, check counts, failed check names and call counts. Exit codes are 0 for a full pass, 1 for quality failures and 2 for operational or configuration errors.
-
-The default evaluates the production refined two-stage extractor. Pass `--extractor refined-combined` to compare combined classification and extraction on the same nine cases and scorecards.
-
-The original extractor passed five of nine synthetic cases in its first live run and six in a fresh comparison. The following measurements use the same nine documents and scorecards on the same Azure deployment. A case passes when all its checks pass.
-
-| Extractor                                                        | Cases passed | Checks passed | Azure calls | Azure tokens | Elapsed |
-| ---------------------------------------------------------------- | -----------: | ------------: | ----------: | -----------: | ------: |
-| Original (`bd08997`)                                             |          6/9 |         59/63 |          11 |       20,184 |   604 s |
-| Separate classification and extraction (`61685e0`)               |          6/9 |         51/63 |          14 |       14,245 |   306 s |
-| Combined extraction with mapping and page references (`0b941bb`) |          9/9 |         63/63 |          11 |       24,840 |   603 s |
-| Refined two-stage extraction (`156479e`)                         |          9/9 |         63/63 |          15 |       17,541 |   363 s |
-
-The initial two-stage extractor rejected the standard CV. Refined two-stage passed that case and correctly classified all ten documents in a separate synthetic set. Refined combined classified nine of ten correctly. On that set, combined passed six cases end to end and two-stage passed five. After tightening the prompts, two-stage passed four of its five previously failing cases. Four citation checks still failed on the scanned CV. Report regeneration reuses the saved CV decision and regions for the same PDF revision.
+Run the synthetic extraction suite against Azure and compare classification, field accuracy, and citations. [Commands, scorecards, and measured results](evals/README.md)
 
 ## Decision log
 
