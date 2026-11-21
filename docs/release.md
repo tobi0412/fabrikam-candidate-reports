@@ -64,18 +64,13 @@ Azure Container Apps requires Linux AMD64 images. Use an AMD64 builder or enable
 
 ## Run against local PostgreSQL
 
-Keep the same `LOCAL_DB_PASSWORD` for the lifetime of the Compose database volume. The hex value can be embedded in the local connection URI. Run the migration before starting the API and worker.
+Set `LOCAL_DB_PASSWORD` and both sets of portal credentials as described in [Local setup](../README.md#start-with-docker-compose). Start Compose with the images built in the previous step.
 
 ```bash
-export LOCAL_DB_PASSWORD=$(openssl rand -hex 24)
-docker compose up -d --wait db
-docker compose run --rm api python -m fabrikam.migrations
-docker compose run --rm api python -m fabrikam.accounts demo-manager Manager
-docker compose run --rm api python -m fabrikam.accounts demo-consultant Consultant
-docker compose up -d web
+docker compose up -d --no-build web
 ```
 
-Enter the synthetic account passwords at the prompts. Export `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`, and `AZURE_OPENAI_API_KEY` through your secret manager to try generation with the provisioned model. Start the worker with `docker compose up -d worker`. For automated generation checks, use the integration suite with its injected model provider and dedicated PostgreSQL database.
+Compose runs migrations and provisions the synthetic accounts before it starts the API. Set `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`, and `AZURE_OPENAI_API_KEY` through your secret manager to try generation with the provisioned model. Start the worker with `docker compose up -d --no-build worker`. For automated generation checks, use the integration suite with its injected model provider and dedicated PostgreSQL database.
 
 Open `http://localhost:3000` and sign in with both roles. Check that `GET /api/v1/session` through the same origin returns HTTP 401 without a session. Verify that the Consultant receives HTTP 403 from `GET /api/v1/templates` and that the Manager can open the template list. Run `docker compose ps` to check that the worker stays up and the API and database have no published host ports. Stop these services with `docker compose down`. The PostgreSQL volume retains the accounts and test data.
 
@@ -83,14 +78,14 @@ Open `http://localhost:3000` and sign in with both roles. Check that `GET /api/v
 
 Use Bash, Azure CLI, Docker, and `psql`. Use an authorized resource group in the target Azure subscription. Set the following environment variables before deploying.
 
-| Variables                                                         | Values                                                                                                             |
-| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `AZURE_RG`, `AZURE_REGION`                                        | Target resource group and region. Use the Container Apps environment region for the apps. The hosted foundation sets the PostgreSQL region separately.                                 |
-| `ACA_ENVIRONMENT`, `PORTAL_NAME`, `WORKER_NAME`                   | Consumption environment name and two distinct Container App names.                                                 |
-| `POSTGRES_NAME`, `POSTGRES_ADMIN`                                 | Globally unique Flexible Server name and bootstrap administrator login.                                            |
-| `ACR_NAME`, `ACR_LOGIN_SERVER`, `ACR_PULL_IDENTITY_ID`            | Existing private Azure Container Registry, its login server, and the resource ID of a user-assigned pull identity. |
-| `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`                | Endpoint and deployment supplied for the evaluation.                                                               |
-| `POSTGRES_ADMIN_PASSWORD`, `DATABASE_URL`, `AZURE_OPENAI_API_KEY` | Secret values supplied by the operator. The Bicep parameter files read these from the process environment.         |
+| Variables                                                         | Values                                                                                                                                                 |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `AZURE_RG`, `AZURE_REGION`                                        | Target resource group and region. Use the Container Apps environment region for the apps. The hosted foundation sets the PostgreSQL region separately. |
+| `ACA_ENVIRONMENT`, `PORTAL_NAME`, `WORKER_NAME`                   | Consumption environment name and two distinct Container App names.                                                                                     |
+| `POSTGRES_NAME`, `POSTGRES_ADMIN`                                 | Globally unique Flexible Server name and bootstrap administrator login.                                                                                |
+| `ACR_NAME`, `ACR_LOGIN_SERVER`, `ACR_PULL_IDENTITY_ID`            | Existing private Azure Container Registry, its login server, and the resource ID of a user-assigned pull identity.                                     |
+| `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`                | Endpoint and deployment supplied for the evaluation.                                                                                                   |
+| `POSTGRES_ADMIN_PASSWORD`, `DATABASE_URL`, `AZURE_OPENAI_API_KEY` | Secret values supplied by the operator. The Bicep parameter files read these from the process environment.                                             |
 
 Give the pull identity permission to read both image repositories and enable ARM audience authentication on the registry. Authenticate your build client with push permission using `az acr login --name "$ACR_NAME"`. Keep shell tracing and Azure CLI debug output off when using secret values. Container Apps passes the database URI to the API and worker through `secretRef`, and passes the model credential to the worker. If you rotate a secret without changing the image or app template, restart the active revisions that use that secret. [Managed identity for image pulls](https://learn.microsoft.com/en-us/azure/container-apps/managed-identity-image-pull)
 

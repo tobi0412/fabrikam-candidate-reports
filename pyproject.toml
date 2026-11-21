@@ -21,3 +21,6 @@ where = ["backend"]
 [tool.pytest.ini_options]
 pythonpath = ["backend", "."]
 asyncio_mode = "auto"
+
+[tool.setuptools.package-data]
+"fabrikam.migrations" = ["*.sql"]

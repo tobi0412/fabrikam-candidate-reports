@@ -1,6 +1,10 @@
 from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
 from typing import Annotated, Literal
+
 from pydantic import Field as PydanticField
+
 from .base import ContractModel
 
 
@@ -19,6 +23,33 @@ class ExtractionRequest(ContractModel):
     template_version_id: str
     fields: tuple[RequestedField, ...]
     groups: tuple[RequestedGroup, ...]
+
+
+type PageBox = tuple[float, float, float, float]
+
+
+class TextRegion(ContractModel):
+    kind: Literal["text"]
+    page: int
+    first_line: int
+    last_line: int
+
+
+class ImageRegion(ContractModel):
+    kind: Literal["image"]
+    page: int
+    bbox: PageBox
+
+
+type CvRegion = Annotated[TextRegion | ImageRegion, PydanticField(discriminator="kind")]
+
+
+class CvSelection(ContractModel):
+    is_cv: bool
+    cv_regions: tuple[CvRegion, ...]
+
+
+type SaveCvSelection = Callable[[CvSelection], Awaitable[None]]
 
 
 class TextEvidence(ContractModel):
@@ -50,7 +81,7 @@ class ResultItem(ContractModel):
 
 
 class ExtractionResult(ContractModel):
-    document_kind: Literal["cv", "cover_letter", "unknown"]
+    is_cv: bool
     root: ResultItem
 
 

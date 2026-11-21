@@ -234,6 +234,7 @@ secrets/
 
 # === Challenge Sensitive Documents & Uploads ===
 *.pdf
+!/evals/fixtures/synthetic-pdfs/*.pdf
 *.docx
 *.doc
 *.zip
@@ -287,3 +288,10 @@ Thumbs.db
 *.swp
 *.swo
 .worktrees/
+
+# Next.js TypeScript workspace
+!/web/lib/
+/web/next-env.d.ts
+*.tsbuildinfo
+/web/test-results/
+/web/playwright-report/

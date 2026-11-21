@@ -1,6 +1,88 @@
 # Fabrikam Candidate Reports — Decision Log
 
-## Adopted Engineering Decisions
+## Client clarifications and delivery decisions
+
+Fabrikam answered the six questions in writing. Where Fabrikam delegated the
+choice, the decision below applies to this delivery.
+
+### Q1 · Missing fields
+
+**Client answer.** Position-specific settings would be useful in the future.
+For this delivery, use one rule per field across Positions.
+
+**Decision and rationale.** The approved Word mapping defines the rule.
+Remove a missing field's standalone line when that line can be removed
+safely. Leave the label and surrounding text in place if the target shares
+a line or other Word structure. Blank the target in that case. This keeps
+reports free of empty standalone lines and preserves surrounding content.
+Apply the same rule whenever a given template version is used. A revised
+template can introduce fields and their rules through the existing review.
+
+### Q2 · Template changes mid-search
+
+**Client answer.** New and regenerated reports use the template in use.
+
+**Decision and rationale.** Resolve the active confirmed template inside
+the transaction that queues each generation. Save that version with the job.
+Activation changes what the next generation uses on every Position.
+Queued work and retries use the saved version so a job stays reproducible.
+A Consultant can use **Generate again** to bring an existing report onto the
+active layout. [Generation acceptance cases](SPEC.md#active-template-at-generation)
+
+### Q8 · Demo sign-in
+
+**Client answer.** Account creation and sign-in are delegated to the delivery.
+
+**Decision and rationale.** Assign named users Consultant or Manager app roles in a dedicated single-tenant
+Entra registration for Azure. Local development retains the password account command.
+
+### Q11 · Position access
+
+**Client answer.** Position visibility and collaboration are delegated to the
+delivery.
+
+**Decision and rationale.** Authenticated Consultants and Managers can
+collaborate across Positions and their Candidate reports. Keep Manager-only
+template and deletion permissions. Record each Position's creator for
+attribution. Shared access supports shortlist handoffs in the internal demo
+with named accounts.
+
+### Q12 · Non-CV documents
+
+**Client answer.** Generate reports exclusively from CVs. Reject any
+other document with a clear message.
+
+**Decision and rationale.** Validate the PDF format at upload. In the
+generation job, use a single Boolean `is_cv` to decide if the document
+contains a CV. Accept sparse CVs. Treat uncertainty as `false` and use
+`cv_regions` to restrict evidence to the CV portion of a mixed PDF.
+Save the validated decision and regions on the immutable PDF revision.
+Reuse either decision for later jobs on that revision.
+A `false` result leads to `not_a_cv` and
+the message **Upload the candidate's full CV to generate a report.** Show
+the replacement action on that Candidate. This keeps a mixed batch moving
+and gives the Consultant a recovery path. A previously generated report
+from a verified CV remains available through a rejected replacement.
+Apply the same eligibility rule when upgrading the prototype. Exclude
+previously generated non-CV reports from download while retaining their
+stored history.
+[CV rejection acceptance cases](SPEC.md#documents-that-are-not-cvs)
+
+### Q16 · Report filenames
+
+**Client answer.** Fabrikam has no standard filename and delegated the choice.
+
+**Decision and rationale.** Use `CandidateName_JobTitle_Fabrikam.docx` for
+individual downloads. It identifies the Candidate, assignment, and firm
+after the report leaves the portal. Use the downloaded report's own metadata
+and the documented fallback if the Candidate name is unavailable.
+[Download contract](docs/contracts.md#status-and-downloads)
+
+### Open for a later rollout
+
+- Whether to offer missing-field settings per Position.
+
+## Adopted engineering decisions
 
 ### Q3 · Consultant comments in Word drafts
 
@@ -28,9 +110,48 @@ New fields can enter the extraction request through a template change. Determini
 
 Start with PyMuPDF (`fitz`) text blocks and coordinates. Normalize wrapped tokens and multi-column reading order. Render individual pages for multimodal Azure OpenAI extraction only when text is empty, corrupt, or fails basic quality checks. Require a supporting CV quote or source reference for every extracted field in the structured JSON. Leave unsupported fields null or missing.
 
+The model classifies the supplied document independently of the requested
+fields. A CV classification identifies the CV regions with inclusive line
+ranges for normalized text and bounding boxes for fallback page images.
+Evidence for a CV value must fit within those regions. The worker stores
+validated region coordinates on the PDF revision. The report artifact
+stores field evidence in its original source coordinates.
+
 **Consequence**
 
 Text-first processing keeps routine model requests smaller. The image path handles damaged text layers and layouts that defeat text extraction. Evidence travels with extracted values as candidate data and stays out of logs.
+
+**Extraction and Azure adapter details**
+
+Read columns from left to right, with each column in top-to-bottom order.
+Join soft-hyphen line wraps and compare NFC text with collapsed whitespace.
+Use unique source lines or image positions to bound evidence for sibling
+items. When an item has no unique source anchor, use the model's item order
+within its parent's bounds. Image transcription comes from the model.
+Validate that the cited image was sent, that its region is in bounds, and
+that the transcription contains the value.
+
+Render fallback images with a longest side of at most 1,600 pixels. The
+classification call can return up to 768 output tokens. For a verified CV,
+send only the selected text lines and image crops to the extraction call.
+Allow up to 3,072 output tokens for the complete mapped tree.
+
+Use `AzureOpenAIProvider(endpoint=..., deployment=..., api_key=...)` with
+the server-side Azure variables in `.env.example`. The deployment must
+support images and JSON mode through Azure's v1 Chat Completions endpoint.
+The worker also accepts Azure v1 Responses and Chat Completions URLs as
+resource configuration and sends its Chat Completions payload to the same host.
+The provider supplies the engine's schema in the system prompt. The engine
+validates the returned JSON against its own contract.
+[Azure JSON mode](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/json-mode) ·
+[Azure image inputs](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/gpt-with-vision)
+
+Estimate input at one token per three UTF-8 bytes of prompt, schema, and
+user text, plus message overhead and a high-detail image estimate based on
+512-pixel tiles. The executor adds the requested output allowance to the
+reservation. The provider makes one request per call and returns Azure's
+retry time to the worker on HTTP 429.
+[Azure image token calculation](https://learn.microsoft.com/en-us/ai-builder/licensing-prompt-tokens)
 
 ### Q6 · Durable queue and Azure OpenAI budget
 
@@ -52,21 +173,28 @@ Use PostgreSQL for application records, sessions, generation jobs, and PDF and W
 
 An upload and its queued work can be committed together. Keeping files in PostgreSQL simplifies the prototype’s storage setup and increases database and backup size as volume grows. The local placeholder is in `.env.example`. The actual connection string belongs in the developer’s `.env` or hosted server configuration.
 
-### Q9 · App-managed demo sign-in
+### Q9 · Hosted Entra sign-in and local password sessions
 
 **Decision**
 
-Provision individual demo accounts through a backend command that prompts for passwords. Store Argon2id password hashes. Use opaque tokens with PostgreSQL-backed sessions and `HttpOnly` cookies, with `Secure` enabled on the hosted deployment. Enforce the authenticated role on the server.
+Container Apps authenticates hosted users. FastAPI authorizes the current
+platform principal on every protected route and requires a recognized app role.
+Manager includes Consultant access. Tenant and user object IDs provide stable
+attribution across display-name changes. Entra accounts have no local password.
+Local development uses Argon2id and revocable PostgreSQL sessions. Both modes
+enforce the same role and origin checks.
 
 **Consequence**
 
-Logout and revocation take effect server-side. The prototype owns password handling and the session lifecycle. Fabrikam’s production identity requirements remain a client clarification.
+Hosted login and logout use the platform endpoints. Assignment changes become
+visible when Entra issues updated claims. The API accepts hosted claims only
+behind the authenticated ingress and loopback proxy.
 
 ### Q10 · Azure deployment and operating cost
 
 **Decision**
 
-Deploy the web/API and the background worker as separate Azure Container Apps on the Consumption workload profile. Give the web/API public HTTPS ingress and use app-managed sign-in. Disable ingress for the worker. Use a PostgreSQL advisory lock so only one worker processes the shared model queue. Use Azure Database for PostgreSQL Flexible Server with firewall rules scoped to the Container Apps outbound IPs and TLS via `sslmode=require`.
+Deploy the web/API and the background worker as separate Azure Container Apps on the Consumption workload profile. Give the web/API public HTTPS ingress and enable Container Apps authentication with Entra. Disable ingress for the worker. Use a PostgreSQL advisory lock so only one worker processes the shared model queue. Use Azure Database for PostgreSQL Flexible Server with firewall rules scoped to the Container Apps outbound IPs and TLS via `sslmode=require`.
 
 **Consequence**
 
@@ -86,11 +214,31 @@ The API and worker can share validation, database access, and business rules. Th
 
 **Decision**
 
-Record each generation as a Candidate-linked job and, on success, a separate artifact. Snapshot `cv_revision_id`, `template_version_id`, and the Position’s missing-field policy when the job is queued. Keep those inputs and the completed artifact immutable. Promote a successful artifact to the active download only if its generation sequence exceeds that of the active artifact. Keep the most recent successful report available while a newer attempt is queued, running, or failed.
+Record each generation as a Candidate-linked job and, on success, a separate artifact. Snapshot `cv_revision_id`, `template_version_id`, and the Position values when the job is queued. The saved template version contains the mapping and its missing-field rules. Keep those inputs and the completed artifact immutable. Promote a successful artifact to the active download only if its generation sequence exceeds that of the active artifact. Keep the most recent successful report available while a newer attempt is queued, running, or failed.
 
 **Consequence**
 
 Job results can be traced back to their inputs. A delayed job cannot displace a newer successful report. Consultants retain an immediate download while reviewing the status of a rerun.
+
+### Portal transaction boundaries
+
+Use a PostgreSQL transaction advisory lock to order writes that touch the
+active version, Positions, submissions, or job attempts. Keep uploads
+in spooled files while hashing and counting bytes. Read one bounded file
+into memory for format validation after checking the active version.
+This keeps replay and activation atomic without holding a transaction open
+during an upload.
+
+The worker uses the same database connection for its advisory lock and its
+claim, quota, and outcome writes. If that connection is lost, the next
+worker recovers the original jobs and gives each attempt a new claim token.
+A report artifact stores its evidence with its immutable job and source revision.
+
+Next.js forwards API requests to FastAPI on the server. The browser uses
+one origin. The API checks that origin on mutations and stores only hashes
+of session tokens. The API and worker accept injected engines for isolated
+tests. The worker entry point accepts a model-provider factory for tests
+using both integrated engines.
 
 ### Q15 · Verification strategy
 
@@ -106,7 +254,7 @@ Automated testing is deterministic and uses zero model tokens. Tests need a Post
 
 **Decision**
 
-Validate each PDF independently. Create a Candidate and CV revision and enqueue the first generation for each valid file. Report each rejected file with its position in the batch and a reason.
+Validate each PDF independently. Create a Candidate and CV revision and enqueue the first generation for each file that passes PDF validation. Check whether it is a CV during generation under Q12. Report each rejected file with its position in the batch and a reason.
 
 **Consequence**
 
@@ -116,21 +264,21 @@ The Consultant can track the accepted Candidates immediately and resubmit only c
 
 **Decision**
 
-Save a replacement CV as a new revision of the existing Candidate. The Consultant selects **Generate again** to queue a report from the latest saved revision and the Position settings resolved at enqueue time.
+Save a replacement CV as a new revision of the existing Candidate. The Consultant selects **Generate again** to queue a report from the latest saved revision and the template active at enqueue time.
 
 **Consequence**
 
-The Consultant can adjust the Position's missing-field settings before starting generation. The previous successful report remains downloadable while the new CV is saved and through a pending or failed rerun. [Replacement CV acceptance](SPEC.md#replacement-cvs-and-regeneration)
+The Consultant can save a replacement and choose when to generate. The most recent successful CV report remains downloadable through a pending or failed rerun. [Replacement CV acceptance](SPEC.md#replacement-cvs-and-regeneration)
 
-### Q19 · Refresh before writing against a changed template
+### Q19 · Template changes before upload
 
-**Decision**
-
-Scope keep-label selections to the template version. If the effective version changes after a Consultant opens the checklist or prepares a batch, reject the stale write. Reload the current checklist and keep the selected PDFs available for resubmission. Apply the current prototype policy to select the effective version. [Template selection clarification](#q2--template-changes-mid-position)
-
-**Consequence**
-
-The Consultant reviews the current fields before saving choices or starting the first reports. Selections for an older version remain associated with that version. [Template refresh acceptance](SPEC.md#template-changes-before-submission)
+Fabrikam's answers to Q1 and Q2 supersede the earlier checklist refresh
+decision. A batch uses the version active when the API queues its jobs.
+A matching replay under the current upload contract returns the original
+result. Keep live keys from the prototype through expiry so retries
+across the request format change cannot create duplicate Candidates.
+[Active template contract](docs/contracts.md#active-template-at-enqueue) ·
+[Request key contract](docs/contracts.md#mutations-and-repeats)
 
 ### Q20 · Resolving template mapping ambiguities in the portal
 
@@ -192,67 +340,7 @@ When Azure OpenAI returns HTTP 429 with a valid `Retry-After`, persist the provi
 
 Both workflows wait through a worker restart until the provider's minimum passes. The affected job still follows its own backoff and jitter schedule. Waiting for the shared pause uses none of the waiting job's retries. [Shared pause acceptance](SPEC.md#shared-model-pause)
 
-## Pending Client Clarifications
-
-### Q1 · Missing fields
-
-**Client question**
-
-Should Consultants choose which missing fields to leave blank once per Position for a consistent shortlist, or toggle that behavior per Candidate before generating the Word report?
-
-**Prototype fallback**
-
-Remove the entire labeled line when its field is missing. Offer a per-Position **Keep label if missing** checklist. For a checked field, retain the label and leave its value blank.
-
-### Q2 · Template changes mid-Position
-
-**Client question**
-
-Should an in-progress Position keep the template it started with for a uniform shortlist, or use the newly activated version for subsequent or regenerated reports?
-
-**Prototype fallback**
-
-Pin the active version to the Position when its first report generation is requested. Use that version for all Candidates and CV revisions within the Position. A new or unstarted Position uses the active version at its first generation.
-
-### Q8 · Identity for evaluation and production
-
-**Client question**
-
-Are individually assigned demo accounts with Consultant and Manager roles acceptable for the hosted evaluation, and does Fabrikam have a specific identity provider or single sign-on requirement for production?
-
-**Prototype fallback**
-
-Pre-seed individual Consultant and Manager accounts. Enforce authentication and role-based access at the server, including on Candidate report downloads.
-
-### Q11 · Position access
-
-**Client question**
-
-Should all Consultants be able to view and collaborate on all Positions across Fabrikam, or should a Position and its candidate reports be accessible only to the Consultant who created it and to Managers?
-
-**Prototype fallback**
-
-Allow all authenticated Consultants and Managers to view and work across all Positions, subject to role-specific operations. Record `created_by` on each Position so creator-only access can be enabled if Fabrikam confirms that policy.
-
-### Q12 · Cover letters uploaded as CVs
-
-**Client question**
-
-Should a cover or application letter be rejected with a **Full CV required** prompt, or accepted for a best-effort partial report with a warning?
-
-**Prototype fallback**
-
-Generate a report from evidence-supported facts. Show the warning badge **Document appears to be a cover letter — partial data extracted; upload full CV to replace**. Allow the Consultant to upload a replacement CV on the same Candidate record.
-
-### Q16 · Report filenames
-
-**Client question**
-
-Does Fabrikam already use a standard filename format for candidate reports shared with hiring companies, or would it like to introduce one such as `CandidateName_JobTitle_Fabrikam.docx`?
-
-**Prototype fallback**
-
-Use `CandidateName_JobTitle_Fabrikam.docx` for individual Word downloads.
+## Implementation details
 
 ### Local implementation baseline
 
@@ -261,6 +349,28 @@ the HTTP schema in `docs/openapi.json`. Work packages import these interfaces.
 The local Python project uses uv and Python 3.12+. Synthetic fixtures are built
 in memory. Automated workflows inject a model provider and use a dedicated local
 PostgreSQL database. Q17 and Q21 guide implementation pending client feedback.
+
+### Local PostgreSQL setup
+
+Document Docker Compose as the default local startup path. It gives reviewers
+the same PostgreSQL version and initializes the application database in a
+dedicated volume. The local configuration publishes only the portal on loopback.
+
+Run a setup service after PostgreSQL accepts TCP connections. The API and
+worker wait for the setup service to apply pending migrations and provision any
+local accounts configured in `.env`. Each role accepts a JSON array of
+credentials. Existing single-account variables continue to work. Require unique
+usernames across both formats and roles. For an existing account with the same
+role, apply password changes and keep its identity. Reject a username that
+already has the other role. Keep accounts omitted from the configuration.
+
+Use a separate setup command for native development. Connect to the local
+PostgreSQL maintenance database through a Unix socket on the port in
+`DATABASE_URL`. Wait for the server to accept the local administrator
+connection, create any missing application role and database, then migrate as
+the application role. Preserve existing credentials and data on reruns. Compose
+provisions its database through the PostgreSQL image. Azure provisions its
+database separately and runs the migration command with the application role.
 
 ### Release packaging and Azure prerequisites
 
@@ -306,3 +416,41 @@ the app deployment. An operator may supply new image digests for a release.
 After deleting the apps, bootstrap their credentials from the release secret
 store and install the Entra gateway before enabling external ingress. Database
 restores, schema migrations and directory assignments have separate lifecycles.
+
+### Portal · Position activity and Word mapping review
+
+The dashboard uses the Position summary list as its only Position read. The shortlist count appears on Position detail, where the response includes Candidates. Report availability and the latest attempt are shown separately because a failed or pending attempt can coexist with a downloadable report.
+
+Template history displays confirmation dates. The portal labels activation of a version confirmed before the active version as rollback. Both actions call the same activation route and affect future jobs. Proposals use their review state because their payload has no upload timestamp. The mapping review shows the Word engine's warnings and blockers alongside CV and Position sources. Missing-field behavior stays in the approved Word mapping.
+
+### CV classification and extraction
+
+Use refined two-stage extraction in production. The first model call decides whether the PDF contains a CV and identifies the pages or page regions that belong to it. If the decision is positive, a separate call extracts the fields requested by the active template from those regions. Text citations resolve to source quotes. Scan citations resolve to original PDF coordinates. The validator rejects unknown or misplaced fields.
+
+The original evaluation used nine fictional PDFs covering text CVs, scans, non-CVs, and mixed documents. A case passed when its CV decision, extracted fields, and source evidence met all expected checks.
+
+| Variant           | How it worked                                                                                                                      | Cases passed |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------- | -----------: |
+| Original combined | Decide whether the document contains a CV and extract fields in the same request.                                                  |          6/9 |
+| Initial two-stage | Classify and select CV regions first. Extract fields from the selected content in a separate request.                              |          6/9 |
+| Refined combined  | Keep classification and extraction together. Add exact template field keys, original PDF page IDs, and numbered source references. |          9/9 |
+| Refined two-stage | Use the separate CV decision and apply the same field and citation refinements to the extraction request.                          |          9/9 |
+
+On the nine-PDF set, refined two-stage used 17,541 Azure tokens and took 363 seconds. Refined combined used 24,840 tokens and took 603 seconds. Elapsed time includes waiting for Azure quota.
+
+A separate set of ten fictional PDFs contained six CVs and four non-CVs. Refined two-stage classified all ten correctly and passed all checks on five cases. Refined combined passed six cases end to end and misclassified one cover letter as a CV. After the prompts were tightened to require explicit membership evidence and exclude career details in application letters, the rerun covered only the cases each variant had failed. Refined combined passed three of four. Refined two-stage passed four of five. Each variant still failed four source-citation checks on the scanned CV. [Live evaluation results](README.md#live-azure-extraction-evaluation)
+
+Save the validated CV decision and source regions before extraction. This lets regeneration, rate-limit retries, and worker recovery skip classification for the same PDF revision. Regeneration still extracts fields requested by the template version saved on the job. A replacement PDF requires its own decision. A revision without a saved decision is classified when processed.
+
+### Live extraction evaluation
+
+The opt-in runner builds synthetic PDFs in memory and uses a fixed synthetic v2 template mapping so each run asks Azure for the same fields. It scores the normalized result from the production extraction path, including the page and source of evidence. Template proposal generation and final Word rendering remain separate checks. The runner operates independently of the app database and uses its own rolling 9,000-token-per-minute reservation budget. It sends requests sequentially and permits up to two retries per request for rate limits. The scorecards run offline in the regular test suite.
+
+The runner defaults to refined two-stage and can run refined combined for comparison. Each option uses the same scorecards and quota. The runner starts each synthetic case without a saved selection.
+
+The combined and two-stage prompts distinguish standalone CV sections from career facts in application letters. A professional membership field requires an explicit affiliation in the CV. The value contains the organization name, and the citation shows the affiliation in context. A scan citation uses a numbered line when available. For other spans, the model estimates a bounding box.
+
+Use [the synthetic PDF fixture set](evals/fixtures/synthetic-pdfs/README.md) for
+manual portal uploads and comparison against expected classifications, CV fields,
+and evidence pages. Store these fictional documents under `evals/fixtures/` to
+keep the supplied candidate documents separate.

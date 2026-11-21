@@ -1,7 +1,7 @@
 # Contracts for the first implementation
 
-The decision log records the engineering decisions and Fabrikam's pending
-clarifications. [Decision log](../DECISIONS.md)
+The decision log records Fabrikam's answers and the delivery and
+engineering decisions. [Decision log](../DECISIONS.md)
 
 The shared baseline contains the Python types, OpenAPI schema, and synthetic
 fixtures. Word and extraction consume the Python types. The portal consumes
@@ -150,8 +150,8 @@ Quoted literals and IDs are case-sensitive.
   two choices pass locator, containment, and overlap checks, report
   `ambiguous_target` with those choices. When no supported target resolves,
   report the blocking issue and its location when known. A CV field with
-  no removable block has a `no_removable_block` warning because the renderer
-  can blank only its target. Issues other than `ambiguous_target` have
+  no removable block has a `no_removable_block` warning. Its missing-value
+  rule blanks the target and leaves the line in place. Issues other than `ambiguous_target` have
   empty choice arrays. Include choices in document order.
 - Selection is pure with respect to persistence and uses the current
   review. A choice ID is opaque and belongs to one field in that review.
@@ -252,7 +252,7 @@ class ResultItem(ContractModel):
 	groups: dict[str, tuple[ResultItem, ...]]
 
 class ExtractionResult(ContractModel):
-	document_kind: Literal["cv", "cover_letter", "unknown"]
+	is_cv: bool
 	root: ResultItem
 
 def build_extraction_request(
@@ -260,7 +260,12 @@ def build_extraction_request(
 ) -> ExtractionRequest: ...
 
 async def extract_cv(
-	pdf_bytes: bytes, request: ExtractionRequest, *, executor: ModelExecutor
+	pdf_bytes: bytes,
+	request: ExtractionRequest,
+	*,
+	executor: ModelExecutor,
+	selection: CvSelection | None = None,
+	save_selection: SaveCvSelection | None = None,
 ) -> ExtractionResult: ...
 ```
 
@@ -277,7 +282,7 @@ async def extract_cv(
   indicated, one-based page. A matching quote must support the value in
   that item and its group context. Support cannot come from another
   employer's role or from plausible content outside the CV.
-- Send usable text first. Send images only for pages with missing,
+- Use text for usable pages. Send images only for pages with missing,
   corrupt, or unusable text or reading order. Mark a page for fallback
   when normalized text has no letter or digit, contains U+FFFD or CID
   placeholders, or has overlapping text blocks with different text
@@ -289,7 +294,7 @@ async def extract_cv(
   supports the associated value in that context. The model transcribes
   the region. The extractor validates the provenance, coordinates, and
   support in that transcription.
-- The extractor checks the field and group keys at each result item
+- For a CV, the extractor checks the field and group keys at each result item
   against the request. Reject unknown keys, wrong nesting, and malformed
   result structure as `ExtractionError("invalid_extraction_result")`.
   Validate raw value and evidence entries before creating a
@@ -299,17 +304,25 @@ async def extract_cv(
   absent requested fields to `null` and absent requested groups to empty
   tuples, serialized as JSON arrays. Omit a repeated item with no
   supported fields or supported child items.
-- When text and image calls both run, the final result must preserve the
-  valid text evidence and retain one tree for the CV. Include the
-  normalized text and validated text result in the image call. Request
-  a complete result in the same schema, with image observations assigned
-  to their owning groups in source order. Validate the final tree against
-  the text and images supplied. If every page needs images, use the image
-  call alone.
-  The engine propagates model execution failures. The worker assigns
-  `cover_letter_partial` only to a successful report with
-  `document_kind: "cover_letter"`. An `unknown` kind uses supported facts
-  without the cover-letter warning.
+- Classify all available text and fallback images in a separate call.
+  Validate the decision and regions against the original PDF. For a CV,
+  send only the selected text lines and image crops for mapped extraction.
+  Convert crop citations back to the original page before validation.
+  The worker uses `save_selection` to persist a new decision before
+  extraction. An existing `CvSelection` skips the classification call
+  and is checked against the same PDF before use.
+- Return `is_cv: true` when the complete usable source establishes that the
+  document contains a CV, including a sparse CV or a CV with an introductory
+  letter. Require a nonempty list of valid `cv_regions` and use evidence
+  only from those regions. Return `is_cv: false` and an
+  empty result when the source is a standalone letter, another non-CV, or
+  inconclusive. Require an empty `cv_regions` list for `false`. Decide
+  independently of which facts the template requests.
+- The engine propagates model execution failures. The worker invokes
+  rendering only when `is_cv` is true. For `false`, publish
+  a terminal job failure with `not_a_cv` under the current claim. Retain
+  the uploaded revision for replacement on the same Candidate. Save no
+  new report artifact or extracted evidence for that generation.
 
 ### Rendering
 
@@ -326,32 +339,19 @@ class RenderedReport(ContractModel):
 	docx_bytes: bytes
 	candidate_name: str | None
 
-class KeepLabelField(ContractModel):
-	field_id: str
-	label: str
-	group_path: tuple[str, ...]
-
-def keep_label_fields(mapping: TemplateMapping) -> tuple[KeepLabelField, ...]: ...
-
 def render_report(
 	docx_bytes: bytes,
 	mapping: TemplateMapping,
 	position: PositionValues,
 	extraction: ExtractionResult,
-	keep_label_field_ids: frozenset[str],
 ) -> RenderedReport: ...
 ```
 
-- The checklist contains each CV field with a valid removable block.
-  Visit root fields first, then each group in order, visiting the
-  group's fields before its child groups. A repeated field ID applies to every instance
-  in its owning group. The API validates submitted IDs against the
-  effective version. The worker snapshots the selection and passes it
-  unchanged to the renderer.
-- The renderer checks the approved mapping, its digest, the result scopes,
-  and the keep-label IDs before editing. It raises `RenderError` if
-  validation or rendering fails. It reads only validated values and
-  copies the designated root Candidate name into result metadata.
+- The renderer checks the approved mapping, its digest, the result
+  scopes, and the CV classification before editing. It raises
+  `RenderError` if validation or rendering fails. It reads only
+  validated values and copies the designated root Candidate name into
+  result metadata.
 - Clone a group prototype once per result item, recursively within its
   parent clone. Keep the result order. Remove the prototype when there
   are zero items. Replace each target literally as XML text. Preserve
@@ -359,15 +359,15 @@ def render_report(
   inserted value. Set `xml:space="preserve"` for significant spaces.
   Preserve tab stops, styles, fixed wording, headers,
   footers, and Comments.
-- If a CV value is missing and a removable block is mapped, remove that
-  block unless its ID is in the saved selection. For a kept label or a
-  field without a removable block, blank the target and retain the
-  surrounding content. Missing nested fields follow the same rule in
-  each clone. A checked label cannot create an unsupported group item.
-- Persist supported values and evidence as Candidate data under the
-  successful generation's job and CV revision. Save the report and
-  metadata in the same success transaction. Download names and
-  warnings use that artifact's metadata.
+- The confirmed mapping defines the missing-value behavior for every
+  Position. For a missing CV value with a valid `removable_block`,
+  remove that entire line. Otherwise, blank the target and preserve
+  its label and surrounding content. The same rule applies inside
+  each repeated item. Remove empty repeat prototypes independently of
+  the field rules.
+- Persist supported values and evidence under the successful
+  generation's job and CV revision. Save the report and metadata in
+  the same transaction. Download names use that artifact's metadata.
 
 ### Model executor
 
@@ -426,9 +426,11 @@ and raw provider error bodies stay out of response errors and logs.
 
 ## Jobs, artifacts, and model execution
 
-- Each report job snapshots the Candidate ID, CV revision ID, template version
-  ID, Position values, and resolved keep-label IDs. Allocate the generation
-  number during enqueue. Use the original snapshot for all attempts.
+- Each report job snapshots the Candidate ID, CV revision ID, active
+  template version ID, and Position values when queued. The immutable
+  version provides the mapping and its missing-field rules. Allocate
+  the generation number during enqueue. Use the saved inputs for all
+  attempts.
 - Report and template-analysis jobs use `queued`, `running`, `retry_wait`,
   `succeeded`, and `failed`. A retrying job carries its next eligible time.
 - A replacement worker automatically recovers interrupted jobs with their
@@ -453,6 +455,12 @@ and raw provider error bodies stay out of response errors and logs.
   new artifact has the higher generation number. A deleted Candidate or
   Position, a canceled template proposal, or a stale claim invalidates any
   late result.
+- Eligibility for download requires a report created from a CV. For an
+  existing prototype database, treat a completed artifact whose stored
+  extraction kind differs from `cv` as ineligible. If the Candidate's
+  pointer references it, select the highest eligible generation or
+  clear the pointer. Report that attempt as `failed` with `not_a_cv`.
+  Keep stored history and the inputs to already-queued jobs.
 - Both pipelines receive a worker-injected `ModelExecutor`. Each physical
   request goes through `execute(request)`. The provider adapter estimates
   input tokens, including images, and the worker includes the maximum output
@@ -495,36 +503,35 @@ accepts query parameters in the first implementation.
 ### Roles and route matrix
 
 **Both** means an authenticated Consultant or Manager. **Manager** means
-an authenticated Manager. Apply the documented shared Position access
-fallback to lists, individual Positions, and their Candidate routes.
+an authenticated Manager. Apply the shared Position access policy to lists, individual Positions,
+and their Candidate routes.
 The path `{id}` identifies the resource named in the path. The template
 activation route identifies a version. Other template item routes
 identify a proposal. The last column lists route-specific errors in
 addition to the common status rules below.
 
-| Method and path                        | Access      | Request                                                | Success                                | Route-specific errors                                                                          |
-| -------------------------------------- | ----------- | ------------------------------------------------------ | -------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `POST /session`                        | Credentials | JSON `SignIn`                                          | `200 Session` and cookie               | `401 invalid_credentials`                                                                      |
-| `GET /session`                         | Both        | Empty                                                  | `200 Session`                          |                                                                                                |
-| `DELETE /session`                      | Both        | Empty                                                  | `204` and cleared cookie               |                                                                                                |
-| `GET /positions`                       | Both        | Empty                                                  | `200 {"positions": PositionSummary[]}` |                                                                                                |
-| `POST /positions`                      | Both        | JSON `PositionValues`, key                             | `201 PositionSummary`                  |                                                                                                |
-| `GET /positions/{id}`                  | Both        | Empty                                                  | `200 PositionDetail`                   |                                                                                                |
-| `PATCH /positions/{id}/missing-fields` | Both        | JSON `MissingFieldsInput`                              | `200 PositionDetail`                   | `409 no_active_template`, `409 template_version_changed`, `422 invalid_keep_label_fields`      |
-| `POST /positions/{id}/candidates`      | Both        | Multipart `expected_template_version_id`, `files`, key | `201 BatchResult`                      | `409 no_active_template`, `409 template_version_changed`, `422 invalid_batch`                  |
-| `GET /candidates/{id}`                 | Both        | Empty                                                  | `200 CandidateStatus`                  |                                                                                                |
-| `POST /candidates/{id}/cv-revisions`   | Both        | Multipart `file`, key                                  | `201 RevisionCreated`                  | `413 file_too_large`, `422 invalid_pdf`                                                        |
-| `POST /candidates/{id}/generations`    | Both        | Empty, key                                             | `202 GenerationQueued`                 | `409 no_active_template` if an effective version is unavailable                                |
-| `GET /candidates/{id}/report`          | Both        | Empty                                                  | `200` DOCX attachment                  | `404 report_not_available`                                                                     |
-| `GET /templates`                       | Manager     | Empty                                                  | `200 TemplateList`                     |                                                                                                |
-| `POST /templates`                      | Manager     | Multipart `file`, key                                  | `202 TemplateProposal`                 | `413 file_too_large`, `422 invalid_docx`                                                       |
-| `GET /templates/{id}`                  | Manager     | Empty                                                  | `200 TemplateProposal`                 |                                                                                                |
-| `PATCH /templates/{id}/mapping`        | Manager     | JSON `MappingSelection`                                | `200 TemplateProposal`                 | `409 template_not_reviewable`, `409 template_proposal_changed`, `422 invalid_mapping_choice`   |
-| `POST /templates/{id}/confirm`         | Manager     | JSON `ConfirmTemplate`                                 | `200 TemplateVersion`                  | `409 template_not_reviewable`, `409 template_proposal_changed`, `409 template_mapping_blocked` |
-| `POST /templates/{id}/activate`        | Manager     | Empty                                                  | `200 TemplateVersion`                  |                                                                                                |
-| `POST /templates/{id}/cancel`          | Manager     | Empty                                                  | `204`                                  | `409 template_already_confirmed`                                                               |
-| `DELETE /positions/{id}`               | Manager     | Empty                                                  | `204`                                  |                                                                                                |
-| `DELETE /candidates/{id}`              | Manager     | Empty                                                  | `204`                                  |                                                                                                |
+| Method and path                      | Access      | Request                    | Success                                | Route-specific errors                                                                          |
+| ------------------------------------ | ----------- | -------------------------- | -------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `POST /session`                      | Credentials | JSON `SignIn`              | `200 Session` and cookie               | `401 invalid_credentials`                                                                      |
+| `GET /session`                       | Both        | Empty                      | `200 Session`                          |                                                                                                |
+| `DELETE /session`                    | Both        | Empty                      | `204` and cleared cookie               |                                                                                                |
+| `GET /positions`                     | Both        | Empty                      | `200 {"positions": PositionSummary[]}` |                                                                                                |
+| `POST /positions`                    | Both        | JSON `PositionValues`, key | `201 PositionSummary`                  |                                                                                                |
+| `GET /positions/{id}`                | Both        | Empty                      | `200 PositionDetail`                   |                                                                                                |
+| `POST /positions/{id}/candidates`    | Both        | Multipart `files`, key     | `201 BatchResult`                      | `409 no_active_template`, `422 invalid_batch`                                                  |
+| `GET /candidates/{id}`               | Both        | Empty                      | `200 CandidateStatus`                  |                                                                                                |
+| `POST /candidates/{id}/cv-revisions` | Both        | Multipart `file`, key      | `201 RevisionCreated`                  | `413 file_too_large`, `422 invalid_pdf`                                                        |
+| `POST /candidates/{id}/generations`  | Both        | Empty, key                 | `202 GenerationQueued`                 | `409 no_active_template` if an effective version is unavailable                                |
+| `GET /candidates/{id}/report`        | Both        | Empty                      | `200` DOCX attachment                  | `404 report_not_available`                                                                     |
+| `GET /templates`                     | Manager     | Empty                      | `200 TemplateList`                     |                                                                                                |
+| `POST /templates`                    | Manager     | Multipart `file`, key      | `202 TemplateProposal`                 | `413 file_too_large`, `422 invalid_docx`                                                       |
+| `GET /templates/{id}`                | Manager     | Empty                      | `200 TemplateProposal`                 |                                                                                                |
+| `PATCH /templates/{id}/mapping`      | Manager     | JSON `MappingSelection`    | `200 TemplateProposal`                 | `409 template_not_reviewable`, `409 template_proposal_changed`, `422 invalid_mapping_choice`   |
+| `POST /templates/{id}/confirm`       | Manager     | JSON `ConfirmTemplate`     | `200 TemplateVersion`                  | `409 template_not_reviewable`, `409 template_proposal_changed`, `409 template_mapping_blocked` |
+| `POST /templates/{id}/activate`      | Manager     | Empty                      | `200 TemplateVersion`                  |                                                                                                |
+| `POST /templates/{id}/cancel`        | Manager     | Empty                      | `204`                                  | `409 template_already_confirmed`                                                               |
+| `DELETE /positions/{id}`             | Manager     | Empty                      | `204`                                  |                                                                                                |
+| `DELETE /candidates/{id}`            | Manager     | Empty                      | `204`                                  |                                                                                                |
 
 ### Common HTTP rules
 
@@ -549,11 +556,10 @@ addition to the common status rules below.
   mutation routes. Check path access before returning a cached result.
   Check the body envelope and key before new writes. A live-key replay
   compares the fingerprint before evaluating current mutable preconditions,
-  including the active template. On a new checklist or batch submission,
-  check the effective version before the checklist IDs or per-file results
-  determine the outcome.
+  including the active template. On a new batch submission, check for an
+  active template before the per-file results determine the outcome.
 - **Errors.** Use JSON `{"code": string, "message": string}`, with extra
-  fields only for the conflicts and batch error defined below. Never
+  fields only for the proposal revision conflict and batch error below. Never
   include credentials, CV text, evidence, Word contents, or raw parser and
   provider errors. Keep upload filenames out of logs.
   An unexpected backend failure returns
@@ -561,6 +567,13 @@ addition to the common status rules below.
   errors, use `Cache-Control: no-store`.
 
 ### Session payloads
+
+On Azure, Container Apps handles sign-in and sign-out through `/.auth/login/aad`
+and `/.auth/logout`. The gateway redirects signed-out browsers to Microsoft.
+`GET /session` returns the assigned role, a tenant-and-object scoped account ID,
+and `expires_at: null` because the gateway owns the session lifetime. A signed-in
+user without a portal role receives 403. Password session creation and deletion
+are disabled in this mode. The password and cookie contract below applies locally.
 
 `SignIn` has `username: string` and `password: string`. Trim the
 username and require both strings to be nonempty. Match the username
@@ -597,19 +610,10 @@ token returns `401 authentication_required`.
   fields, `created_by: string` as the account ID, and
   `created_at: timestamp`. List newest first, breaking timestamp ties
   by ID ascending.
-- `PositionDetail` adds `pinned_template_version_id: string | null`,
-  `effective_template_version_id: string | null`,
-  `available_keep_label_fields: KeepLabelField[]`,
-  `keep_label_field_ids: string[]`, and `candidates: CandidateStatus[]`.
-  Order Candidates by creation time, oldest first, with ties by ID
-  ascending. A `KeepLabelField` has `field_id: string`, `label: string`,
-  and `group_path: string[]` listing ancestor group IDs. A root field
-  has an empty path.
-- `MissingFieldsInput` has `expected_template_version_id: string` and
-  `keep_label_field_ids: string[]`. The array replaces the full selection
-  for that version. An empty array clears the selection. Duplicate IDs
-  or IDs outside the available checklist return
-  `422 invalid_keep_label_fields`. Return selections in checklist order.
+- `PositionDetail` adds `active_template_version_id: string | null`
+  and `candidates: CandidateStatus[]`. The template ID reflects the active
+  version when read. Order Candidates by creation time, oldest first,
+  with ties by ID ascending.
 
 ```json
 {
@@ -618,12 +622,7 @@ token returns `401 authentication_required`.
   "hiring_company": "Example Hiring",
   "created_by": "account-1",
   "created_at": "2026-11-20T12:00:00Z",
-  "pinned_template_version_id": null,
-  "effective_template_version_id": "version-2",
-  "available_keep_label_fields": [
-    { "field_id": "location", "label": "Location", "group_path": [] }
-  ],
-  "keep_label_field_ids": ["location"],
+  "active_template_version_id": "version-2",
   "candidates": []
 }
 ```
@@ -640,8 +639,7 @@ token returns `401 authentication_required`.
 - Hash canonical request values after normalizing their fields. For
   Position creation, include the trimmed title and company. For files,
   include the SHA-256 of each part's full bytes, its normalized filename,
-  and order for a batch, including rejected parts. Include the expected
-  version in the batch fingerprint. Regeneration has a fixed empty
+  and order for a batch, including rejected parts. Regeneration has a fixed empty
   fingerprint scoped to its Candidate. Ignore boundary strings and
   client-declared MIME types. Identical file parts within a single batch
   still represent separate submissions.
@@ -658,27 +656,25 @@ token returns `401 authentication_required`.
   Retain the scoped key and expiry. A replay during the window returns
   `404 not_found` and creates nothing. This applies when a single
   Candidate from a saved batch is deleted.
+- Preserve live batch keys from the prototype through their original
+  expiry. If a request under the current multipart format matches a
+  live key but the stored fingerprint includes the former version
+  field, return `409 idempotency_conflict` and create no Candidates
+  or jobs.
 
-### Effective template and checklist
+### Active template at enqueue
 
-An unstarted Position's effective version is the current active
-version or `null`. A started Position uses its pinned version. If no
-version applies, both checklist arrays are empty.
+Resolve the active confirmed template in the same transaction that queues
+each new batch or regeneration. Serialize enqueue with activation so the
+saved version is the one active at that transaction's turn. Every job in a
+batch snapshots that version. If no version is active, return
+`409 no_active_template` without saving Candidates or jobs. An already
+committed request replay returns its saved response after authorization.
 
-Checklist writes and new batch uploads compare
-`expected_template_version_id` with the current effective version in
-the transaction that saves the write. Serialize with activation and
-pinning so the checked version is the one used. Without an effective
-version, return `409 no_active_template`. A mismatch returns
-`409 template_version_changed` with
-`effective_template_version_id: string` in the error object. Both
-conflicts leave settings, Candidates, and jobs intact. The portal
-reloads the checklist and retains selected PDFs for review.
-
-The first batch with an accepted PDF pins the checked version in the
-same transaction as the jobs. Store selections by Position and version.
-A matching replay of a committed batch returns the saved result even
-after activation of another version.
+Apply the active version on every Position, including one with existing
+reports. A queued job and its retries use the job's saved version. A
+successful earlier CV report remains available until a higher generation
+succeeds. Activation and rollback affect newly enqueued work.
 
 ### Upload size limit
 
@@ -690,8 +686,8 @@ slash as a separator, remove control characters, trim, and apply
 Unicode NFC. Use `upload.pdf` or `upload.docx` if no usable name remains.
 Cap memory use when measuring and hashing rejected parts.
 
-Batch uploads have one text part named `expected_template_version_id`
-and one or more file parts named `files` in the submitted order.
+Batch uploads have one or more file parts named `files` in the
+submitted order.
 A replacement CV and a template upload each have one file part named
 `file`. Reject unexpected names, missing required parts, wrong part
 kinds, and repeated singleton parts as `422 invalid_request`.
@@ -707,13 +703,16 @@ oversized file gets an issue entry.
 `file_index: int` and `code: "file_too_large" | "invalid_pdf"`.
 Use a zero-based index and preserve input order within each array.
 
-When at least one file passes, return `201`. Save a distinct Candidate,
-initial revision, and generation 1 job for each accepted PDF. Commit
-all accepted records and the saved response together. When every file
-fails, return `422 invalid_batch` with the `issues` array on the error
-object. The Position stays unstarted if it had no prior generation.
-A single-file replacement with invalid contents returns
-`422 invalid_pdf`.
+When at least one file passes format and size validation, return `201`.
+Save a distinct Candidate, initial revision, and generation 1 job for
+each accepted PDF. Commit all accepted records and the saved response
+together. When every file fails upload validation, return
+`422 invalid_batch` with the `issues` array. A single-file replacement
+with invalid contents returns `422 invalid_pdf`.
+
+A readable PDF can pass upload validation and later fail CV classification.
+That outcome appears on the Candidate's job as `not_a_cv`. Any other
+accepted PDFs continue independently.
 
 ```json
 {
@@ -751,8 +750,7 @@ A single-file replacement with invalid contents returns
 - `GenerationQueued` has `job_id: string`, `generation_number: int`,
   and `cv_revision_id: string`. In the enqueue transaction, allocate
   the next sequence for that Candidate and snapshot the latest saved
-  revision, effective template, Position values, and keep-label IDs.
-  The request has no revision, template, or checklist override.
+  revision, active confirmed template, and Position values.
 
 ### Template review
 
@@ -827,7 +825,7 @@ choices. Use the word engine's validated IDs and plain-text descriptions.
   active version atomically. Return that version with `is_active: true`.
   Activating it again succeeds. A proposal ID or unknown version ID
   returns `404 not_found`. Activating an earlier version selects it for
-  unstarted Positions.
+  the next generation on every Position.
 - **Cancel.** Cancel any pending or reviewable proposal. Invalidate
   in-flight work and discard the unconfirmed mapping and DOCX. Keep
   proposal metadata for status and request replay. A canceled proposal
@@ -872,49 +870,48 @@ choices. Use the word engine's validated IDs and plain-text descriptions.
 `model_request_over_budget`, `model_call_failed`, or `internal_error`.
 `AnalysisErrorCode` extends those codes with `template_analysis_failed`
 for invalid model output or an analysis error without a mapping review.
-`ReportErrorCode` extends them with `invalid_extraction_result` and
-`report_render_failed`. These codes are job outcomes, returned in
-successful status responses.
+`ReportErrorCode` extends them with `invalid_extraction_result`,
+`report_render_failed`, and `not_a_cv`. These codes are job outcomes,
+returned in successful status responses.
 
 `CandidateStatus` has `candidate_id: string`, `position_id: string`,
 `latest_cv_revision_id: string`, `latest_cv_filename: string`,
 `latest_attempt: ReportAttempt`, and
 `available_artifact: ReportArtifact | null`. The latest attempt is
 the highest generation queued. The available artifact is the highest
-successful generation, regardless of completion order.
+successful CV generation, regardless of completion order.
 
 `ReportAttempt` has `job_id: string`, `generation_number: int`,
 `cv_revision_id: string`, `state: JobState`,
-`next_attempt_at: timestamp | null`, `warning_code: WarningCode | null`,
-and `error_code: ReportErrorCode | null`. Set the time in `retry_wait`, the
-error in `failed`, and the warning only on a successful job that
-produced one. `WarningCode` is `cover_letter_partial`.
+`next_attempt_at: timestamp | null`, and
+`error_code: ReportErrorCode | null`. Set the time in `retry_wait`
+and the error in `failed`. For `not_a_cv`, the portal displays
+**Upload the candidate's full CV to generate a report.** Offer the
+replacement upload on that Candidate. The report route returns
+`404 report_not_available` when no successful CV report is available.
 
 `ReportArtifact` has `artifact_id: string`, `generation_number: int`,
-`cv_revision_id: string`, `filename: string`, and
-`warning_code: WarningCode | null`.
+`cv_revision_id: string`, and `filename: string`.
 
 ```json
 {
-  "candidate_id": "candidate-2",
+  "candidate_id": "candidate-1",
   "position_id": "position-1",
   "latest_cv_revision_id": "cv-3",
-  "latest_cv_filename": "example-cv-revised.pdf",
+  "latest_cv_filename": "example-letter.pdf",
   "latest_attempt": {
     "job_id": "job-3",
     "generation_number": 2,
     "cv_revision_id": "cv-3",
-    "state": "retry_wait",
-    "next_attempt_at": "2026-11-20T12:01:00Z",
-    "warning_code": null,
-    "error_code": null
+    "state": "failed",
+    "next_attempt_at": null,
+    "error_code": "not_a_cv"
   },
   "available_artifact": {
-    "artifact_id": "artifact-2",
+    "artifact_id": "artifact-1",
     "generation_number": 1,
-    "cv_revision_id": "cv-2",
-    "filename": "Alex_Example_Platform_Lead_Fabrikam.docx",
-    "warning_code": "cover_letter_partial"
+    "cv_revision_id": "cv-1",
+    "filename": "Alex_Example_Platform_Lead_Fabrikam.docx"
   }
 }
 ```
@@ -928,15 +925,14 @@ than Unicode letters or digits with a single underscore, then strip
 leading and trailing underscores. Use `Candidate` or `Position` for
 an empty component, respectively. Join with underscores and append
 `_Fabrikam.docx`. Send the UTF-8 name in `filename*` and a safe ASCII
-`filename` fallback. Display an artifact warning beside its download.
-A failed or pending rerun can have a different CV revision from that
-download.
+`filename` fallback. A failed or pending rerun can have a different
+CV revision from the available download.
 
 ### Deletion
 
 Candidate deletion removes all its revisions, evidence, jobs, artifacts,
 and download pointers. Position deletion also removes that Position's
-checklist selections, Candidates, and their associated data. Remove
+Candidates and their associated data. Remove
 affected cached responses and invalidate in-flight attempts in the same
 transaction. Keep shared template versions available. Repeating a delete
 against a missing resource returns `404 not_found`.
@@ -978,8 +974,8 @@ Use a navy paragraph rule (`18365D`) under the report title, a header
 
 Give the membership field no removable block so it exercises the warning
 and inline blanking rules. Other root fields and nested fields have embedded
-targets. The only available keep-label choice in `v2` is `location`.
-The `v1` checklist is empty. For comparable table coverage, create
+targets. In `v2`, an absent location removes the line and an absent
+membership leaves the label blank. For comparable table coverage, create
 `v1-table.docx` by putting the two career prototypes in separate rows
 of one table. Put the employer and role values in their respective row
 cells with the same ordering. Clone complete rows and keep the original
@@ -1044,10 +1040,13 @@ PDF extraction.
 
 | Filename                                             | Contents                                                                                                                                                                                                                                        | Result                                                                                                                                                                                                                                                   |
 | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `example-cv.pdf`                                     | Page 1 lines `Alex Example`, `Example Systems`, `Engineer, 2021–Present`, `Member of the Synthetic Engineering Guild`. Page 2 line `Lead Engineer, Mar 2023–Present`, a continuation under Example Systems.                                     | `cv`. One employer and two concurrent roles in CV order. Membership is supported in v2. Location is missing. No image request.                                                                                                                           |
+| `example-cv.pdf`                                     | Page 1 lines `Alex Example`, `Example Systems`, `Engineer, 2021–Present`, `Member of the Synthetic Engineering Guild`. Page 2 line `Lead Engineer, Mar 2023–Present`, a continuation under Example Systems.                                     | `is_cv: true`. One employer and two concurrent roles in CV order. Membership is supported in v2. Location is missing. No image request.                                                                                                                  |
 | `example-cv-revised.pdf`                             | Same pages as `example-cv.pdf` with `Principal Engineer, Mar 2023–Present` replacing the page 2 line.                                                                                                                                           | Same tree and evidence pages, with the second `title` and associated quotes updated. No image request.                                                                                                                                                   |
-| `example-letter.pdf`                                 | Page 1 lines `Application letter`, `I am applying for the Platform Lead position.`, `Regards,`, `Alex Example`.                                                                                                                                 | `cover_letter`. Support the name with page 1. No employment. Membership and location are null if requested. Successful report carries `cover_letter_partial`.                                                                                            |
-| `example-columns.pdf`                                | Page 1 left column has `Alex Example`, `Example Systems`, `Engineer, 2021–Present`. Right column starts with `Member of the Synthetic Engi­neering Guild`, with a line break at the soft hyphen.                                                | Text request reads those four lines in that order. The normalized membership quote matches. `cv` with the same root fields and one role, no images.                                                                                                      |
+| `example-letter.pdf`                                 | Page 1 lines `Application letter`, `I am applying for the Platform Lead position.`, `Regards,`, `Alex Example`.                                                                                                                                 | Return `is_cv: false`. The worker returns `not_a_cv` before rendering.                                                                                                                                                                                   |
+| `example-cv-missing.pdf`                             | Same two pages as `example-cv.pdf` without the membership line.                                                                                                                                                                                 | `is_cv: true`. Keep the roles and dates. Membership and location are missing if requested.                                                                                                                                                               |
+| `example-invoice.pdf`                                | Page 1 lines `Invoice 1001`, `Consulting services`, `Total: 200`.                                                                                                                                                                               | `is_cv: false`. The worker returns `not_a_cv`.                                                                                                                                                                                                           |
+| `example-unverified.pdf`                             | Page 1 shows only `Alex Example`.                                                                                                                                                                                                               | `is_cv: false`. A name alone does not establish that the document is a CV. The worker returns `not_a_cv`.                                                                                                                                                |
+| `example-columns.pdf`                                | Page 1 left column has `Alex Example`, `Example Systems`, `Engineer, 2021–Present`. Right column starts with `Member of the Synthetic Engi­neering Guild`, with a line break at the soft hyphen.                                                | Text request reads those four lines in that order. The normalized membership quote matches. `is_cv: true` with the same root fields and one role, no images.                                                                                             |
 | `example-scan.pdf`                                   | Page 1 is the text layer of page 1 of `example-cv.pdf`. Page 2 has only an image with `Lead Engineer, Mar 2023–Present` in its upper left quarter.                                                                                              | Send text for page 1 first and only the image of page 2 next. Keep the page 1 evidence. Use image evidence with page 2, box `[0.05, 0.05, 0.45, 0.20]`, and that exact transcription for the page 2 role and dates. Output matches the normal v2 report. |
 | `unreadable.pdf`                                     | Bytes `not a PDF`.                                                                                                                                                                                                                              | `invalid_pdf`. No model request.                                                                                                                                                                                                                         |
 | `cv-at-limit.pdf`, `cv-over-limit.pdf`               | Insert PDF comment bytes before the final `startxref` line to reach 15,728,640 and 15,728,641 bytes respectively. Keep the cross-reference offset and EOF marker intact. Verify both files open before testing the API.                         | At-limit succeeds. Over-limit returns `file_too_large`.                                                                                                                                                                                                  |
@@ -1065,7 +1064,7 @@ request includes `assignment_title` or `client_name`.
 
 ```json
 {
-  "document_kind": "cv",
+  "is_cv": true,
   "root": {
     "fields": {
       "candidate_name": {
@@ -1165,8 +1164,8 @@ Derive the negative model fixtures from those responses.
 | Move the page 2 title quote to page 1. Leave its date evidence intact.                                         | Null the second title, retain its date, and keep it under the employer.                                      |
 | On `example-scan.pdf`, move the page 2 title's image reference to page 1, or set the right coordinate to 1.2.  | Null the title. Keep the valid page 2 date and page 1 facts.                                                 |
 | Add `location` to the v1 result or put `roles` beside root `employment`.                                       | Fail with `invalid_extraction_result` and publish no new artifact.                                           |
-| Remove all support for `candidate_name` in the cover-letter result.                                            | Keep the partial warning. Download as `Candidate_Platform_Lead_Fabrikam.docx`.                               |
-| Mark the same valid partial result `unknown`.                                                                  | Render supported name and Position fields without a cover-letter warning.                                    |
+| Remove all support for `candidate_name` in the otherwise verified CV result.                                   | Keep the report eligible. Download as `Candidate_Platform_Lead_Fabrikam.docx`.                               |
+| Classify the letter, invoice, or unverified document with its fixture kind.                                    | End the job with `not_a_cv`. Save no artifact or extracted evidence.                                         |
 
 ### Expected downloads
 
@@ -1183,33 +1182,39 @@ Role	Lead Engineer — Mar 2023–Present
 ```
 
 The download is `Alex_Example_Platform_Lead_Fabrikam.docx`. In v1,
-there is no membership or location line and Comments are blank. In v2,
+the report has neither field and Comments are blank. In v2,
 `Membership: Synthetic Engineering Guild` appears with the value in
-bold Calibri. `Location:` is absent by default. When `location` is
-checked, it appears with a blank value. Both v2 reports keep the gray
-italic Comments prompt. Inspect the changed parts as XML and compare the
-copied header, footer, layout, title rule, and neighboring run and tab
-properties with the source. No editable placeholder remains in a filled
-target. The acknowledged second membership location in the ambiguity
-case remains as authored.
+bold Calibri, and the missing Location line is removed. With
+`example-cv-missing.pdf`, v2 shows `Membership:` with a blank value and
+removes the Location line. Both v2 reports keep the gray italic Comments
+prompt. Inspect the changed parts as XML and compare the copied header,
+footer, layout, title rule, and neighboring run and tab properties with
+the source. Check that filled targets contain the expected values and the
+other membership location in the ambiguity case remains as authored.
 
-The replacement PDF changes only the second role to Principal Engineer.
-A cover-letter report uses the same assignment and confidentiality text
-and omits the empty career prototype. Its embedded membership target is
-blank if v2 is used. Its warning belongs to the successful generation
-and available artifact created from the letter.
+The replacement CV changes the second role to Principal Engineer. A
+non-CV generation has no Word output.
 
 ### API fixture sequences
 
-| Setup and request                                                                                                                                                             | Expected result                                                                                                                                                                                                                                              |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Activate v1. Create an unstarted Position. Submit `[example-cv.pdf, unreadable.pdf, example-letter.pdf]` with v1 and a new key.                                               | `201` with accepted indexes 0 and 2 and `invalid_pdf` at index 1. Exactly two Candidates, two revisions, and two generation 1 jobs. Position pins v1. The letter's eventual report has the partial warning.                                                  |
-| Resend that exact batch and key after v2 becomes active.                                                                                                                      | The same status, accepted IDs, and issue. No new jobs. Resend with swapped file order and expect `409 idempotency_conflict`.                                                                                                                                 |
-| Submit `[cv-over-limit.pdf, example-cv.pdf]` to a Position using its current version.                                                                                         | `201` with `file_too_large` at index 0 and one accepted item at index 1.                                                                                                                                                                                     |
-| Submit `[unreadable.pdf]` to a fresh Position using the active version. Retry on the same key with the corrected file.                                                        | `422 invalid_batch` and no pin or records on the first request. The corrected request creates one Candidate, revision, and job and pins its version.                                                                                                         |
-| Upload `v2-ambiguous.docx`, then read the completed analysis. Confirm revision 1, select choice 1 at revision 1, and repeat the selection and confirmation using revision 1.  | Initial confirmation returns `409 template_mapping_blocked`. Selection returns revision 2. Both stale writes return `409 template_proposal_changed` with revision 2. No extra analysis call or version.                                                      |
-| Confirm revision 2 twice, activate the resulting version, and upload `example-cv.pdf` to a new Position.                                                                      | One confirmed version, active after activation. The new Position gets the new membership field using the same app build. The older Position still uses its v1 pin.                                                                                           |
-| With a completed v2 report, upload the replacement. Keep `location`, then regenerate. Cause the rerun to fail, then start a new generation with a new key and let it succeed. | Replacement changes the latest CV but queues nothing. Each generation snapshots the new revision and the checked ID. The old download is served during the retry and after failure. The next success includes Principal Engineer and a blank Location label. |
+For the classification boundary, also test a sparse CV and a combined
+application letter and CV. For the sparse CV, use a page headed
+`Curriculum Vitae` with `Engineer at Example Systems, 2021` under
+`Experience`. Expect `is_cv: true` and a report with missing fields handled
+by the mapping. For the combined PDF, prepend `example-letter.pdf`
+to `example-cv.pdf`. Expect `is_cv: true` and the usual report with evidence
+from the CV pages at their new page numbers.
+
+| Setup and request                                                                                                                                                             | Expected result                                                                                                                                                                                                                            |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Activate v1. Submit `[example-cv.pdf, unreadable.pdf, example-letter.pdf]` with a fresh key.                                                                                  | `201` with accepted indexes 0 and 2 and `invalid_pdf` at index 1. Two Candidates, revisions, and generation 1 jobs use v1. The CV produces a report. The letter fails with `not_a_cv` and its download returns `404 report_not_available`. |
+| Activate v2 before the v1 jobs run. Replay the committed batch and key, then send a new batch and regenerate the first Candidate.                                             | Old jobs use v1. The replay returns the same IDs and file issue. Swapping files with the live key returns `409 idempotency_conflict`. Both new submissions use v2 on the existing Position.                                                |
+| Roll back to v1 and regenerate while the v2 job is waiting to retry.                                                                                                          | The retry uses its saved v2 version. The new generation uses v1. The highest successful generation remains downloadable.                                                                                                                   |
+| Submit `[cv-over-limit.pdf, example-cv.pdf]` with an active template.                                                                                                         | `201` with `file_too_large` at index 0 and one accepted item at index 1.                                                                                                                                                                   |
+| Submit `[unreadable.pdf]` with an active template. Retry on the same key with the corrected file.                                                                             | First return `422 invalid_batch` and create no Candidates or jobs. The corrected request creates one Candidate, revision, and job.                                                                                                         |
+| Upload `v2-ambiguous.docx` and read the completed analysis. Confirm revision 1, select choice 1 at revision 1, and repeat both requests at revision 1.                        | Initial confirmation returns `409 template_mapping_blocked`. Selection returns revision 2. Both stale writes return `409 template_proposal_changed` with revision 2. The analysis runs once.                                               |
+| Confirm revision 2 twice and activate it. Upload `example-cv.pdf` to an existing Position and `example-cv-missing.pdf` to two Positions.                                      | One confirmed version. The same app build renders membership when present. Both missing-value reports keep the Membership label blank and omit Location.                                                                                   |
+| Upload the letter as a replacement for a Candidate with a CV report. Select **Generate again**, then replace the letter with `example-cv-revised.pdf` and generate once more. | Saving a replacement queues nothing. The letter's generation fails with `not_a_cv` and the prior CV report remains available. The valid replacement succeeds on the same Candidate and the download includes Principal Engineer.           |
 
 ## Acceptance cases across branches
 
@@ -1217,17 +1222,17 @@ Run these cases through the boundaries in the related work packages. The
 product specification also covers setup, replay, quota, and worker
 recovery. [Product acceptance cases](../SPEC.md#testing-decisions)
 
-| Scenario                                                                                       | Observable result                                                                                                                                                                                                   |
-| ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Sign in, inspect the session, then sign out.                                                   | Cookie attributes and session fields match the contract. Logout returns 204. The same token returns `401 authentication_required` for status and download. Repeat at the session expiry boundary with a fake clock. |
-| Send a mutation with a foreign or missing origin, including a matching request replay.         | `403 invalid_origin`. The route returns no cached data and performs no write.                                                                                                                                       |
-| Open a Position before template activation.                                                    | Detail has both template IDs null and both checklist arrays empty. A well-formed checklist update or batch returns `409 no_active_template`.                                                                        |
-| A second Consultant opens the first Consultant's Position and Candidate and requests a report. | Both roles can collaborate under the fallback. The creator stays unchanged. Manager-only routes return `403 forbidden` to either Consultant.                                                                        |
-| Upload the wrong multipart field name, repeat a singleton field, or submit zero file parts.    | `422 invalid_request`. No key or records are saved. Correct the request with the same key and it succeeds.                                                                                                          |
-| Open a report route before the first generation finishes.                                      | An allowed caller gets `404 report_not_available`. An unauthenticated caller gets 401, before looking up the artifact.                                                                                              |
-| Two Managers select against the same proposal revision.                                        | One gets the updated review. The other gets the new revision in the conflict. Confirmation of the new revision creates one version.                                                                                 |
-| Cancel during analysis.                                                                        | A late result cannot publish mapping or confirm. Repeating cancel returns 204.                                                                                                                                      |
-| Generation 2 succeeds before generation 1.                                                     | Both successful artifacts exist. Generation 2 remains available on the download route.                                                                                                                              |
-| Delete a Candidate or Position during generation.                                              | Status and download return 404. Late completion creates no artifact. Replaying a live key for a batch that contained the deleted Candidate returns 404.                                                             |
-| The former worker submits a result after takeover.                                             | Its stale token cannot publish a report or update retry state. The current claim can finish the same job.                                                                                                           |
-| A partial report is available while another CV is queued.                                      | Status describes the new job. The warning and attachment filename describe the old artifact.                                                                                                                        |
+| Scenario                                                                                                           | Observable result                                                                                                                                                                                                   |
+| ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Sign in, inspect the session, then sign out.                                                                       | Cookie attributes and session fields match the contract. Logout returns 204. The same token returns `401 authentication_required` for status and download. Repeat at the session expiry boundary with a fake clock. |
+| Send a mutation with a foreign or missing origin, including a matching request replay.                             | `403 invalid_origin`. The route returns no cached data and performs no write.                                                                                                                                       |
+| Open a Position before template activation.                                                                        | Detail has `active_template_version_id: null`. A well-formed batch returns `409 no_active_template`.                                                                                                                |
+| A second Consultant opens the first Consultant's Position and Candidate and requests a report.                     | Both roles can collaborate. The saved creator is the first Consultant. Manager-only routes return `403 forbidden` to either Consultant.                                                                             |
+| Submit a batch with the wrong field name or zero file parts, or repeat the singleton `file` part on a replacement. | `422 invalid_request`. No key or records are saved. Correct the request with the same key and it succeeds.                                                                                                          |
+| Open a report route before the first generation finishes.                                                          | An allowed caller gets `404 report_not_available`. An unauthenticated caller gets 401, before looking up the artifact.                                                                                              |
+| Two Managers select against the same proposal revision.                                                            | One gets the updated review. The other gets the new revision in the conflict. Confirmation of the new revision creates one version.                                                                                 |
+| Cancel during analysis.                                                                                            | A late result cannot publish mapping or confirm. Repeating cancel returns 204.                                                                                                                                      |
+| Generation 2 succeeds before generation 1.                                                                         | Both successful artifacts exist. Generation 2 remains available on the download route.                                                                                                                              |
+| Delete a Candidate or Position during generation.                                                                  | Status and download return 404. Late completion creates no artifact. Replaying a live key for a batch that contained the deleted Candidate returns 404.                                                             |
+| The former worker submits a result after takeover.                                                                 | Its stale token cannot publish a report or update retry state. The current claim can finish the same job.                                                                                                           |
+| A non-CV replacement fails after a CV report succeeded.                                                            | Status shows `not_a_cv` on the new generation. The download still serves the earlier CV report and its filename.                                                                                                    |
