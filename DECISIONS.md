@@ -33,10 +33,8 @@ active layout. [Generation acceptance cases](SPEC.md#active-template-at-generati
 
 **Client answer.** Account creation and sign-in are delegated to the delivery.
 
-**Decision and rationale.** Provision named Consultant and Manager accounts
-with the backend account command. Use the app-managed sessions in Q9. The
-named accounts let reviewers exercise both roles and let the server revoke
-individual access. Keep production single sign-on outside this delivery.
+**Decision and rationale.** Assign named users Consultant or Manager app roles in a dedicated single-tenant
+Entra registration for Azure. Local development retains the password account command.
 
 ### Q11 · Position access
 
@@ -54,10 +52,11 @@ with named accounts.
 **Client answer.** Generate reports exclusively from CVs. Reject any
 other document with a clear message.
 
-**Decision and rationale.** Validate the PDF format at upload and classify
-its contents in the existing asynchronous generation job. Generate only
-after positive CV classification, including for sparse CVs. A cover letter,
-another non-CV, or an unverified document type results in `not_a_cv` and
+**Decision and rationale.** Validate the PDF format at upload. In the
+generation job, use a single Boolean `is_cv` to decide if the document
+contains a CV. Accept sparse CVs. Treat uncertainty as `false` and use
+`cv_regions` to restrict evidence to the CV portion of a mixed PDF.
+A `false` result leads to `not_a_cv` and
 the message **Upload the candidate's full CV to generate a report.** Show
 the replacement action on that Candidate. This keeps a mixed batch moving
 and gives the Consultant a recovery path. A previously generated report
@@ -80,7 +79,6 @@ and the documented fallback if the Candidate name is unavailable.
 ### Open for a later rollout
 
 - Whether to offer missing-field settings per Position.
-- Which identity provider to use if production sign-in requires single sign-on.
 
 ## Adopted engineering decisions
 
@@ -110,9 +108,48 @@ New fields can enter the extraction request through a template change. Determini
 
 Start with PyMuPDF (`fitz`) text blocks and coordinates. Normalize wrapped tokens and multi-column reading order. Render individual pages for multimodal Azure OpenAI extraction only when text is empty, corrupt, or fails basic quality checks. Require a supporting CV quote or source reference for every extracted field in the structured JSON. Leave unsupported fields null or missing.
 
+The model classifies the supplied document independently of the requested
+fields. A CV classification identifies the CV regions with inclusive line
+ranges for normalized text and bounding boxes for fallback page images.
+Evidence for a CV value must fit within those regions. Region coordinates
+are validated during extraction and stay out of the stored result.
+
 **Consequence**
 
 Text-first processing keeps routine model requests smaller. The image path handles damaged text layers and layouts that defeat text extraction. Evidence travels with extracted values as candidate data and stays out of logs.
+
+**Extraction and Azure adapter details**
+
+Read columns from left to right, with each column in top-to-bottom order.
+Join soft-hyphen line wraps and compare NFC text with collapsed whitespace.
+Use unique source lines or image positions to bound evidence for sibling
+items. When an item has no unique source anchor, use the model's item order
+within its parent's bounds. Image transcription comes from the model.
+Validate that the cited image was sent, that its region is in bounds, and
+that the transcription contains the value.
+
+Render fallback images with a longest side of at most 1,600 pixels. Allow
+up to 3,072 output tokens for each extraction call. A second call supplies
+the validated text result and asks for a complete tree. An image response
+that loses supported text facts or citations fails with
+`invalid_extraction_result`.
+
+Use `AzureOpenAIProvider(endpoint=..., deployment=..., api_key=...)` with
+the server-side Azure variables in `.env.example`. The deployment must
+support images and JSON mode through Azure's v1 Chat Completions endpoint.
+The worker also accepts Azure v1 Responses and Chat Completions URLs as
+resource configuration and sends its Chat Completions payload to the same host.
+The provider supplies the engine's schema in the system prompt. The engine
+validates the returned JSON against its own contract.
+[Azure JSON mode](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/json-mode) ·
+[Azure image inputs](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/gpt-with-vision)
+
+Estimate input at one token per three UTF-8 bytes of prompt, schema, and
+user text, plus message overhead and a high-detail image estimate based on
+512-pixel tiles. The executor adds the requested output allowance to the
+reservation. The provider makes one request per call and returns Azure's
+retry time to the worker on HTTP 429.
+[Azure image token calculation](https://learn.microsoft.com/en-us/ai-builder/licensing-prompt-tokens)
 
 ### Q6 · Durable queue and Azure OpenAI budget
 
@@ -134,21 +171,28 @@ Use PostgreSQL for application records, sessions, generation jobs, and PDF and W
 
 An upload and its queued work can be committed together. Keeping files in PostgreSQL simplifies the prototype’s storage setup and increases database and backup size as volume grows. The local placeholder is in `.env.example`. The actual connection string belongs in the developer’s `.env` or hosted server configuration.
 
-### Q9 · App-managed demo sign-in
+### Q9 · Hosted Entra sign-in and local password sessions
 
 **Decision**
 
-Provision individual demo accounts through a backend command that prompts for passwords. Store Argon2id password hashes. Use opaque tokens with PostgreSQL-backed sessions and `HttpOnly` cookies, with `Secure` enabled on the hosted deployment. Enforce the authenticated role on the server.
+Container Apps authenticates hosted users. FastAPI authorizes the current
+platform principal on every protected route and requires a recognized app role.
+Manager includes Consultant access. Tenant and user object IDs provide stable
+attribution across display-name changes. Entra accounts have no local password.
+Local development uses Argon2id and revocable PostgreSQL sessions. Both modes
+enforce the same role and origin checks.
 
 **Consequence**
 
-Logout and revocation take effect server-side. The application owns password handling, session issuance, and revocation for the demo.
+Hosted login and logout use the platform endpoints. Assignment changes become
+visible when Entra issues updated claims. The API accepts hosted claims only
+behind the authenticated ingress and loopback proxy.
 
 ### Q10 · Azure deployment and operating cost
 
 **Decision**
 
-Deploy the web/API and the background worker as separate Azure Container Apps on the Consumption workload profile. Give the web/API public HTTPS ingress and use app-managed sign-in. Disable ingress for the worker. Use a PostgreSQL advisory lock so only one worker processes the shared model queue. Use Azure Database for PostgreSQL Flexible Server with firewall rules scoped to the Container Apps outbound IPs and TLS via `sslmode=require`.
+Deploy the web/API and the background worker as separate Azure Container Apps on the Consumption workload profile. Give the web/API public HTTPS ingress and enable Container Apps authentication with Entra. Disable ingress for the worker. Use a PostgreSQL advisory lock so only one worker processes the shared model queue. Use Azure Database for PostgreSQL Flexible Server with firewall rules scoped to the Container Apps outbound IPs and TLS via `sslmode=require`.
 
 **Consequence**
 
@@ -173,6 +217,26 @@ Record each generation as a Candidate-linked job and, on success, a separate art
 **Consequence**
 
 Job results can be traced back to their inputs. A delayed job cannot displace a newer successful report. Consultants retain an immediate download while reviewing the status of a rerun.
+
+### Portal transaction boundaries
+
+Use a PostgreSQL transaction advisory lock to order writes that touch the
+active version, Positions, submissions, or job attempts. Keep uploads
+in spooled files while hashing and counting bytes. Read one bounded file
+into memory for format validation after checking the active version.
+This keeps replay and activation atomic without holding a transaction open
+during an upload.
+
+The worker uses the same database connection for its advisory lock and its
+claim, quota, and outcome writes. If that connection is lost, the next
+worker recovers the original jobs and gives each attempt a new claim token.
+A report artifact stores its evidence with its immutable job and source revision.
+
+Next.js forwards API requests to FastAPI on the server. The browser uses
+one origin. The API checks that origin on mutations and stores only hashes
+of session tokens. The API and worker accept injected engines for isolated
+tests. The worker entry point accepts a model-provider factory for tests
+using both integrated engines.
 
 ### Q15 · Verification strategy
 
@@ -273,3 +337,43 @@ When Azure OpenAI returns HTTP 429 with a valid `Retry-After`, persist the provi
 **Consequence**
 
 Both workflows wait through a worker restart until the provider's minimum passes. The affected job still follows its own backoff and jitter schedule. Waiting for the shared pause uses none of the waiting job's retries. [Shared pause acceptance](SPEC.md#shared-model-pause)
+
+## Implementation details
+
+### Local implementation baseline
+
+The coordinator maintains the shared types in `backend/fabrikam/contracts` and
+the HTTP schema in `docs/openapi.json`. Work packages import these interfaces.
+The local Python project uses uv and Python 3.12+. Synthetic fixtures are built
+in memory. Automated workflows inject a model provider and use a dedicated local
+PostgreSQL database. Q17 and Q21 guide implementation pending client feedback.
+
+### Release packaging and Azure prerequisites
+
+Package the API, worker, migrations, and account CLI in one Python image. Use a
+separate Next.js image. Next.js and FastAPI share a Container App and communicate
+over loopback. Azure routes HTTPS to Next.js. The portal can idle at zero
+replicas. Keep one worker replica to poll the durable PostgreSQL queue.
+
+Use the existing private Azure Container Registry and provisioned Azure OpenAI
+deployment. A user-assigned managed identity pulls the images. Reference the
+database URI and the model credential through Container Apps secrets. Give
+the model credential to the worker and use a separate PostgreSQL login for
+application queries and migrations.
+
+Use PostgreSQL 16 on Burstable `Standard_B1ms` with 32 GiB and seven days of
+backup retention. Check the regional SKU and grant eligibility at release.
+Bootstrap the apps with no ingress or database clients to discover their
+outbound IPs. Run migrations from a temporarily allowlisted runner. Release
+images by digest and keep schema changes backward compatible during an
+in-place rollout.
+
+Store synthetic smoke data locally until the hosted evaluation is authorized.
+The release creates no log analytics workspace. Treat any change to data
+retention, identity, or access as a separate product decision.
+
+### Portal · Position activity and Word mapping review
+
+The dashboard uses the Position summary list as its only Position read. The shortlist count appears on Position detail, where the response includes Candidates. Report availability and the latest attempt are shown separately because a failed or pending attempt can coexist with a downloadable report.
+
+Template history displays confirmation dates. The portal labels activation of a version confirmed before the active version as rollback. Both actions call the same activation route and affect future jobs. Proposals use their review state because their payload has no upload timestamp. The mapping review shows the Word engine's warnings and blockers alongside CV and Position sources. Missing-field behavior stays in the approved Word mapping.

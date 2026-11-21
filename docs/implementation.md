@@ -43,8 +43,7 @@ Implement the documented request and response shapes and generate OpenAPI
 from the route declarations. Use the role matrix as the authorization test
 matrix. [Routes and roles](contracts.md#roles-and-route-matrix)
 
-Use Argon2id and opaque revocable PostgreSQL sessions. Use `HttpOnly` cookies
-and `Secure` cookies when hosted. Enforce same-origin checks on browser
+Use Container Apps authentication and Entra app roles on Azure. Local password accounts use Argon2id and opaque revocable PostgreSQL sessions with `HttpOnly` cookies. Enforce same-origin checks on browser
 mutations. Validate PDF and DOCX contents and apply the
 [15 MiB per-file limit](contracts.md#upload-size-limit).
 Resolve the active version, allocate the generation number, and save the
@@ -132,8 +131,8 @@ through normalization. Send page images for pages whose text fails quality
 checks through the worker's model executor. Parse structured responses with strict Pydantic v2 models. Verify quoted
 text against the relevant page and validate image evidence references against
 the submitted page and region. Keep unsupported facts missing. Return the
-document kind and supported values. The worker rejects non-CVs and unverified
-document types before rendering or saving an artifact.
+Boolean `is_cv` flag and supported values. The worker requires `is_cv: true`
+before rendering or saving an artifact.
 
 **Acceptance.** Stub model calls in tests. An unseen field in the mapping reaches
 the request and can appear in the result. Tests cover wrapped text, multi-column

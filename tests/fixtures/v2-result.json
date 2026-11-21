@@ -1,0 +1,90 @@
+{
+  "is_cv": true,
+  "root": {
+    "fields": {
+      "candidate_name": {
+        "value": "Alex Example",
+        "evidence": [{ "kind": "text", "page": 1, "quote": "Alex Example" }]
+      },
+      "professional_membership": {
+        "value": "Synthetic Engineering Guild",
+        "evidence": [
+          {
+            "kind": "text",
+            "page": 1,
+            "quote": "Member of the Synthetic Engineering Guild"
+          }
+        ]
+      },
+      "location": null
+    },
+    "groups": {
+      "employment": [
+        {
+          "fields": {
+            "employer": {
+              "value": "Example Systems",
+              "evidence": [
+                { "kind": "text", "page": 1, "quote": "Example Systems" }
+              ]
+            }
+          },
+          "groups": {
+            "roles": [
+              {
+                "fields": {
+                  "title": {
+                    "value": "Engineer",
+                    "evidence": [
+                      {
+                        "kind": "text",
+                        "page": 1,
+                        "quote": "Engineer, 2021–Present"
+                      }
+                    ]
+                  },
+                  "dates": {
+                    "value": "2021–Present",
+                    "evidence": [
+                      {
+                        "kind": "text",
+                        "page": 1,
+                        "quote": "Engineer, 2021–Present"
+                      }
+                    ]
+                  }
+                },
+                "groups": {}
+              },
+              {
+                "fields": {
+                  "title": {
+                    "value": "Lead Engineer",
+                    "evidence": [
+                      {
+                        "kind": "text",
+                        "page": 2,
+                        "quote": "Lead Engineer, Mar 2023–Present"
+                      }
+                    ]
+                  },
+                  "dates": {
+                    "value": "Mar 2023–Present",
+                    "evidence": [
+                      {
+                        "kind": "text",
+                        "page": 2,
+                        "quote": "Lead Engineer, Mar 2023–Present"
+                      }
+                    ]
+                  }
+                },
+                "groups": {}
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

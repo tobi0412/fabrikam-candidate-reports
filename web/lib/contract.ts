@@ -1,0 +1,173 @@
+import * as z from "zod/mini";
+
+const id = z.string();
+const state = z.enum([
+  "queued",
+  "running",
+  "retry_wait",
+  "succeeded",
+  "failed",
+]);
+const errorCode = z.nullable(z.string());
+
+export const issue = z.object({
+  file_index: z.int(),
+  code: z.enum(["file_too_large", "invalid_pdf"]),
+});
+
+export const errorBody = z.object({
+  code: z.string(),
+  message: z.string(),
+  issues: z.optional(z.array(issue)),
+});
+
+export const session = z.object({
+  account_id: id,
+  username: z.string(),
+  role: z.enum(["Consultant", "Manager"]),
+  expires_at: z.nullable(z.string()),
+});
+
+export const positionSummary = z.object({
+  position_id: id,
+  job_title: z.string(),
+  hiring_company: z.string(),
+  created_by: id,
+  created_at: z.string(),
+});
+
+export const positionList = z.object({ positions: z.array(positionSummary) });
+
+const attempt = z.object({
+  job_id: id,
+  generation_number: z.int(),
+  cv_revision_id: id,
+  state,
+  next_attempt_at: z.nullable(z.string()),
+  error_code: errorCode,
+});
+
+const artifact = z.object({
+  artifact_id: id,
+  generation_number: z.int(),
+  cv_revision_id: id,
+  filename: z.string(),
+});
+
+export const candidate = z.object({
+  candidate_id: id,
+  position_id: id,
+  latest_cv_revision_id: id,
+  latest_cv_filename: z.string(),
+  latest_attempt: attempt,
+  available_artifact: z.nullable(artifact),
+});
+
+export const positionDetail = z.extend(positionSummary, {
+  active_template_version_id: z.nullable(id),
+  candidates: z.array(candidate),
+});
+
+export const batchResult = z.object({
+  accepted: z.array(
+    z.object({
+      file_index: z.int(),
+      candidate_id: id,
+      cv_revision_id: id,
+      job_id: id,
+    })
+  ),
+  issues: z.array(issue),
+});
+
+export const revision = z.object({ candidate_id: id, cv_revision_id: id });
+
+export const generation = z.object({
+  job_id: id,
+  generation_number: z.int(),
+  cv_revision_id: id,
+});
+
+const field = z.object({
+  field_id: id,
+  label: z.string(),
+  description: z.string(),
+  source: z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("cv") }),
+    z.object({
+      kind: z.literal("position"),
+      key: z.enum(["job_title", "hiring_company"]),
+    }),
+  ]),
+  target_context: z.nullable(z.string()),
+  can_remove_line: z.boolean(),
+});
+
+const group = z.object({
+  group_id: id,
+  context: z.string(),
+  fields: z.array(field),
+  get groups() {
+    return z.array(group);
+  },
+});
+
+const summary = z.object({
+  fields: z.array(field),
+  groups: z.array(group),
+  protected_regions: z.array(
+    z.object({
+      kind: z.enum(["fixed_text", "comments"]),
+      context: z.string(),
+    })
+  ),
+  candidate_name_field_id: z.nullable(id),
+});
+
+export const proposal = z.object({
+  proposal_id: id,
+  filename: z.string(),
+  revision: z.int(),
+  analysis_job_id: id,
+  analysis_state: z.nullable(state),
+  next_attempt_at: z.nullable(z.string()),
+  error_code: errorCode,
+  review_state: z.enum(["pending", "reviewable", "confirmed", "canceled"]),
+  confirmed_version_id: z.nullable(id),
+  mapping: z.nullable(summary),
+  issues: z.array(
+    z.object({
+      code: z.string(),
+      message: z.string(),
+      severity: z.enum(["warning", "blocking"]),
+      field_id: z.nullable(id),
+      group_id: z.nullable(id),
+      location: z.nullable(z.string()),
+      choices: z.array(z.object({ id, context: z.string() })),
+    })
+  ),
+});
+
+export const version = z.object({
+  template_version_id: id,
+  proposal_id: id,
+  filename: z.string(),
+  confirmed_at: z.string(),
+  is_active: z.boolean(),
+});
+
+export const templateList = z.object({
+  active_version_id: z.nullable(id),
+  proposals: z.array(proposal),
+  versions: z.array(version),
+});
+
+export type Session = z.infer<typeof session>;
+export type Position = z.infer<typeof positionDetail>;
+export type Candidate = z.infer<typeof candidate>;
+export type JobState = z.infer<typeof state>;
+export type Proposal = z.infer<typeof proposal>;
+export type TemplateList = z.infer<typeof templateList>;
+export type ReviewField = z.infer<typeof field>;
+export type ReviewGroup = z.infer<typeof group>;
+export type FileIssue = z.infer<typeof issue>;

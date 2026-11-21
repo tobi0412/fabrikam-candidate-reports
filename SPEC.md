@@ -62,7 +62,7 @@ The decision log records Fabrikam’s answers and the adopted delivery and engin
 ### Runtime and deployment
 
 - Use a Next.js UI with strict TypeScript and a FastAPI backend with Python 3.12+, strict type hints, and Pydantic v2. The API and worker share the Python codebase and run as separate entry points. The browser uses one origin for the UI and API.
-- Provision individual demo accounts with explicit roles through a backend command. Use Argon2id password hashes, opaque session tokens, and PostgreSQL-backed sessions so the server can revoke them. Use `HttpOnly` cookies and enable `Secure` in the hosted environment.
+- Authenticate hosted users with Microsoft Entra through Container Apps and authorize Consultant and Manager app roles in FastAPI. Local development uses named password accounts and revocable PostgreSQL sessions.
 - Use PostgreSQL for application data, file contents, sessions, and the durable queue. Serialize Azure OpenAI calls with one active worker and a PostgreSQL advisory lock.
 - Assign a fresh claim token whenever a worker starts a job attempt. A replacement worker invalidates old claims when it requeues interrupted jobs. Save an attempt's output or retry state only while its token is current.
 - Share a budget of 9,000 tokens per rolling 60 seconds across template analysis and CV extraction. Before each outbound call, reserve estimated input tokens, including images, plus the maximum output allowance. Preserve active reservations across worker restarts.

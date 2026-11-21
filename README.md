@@ -4,7 +4,7 @@ Fabrikam Candidate Reports is designed to turn candidate PDFs into editable Word
 
 **Project status**
 
-The application and hosted demo are planned. The product specification records the user stories. The implementation specification defines the work packages. The contracts define the Python interfaces, HTTP routes, and synthetic fixture outputs. [Product specification](SPEC.md) · [Implementation specification](docs/implementation.md) · [Implementation contracts](docs/contracts.md) · [Decision log](DECISIONS.md)
+The application runs locally. The hosted demo is planned. The product specification records the user stories. The implementation specification defines the work packages. The contracts define the Python interfaces, HTTP routes, and synthetic fixture outputs. [Product specification](SPEC.md) · [Implementation specification](docs/implementation.md) · [Implementation contracts](docs/contracts.md) · [Decision log](DECISIONS.md)
 
 ## Reporting workflow
 
@@ -29,7 +29,29 @@ The web UI and API share one origin. The API and worker share validation and bus
 
 ## Local setup
 
-Plan for Node.js, Python 3.12+, PostgreSQL, and the provisioned Azure OpenAI deployment. Backend scaffolding will add installation, database migration, demo account provisioning, and startup commands.
+Install Node.js, uv, and PostgreSQL. Set `DATABASE_URL` in the ignored `.env` file for a local database. Use the provisioned Azure OpenAI settings for actual model calls.
+
+From the repository root, install the dependencies, apply the schema, and provision two named accounts. The account command prompts for a password. For scripted setup, use `--password-env VARIABLE`.
+
+```sh
+uv sync --python 3.12
+uv run python -m fabrikam.migrations
+uv run python -m fabrikam.accounts demo-manager Manager
+uv run python -m fabrikam.accounts demo-consultant Consultant
+npm --prefix web ci
+```
+
+Start each process in its own terminal from the repository root.
+
+```sh
+uv run uvicorn fabrikam.api.app:app --host 127.0.0.1 --port 8000 --no-access-log
+uv run python -m fabrikam.worker
+npm --prefix web run dev
+```
+
+Open http://localhost:3000 to sign in. If you use a different browser origin, set `PORTAL_ORIGIN` on the API to its exact scheme, host, and port. Next.js connects to `http://127.0.0.1:8000` by default. Set `API_UPSTREAM` on the Next.js process to change that address.
+
+Set `FABRIKAM_MODEL_PROVIDER` to a server-side `module:factory` for a stub model. The worker calls the factory without arguments and uses the integrated Word and extraction engines. Generate the API specification with `uv run python -m fabrikam.api.openapi`.
 
 The server configuration is described in [.env.example](.env.example).
 
@@ -44,14 +66,17 @@ Store local credentials in `.env` and keep it outside version control. Keep CVs,
 
 ## Deployment and release plan
 
+Hosted sign-in uses Microsoft Entra through Container Apps authentication. Assign the Consultant and Manager app roles in the enterprise application. FastAPI checks those roles on each protected request. Local development uses the password accounts above.
+
 The hosted evaluation will use Azure Container Apps on the Consumption workload profile, with one HTTPS web/API app and a separate worker app whose ingress is disabled. Azure Database for PostgreSQL Flexible Server will use a firewall allowlist for Container Apps outbound IPs and a connection configured with `sslmode=require`. The worker that holds the PostgreSQL advisory lock can start model calls. Claim tokens guard attempt writes after a worker takes over.
 
-The release runbook will cover building the images, applying schema migrations, deploying both apps, and verifying sign-in, role enforcement, and a generated Word download. It will also cover updating the database allowlist when outbound IPs change and rolling back a bad release. Hosted credentials will use server-side Azure secret references. The demo targets $0 out of pocket within eligible grants or credits. [Azure Consumption pricing](https://azure.microsoft.com/en-us/pricing/details/container-apps/) · [Azure free offers](https://azure.microsoft.com/en-us/pricing/purchase-options/azure-account)
+The release runbook covers local image builds and smoke tests, database migration, Azure release, firewall updates, and rollback. Hosted credentials will use server-side Azure secret references. The demo targets $0 out of pocket within eligible grants or credits. [Release runbook](docs/release.md) · [Azure Consumption pricing](https://azure.microsoft.com/en-us/pricing/details/container-apps/) · [Azure free offers](https://azure.microsoft.com/en-us/pricing/purchase-options/azure-account)
 
 ## Verification plan
 
-- Run `pytest` API integration tests against PostgreSQL with stubbed Azure OpenAI. Cover the Consultant and Manager flows, upload and regeneration, queue retries, stale job completion, and Word downloads.
+- Run `uv run pytest` against a dedicated PostgreSQL database with stubbed Azure OpenAI. Set `PORTAL_TEST_DATABASE_URL` to use a different database from `DATABASE_URL`. Cover the Consultant and Manager flows, upload and regeneration, queue retries, stale job completion, and Word downloads.
 - Use the shared synthetic fixtures for unit, API, and document fidelity tests. Check Word formatting, nested career blocks, evidence, missing fields, and a field introduced by template revision. [Synthetic fixtures and expected results](docs/contracts.md#synthetic-fixtures-and-expected-results)
+- Run `npm --prefix web run typecheck` and `npm --prefix web run build`. Install the Playwright Chromium browser with `npx --prefix web playwright install chromium`, then run `npm --prefix web test`.
 - Use the six supplied PDFs for local manual and demo verification. Verify that the application letter is rejected. Keep the supplied PDFs out of automated test fixtures and version control.
 
 ## Decision log
@@ -68,7 +93,7 @@ The decision log records Fabrikam’s answers, the choices delegated to the deli
 | Q6 · Rate limit                      | Use the durable queue, shared token budget, and 429 backoff.                                      | Users can see queued and retrying work.                                                    |
 | Q7 · Persistence                     | Store records, files, and jobs in PostgreSQL. Apply a per-file upload limit.                      | An upload and its queued work can be saved together.                                       |
 | Q8 · Identity                        | Provision named Consultant and Manager accounts.                                                  | The evaluation can exercise both roles.                                                    |
-| Q9 · Sessions                        | Use app-managed sign-in and PostgreSQL-backed sessions.                                           | The server can revoke sessions.                                                            |
+| Q9 · Sessions                        | Use Entra on Azure and database-backed sessions locally.                                           | The server can revoke sessions.                                                            |
 | Q10 · Hosting                        | Use Azure Container Apps Consumption and Flexible Server with TLS and firewall rules.             | Web and worker can be released independently.                                              |
 | Q11 · Position access                | Allow authenticated Consultants and Managers to collaborate.                                      | Record the Position creator and enforce Manager-only permissions.                          |
 | Q12 · Cover letters                  | Generate reports only from CVs.                                                                   | Ask for a replacement CV when a document is rejected.                                      |

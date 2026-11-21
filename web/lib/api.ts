@@ -1,0 +1,98 @@
+import type { ZodMiniType } from "zod/mini";
+import { errorBody, type FileIssue } from "./contract";
+
+type Mutation = {
+  method: "POST" | "PATCH" | "DELETE";
+  body?: FormData | object;
+  key?: string;
+};
+
+export class PortalError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+    readonly issues: FileIssue[] = []
+  ) {
+    super(message);
+  }
+}
+
+export function endpoint(path: string) {
+  return "/api/v1" + path;
+}
+
+async function send(path: string, mutation?: Mutation, signal?: AbortSignal) {
+  const headers = new Headers();
+  let body: BodyInit | undefined;
+  if (mutation?.body instanceof FormData) {
+    body = mutation.body;
+  } else if (mutation?.body !== undefined) {
+    headers.set("Content-Type", "application/json");
+    body = JSON.stringify(mutation.body);
+  }
+  if (mutation?.key) headers.set("Idempotency-Key", mutation.key);
+  const res = await fetch(endpoint(path), {
+    method: mutation?.method ?? "GET",
+    credentials: "same-origin",
+    cache: "no-store",
+    headers,
+    body,
+    signal,
+  });
+  if (!res.ok) {
+    if (res.status === 401 && path !== "/session")
+      window.dispatchEvent(new Event("fabrikam:expired"));
+    const payload: unknown = await res.json().catch(() => null);
+    const error = errorBody.safeParse(payload);
+    throw error.success
+      ? new PortalError(
+          res.status,
+          error.data.code,
+          error.data.message,
+          error.data.issues
+        )
+      : new PortalError(
+          res.status,
+          "internal_error",
+          "The request could not be completed."
+        );
+  }
+  return res;
+}
+
+export async function read<T>(
+  path: string,
+  schema: ZodMiniType<T>,
+  signal?: AbortSignal
+): Promise<T> {
+  const response = await send(path, undefined, signal);
+  const payload: unknown = await response.json();
+  return schema.parse(payload);
+}
+
+export async function mutate<T>(
+  path: string,
+  schema: ZodMiniType<T>,
+  mutation: Mutation
+): Promise<T> {
+  const response = await send(path, mutation);
+  const payload: unknown = await response.json();
+  return schema.parse(payload);
+}
+
+export async function remove(path: string, method: "POST" | "DELETE") {
+  await send(path, { method });
+}
+
+export function fileForm(file: File) {
+  const data = new FormData();
+  data.append("file", file);
+  return data;
+}
+
+export function message(error: unknown) {
+  return error instanceof PortalError
+    ? error.message
+    : "The request could not be completed. Try again.";
+}
