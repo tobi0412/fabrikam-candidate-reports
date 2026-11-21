@@ -9,6 +9,7 @@ import {
   useState,
   type FormEvent,
   type ReactNode,
+  type SVGProps,
 } from "react";
 import { message, mutate, PortalError, read, remove } from "./api";
 import { session, type JobState, type Session } from "./contract";
@@ -16,7 +17,7 @@ import { useSubmit } from "./use-submit";
 
 export const jobLabel: Record<JobState, string> = {
   queued: "Queued",
-  running: "Running",
+  running: "Processing",
   retry_wait: "Waiting to retry",
   succeeded: "Succeeded",
   failed: "Failed",
@@ -41,11 +42,67 @@ export function isPending(state: JobState | null) {
   return state === "queued" || state === "running" || state === "retry_wait";
 }
 
-export function readableDate(value: string) {
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(new Date(value));
+const dayFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+const timeFormat = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeStyle: "short",
+});
+
+export function DateLabel({
+  value,
+  withTime = false,
+}: {
+  value: string;
+  withTime?: boolean;
+}) {
+  return (
+    <time dateTime={value}>
+      {(withTime ? timeFormat : dayFormat).format(new Date(value))}
+    </time>
+  );
+}
+
+const glyphs = {
+  positions: "M3 7h18v13H3z M8 7V4h8v3 M3 12h18 M10 12v2h4v-2",
+  templates: "M6 3h9l4 4v14H6z M14 3v5h5 M9 12h7 M9 16h7",
+  plus: "M12 5v14 M5 12h14",
+  arrow: "M5 12h14 M13 6l6 6-6 6",
+  back: "M19 12H5 M11 6l-6 6 6 6",
+  upload: "M12 16V4 M7 9l5-5 5 5 M4 15v5h16v-5",
+  download: "M12 4v12 M7 11l5 5 5-5 M4 16v4h16v-4",
+  search: "M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0Z M14.2 14.2 20 20",
+  logout: "M10 4H4v16h6 M8 12h12 M16 8l4 4-4 4",
+};
+
+export function Icon({
+  name,
+  ...props
+}: { name: keyof typeof glyphs } & SVGProps<SVGSVGElement>) {
+  return (
+    <svg
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      {...props}
+    >
+      <path d={glyphs[name]} />
+    </svg>
+  );
+}
+
+export function Loading({ children }: { children: string }) {
+  return (
+    <p className="loading" role="status">
+      <span aria-hidden="true" />
+      {children}
+    </p>
+  );
 }
 
 export function Status({ state }: { state: JobState }) {
@@ -94,7 +151,10 @@ function Brand() {
   return (
     <Link href="/" className="brand">
       <span aria-hidden="true">F</span>
-      <strong>Fabrikam</strong>
+      <span className="brand-name" translate="no">
+        <strong>Fabrikam</strong>
+        <small>Candidate Reports</small>
+      </span>
     </Link>
   );
 }
@@ -135,7 +195,13 @@ function SignIn({ onSignIn }: { onSignIn: (value: Session) => void }) {
         <form onSubmit={signIn} className="form-stack">
           <label>
             Username
-            <input name="username" autoComplete="username" required />
+            <input
+              name="username"
+              autoComplete="username"
+              spellCheck={false}
+              required
+              disabled={submission.busy}
+            />
           </label>
           <label>
             Password
@@ -144,11 +210,12 @@ function SignIn({ onSignIn }: { onSignIn: (value: Session) => void }) {
               type="password"
               autoComplete="current-password"
               required
+              disabled={submission.busy}
             />
           </label>
           <ErrorMessage>{error}</ErrorMessage>
           <button className="primary" disabled={submission.busy}>
-            Sign in
+            {submission.busy ? "Signing in…" : "Sign in"}
           </button>
         </form>
       </div>
@@ -206,7 +273,11 @@ export function PortalShell({
       <main className="login">
         <div className="login-panel">
           <Brand />
-          <p role="status">{error || "Opening your workspace…"}</p>
+          {error ? (
+            <ErrorMessage>{error}</ErrorMessage>
+          ) : (
+            <Loading>Opening your workspace…</Loading>
+          )}
           {entra && error && <a href="/.auth/logout">Sign out of Microsoft</a>}
           {error && (
             <button
@@ -228,7 +299,10 @@ export function PortalShell({
       <main className="login">
         <div className="login-panel">
           <Brand />
-          <a href="/.auth/login/aad">Sign in with Microsoft</a>
+          <h1>Sign in</h1>
+          <a className="button primary" href="/.auth/login/aad">
+            Sign in with Microsoft
+          </a>
         </div>
       </main>
     );
@@ -236,6 +310,9 @@ export function PortalShell({
 
   return (
     <div className="workspace">
+      <a className="skip-link" href="#main-content">
+        Skip to content
+      </a>
       <aside className="sidebar">
         <Brand />
         <nav aria-label="Workspace">
@@ -243,20 +320,22 @@ export function PortalShell({
             href="/"
             aria-current={section === "positions" ? "page" : undefined}
           >
-            Positions
+            <Icon name="positions" /> Positions
           </Link>
           {account.role === "Manager" && (
             <Link
               href="/templates"
               aria-current={section === "templates" ? "page" : undefined}
             >
-              Templates
+              <Icon name="templates" /> Templates
             </Link>
           )}
         </nav>
         <div className="account">
-          <strong>{account.username}</strong>
-          <span>{account.role}</span>
+          <div className="account-name">
+            <strong>{account.username}</strong>
+            <span>{account.role}</span>
+          </div>
           <button
             disabled={signOut.busy}
             onClick={() =>
@@ -274,11 +353,11 @@ export function PortalShell({
               })
             }
           >
-            Sign out
+            <Icon name="logout" /> {signOut.busy ? "Signing out…" : "Sign out"}
           </button>
         </div>
       </aside>
-      <main className="content">
+      <main className="content" id="main-content" tabIndex={-1}>
         <ErrorMessage>{error}</ErrorMessage>
         {children(account)}
       </main>

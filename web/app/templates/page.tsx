@@ -20,11 +20,13 @@ import {
   type TemplateList,
 } from "../../lib/contract";
 import {
+  DateLabel,
   ErrorMessage,
+  Icon,
+  Loading,
   isPending,
   jobError,
   PortalShell,
-  readableDate,
   Status,
   usePolling,
 } from "../../lib/ui";
@@ -36,16 +38,15 @@ function Fields({ fields }: { fields: ReviewField[] }) {
     <dl className="review-fields">
       {fields.map((field) => (
         <div key={field.field_id}>
-          <dt>
-            {field.label}
-            <small>
-              {field.source.kind === "cv"
-                ? "CV"
-                : field.source.key === "job_title"
-                  ? "Position job title"
-                  : "Position hiring company"}
-            </small>
-          </dt>
+          <dt>{field.label}</dt>
+          {field.source.kind === "position" && (
+            <dd className="source-key">
+              From{" "}
+              {field.source.key === "job_title"
+                ? "Position job title"
+                : "Position hiring company"}
+            </dd>
+          )}
           <dd>{field.description}</dd>
           {field.target_context && (
             <dd className="word-context">{field.target_context}</dd>
@@ -56,11 +57,33 @@ function Fields({ fields }: { fields: ReviewField[] }) {
   );
 }
 
+function FieldSources({ fields }: { fields: ReviewField[] }) {
+  if (!fields.length) return null;
+  const cv = fields.filter(({ source }) => source.kind === "cv");
+  const position = fields.filter(({ source }) => source.kind === "position");
+  return (
+    <div className="field-sources">
+      {!!cv.length && (
+        <div>
+          <h5>From the CV</h5>
+          <Fields fields={cv} />
+        </div>
+      )}
+      {!!position.length && (
+        <div>
+          <h5>From the Position</h5>
+          <Fields fields={position} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Groups({ groups }: { groups: ReviewGroup[] }) {
   return groups.map((group) => (
-    <details className="review-group" key={group.group_id} open>
+    <details className="review-group" key={group.group_id}>
       <summary>{group.context}</summary>
-      <Fields fields={group.fields} />
+      <FieldSources fields={group.fields} />
       <Groups groups={group.groups} />
     </details>
   ));
@@ -78,17 +101,25 @@ function ProposalReview({
   const [notice, setNotice] = useState("");
   const path = `/templates/${review.proposal_id}`;
   const reviewable = review.review_state === "reviewable";
-  const hasBlockers = review.issues.some(
+  const blockers = review.issues.filter(
     (item) => item.severity === "blocking"
+  ).length;
+  const warnings = review.issues.length - blockers;
+  const orderedIssues = [...review.issues].sort(
+    (a, b) =>
+      Number(b.severity === "blocking") - Number(a.severity === "blocking")
   );
+  const heading = useRef<HTMLHeadingElement>(null);
 
-  function act(operation: () => Promise<unknown>) {
+  function act(operation: () => Promise<unknown>, success: string) {
     void transaction.run(async () => {
       setError("");
       setNotice("");
       try {
+        heading.current?.focus();
         await operation();
         await refresh();
+        setNotice(success);
       } catch (failure) {
         if (
           failure instanceof PortalError &&
@@ -105,32 +136,115 @@ function ProposalReview({
 
   return (
     <article className="surface proposal">
-      <div className="title-row">
-        <h3>{review.filename}</h3>
-        {review.review_state === "pending" && review.analysis_state ? (
-          <Status state={review.analysis_state} />
-        ) : (
-          <span className="status">
-            {review.review_state === "reviewable"
-              ? "Ready for review"
-              : review.review_state === "confirmed"
-                ? "Confirmed"
-                : "Canceled"}
-          </span>
-        )}
+      <div className="title-row proposal-heading">
+        <h3 tabIndex={-1} ref={heading}>
+          {review.filename}
+        </h3>
+        <div role="status">
+          {review.review_state === "pending" && review.analysis_state ? (
+            <Status state={review.analysis_state} />
+          ) : (
+            <span
+              className={`status ${reviewable && blockers ? "failed" : review.review_state === "confirmed" ? "succeeded" : ""}`}
+            >
+              {review.review_state === "reviewable"
+                ? blockers
+                  ? "Blocked"
+                  : "Ready for review"
+                : review.review_state === "confirmed"
+                  ? "Confirmed"
+                  : "Canceled"}
+            </span>
+          )}
+        </div>
       </div>
       {review.next_attempt_at && (
         <p className="muted">
-          Next attempt {readableDate(review.next_attempt_at)}
+          Next attempt <DateLabel value={review.next_attempt_at} withTime />
         </p>
       )}
       {review.error_code && (
-        <p className="notice error">{jobError(review.error_code)}</p>
+        <p className="notice error" role="status">
+          {jobError(review.error_code)} Upload a new copy to try again.
+        </p>
+      )}
+      {review.issues.length > 0 && (
+        <div className="issues">
+          <div className="title-row">
+            <h4>Mapping issues</h4>
+            <small role="status">
+              {[
+                blockers > 0 &&
+                  `${blockers} ${blockers === 1 ? "blocker" : "blockers"}`,
+                warnings > 0 &&
+                  `${warnings} ${warnings === 1 ? "warning" : "warnings"}`,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </small>
+          </div>
+          {orderedIssues.map((item, index) => (
+            <div
+              className={`notice ${item.severity === "blocking" ? "error" : "warning"}`}
+              key={`${item.code}-${index}`}
+            >
+              <strong>
+                {item.severity === "blocking"
+                  ? "Blocks confirmation"
+                  : "Warning"}
+              </strong>
+              <p>{item.message}</p>
+              {item.location && <p className="word-context">{item.location}</p>}
+              {reviewable &&
+                item.severity === "blocking" &&
+                !item.choices.length && (
+                  <p>
+                    Revise the affected section in Word and upload a new
+                    proposal.
+                  </p>
+                )}
+              {reviewable && item.field_id && item.choices.length > 0 && (
+                <ul className="choices">
+                  {item.choices.map((choice) => (
+                    <li key={choice.id}>
+                      <span
+                        className="word-context"
+                        id={`${review.proposal_id}-${index}-${choice.id}`}
+                      >
+                        {choice.context}
+                      </span>
+                      <button
+                        aria-describedby={`${review.proposal_id}-${index}-${choice.id}`}
+                        disabled={transaction.busy}
+                        onClick={() =>
+                          act(
+                            () =>
+                              mutate(path + "/mapping", proposal, {
+                                method: "PATCH",
+                                body: {
+                                  expected_revision: review.revision,
+                                  field_id: item.field_id,
+                                  choice_id: choice.id,
+                                },
+                              }),
+                            "Mapping choice saved."
+                          )
+                        }
+                      >
+                        Use this location
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          ))}
+        </div>
       )}
       {review.mapping && (
         <details open={reviewable} className="mapping">
           <summary>Word mapping</summary>
-          <Fields fields={review.mapping.fields} />
+          <FieldSources fields={review.mapping.fields} />
           {review.mapping.groups.length > 0 && (
             <>
               <h4>Repeated sections</h4>
@@ -156,69 +270,28 @@ function ProposalReview({
           )}
         </details>
       )}
-      {review.issues.length > 0 && (
-        <div className="issues">
-          <h4>Mapping issues</h4>
-          {review.issues.map((item, index) => (
-            <div
-              className={`notice ${item.severity === "blocking" ? "error" : "warning"}`}
-              key={`${item.code}-${index}`}
-            >
-              <strong>
-                {item.severity === "blocking"
-                  ? "Blocks confirmation"
-                  : "Warning"}
-              </strong>
-              <p>{item.message}</p>
-              {item.location && <p>{item.location}</p>}
-              {reviewable && item.field_id && item.choices.length > 0 && (
-                <ul className="choices">
-                  {item.choices.map((choice) => (
-                    <li key={choice.id}>
-                      <span className="word-context">{choice.context}</span>
-                      <button
-                        disabled={transaction.busy}
-                        onClick={() =>
-                          act(() =>
-                            mutate(path + "/mapping", proposal, {
-                              method: "PATCH",
-                              body: {
-                                expected_revision: review.revision,
-                                field_id: item.field_id,
-                                choice_id: choice.id,
-                              },
-                            })
-                          )
-                        }
-                      >
-                        Use this location
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
       <ErrorMessage>{error}</ErrorMessage>
-      {notice && (
-        <p className="notice warning" role="status">
-          {notice}
-        </p>
-      )}
+      <div role="status">
+        {transaction.busy ? (
+          <p className="muted">Saving review…</p>
+        ) : (
+          notice && <p className="notice info">{notice}</p>
+        )}
+      </div>
       {(review.review_state === "pending" || reviewable) && (
         <div className="actions">
           {reviewable && (
             <button
               className="primary"
-              disabled={hasBlockers || transaction.busy}
+              disabled={!!blockers || transaction.busy}
               onClick={() =>
-                act(() =>
-                  mutate(path + "/confirm", version, {
-                    method: "POST",
-                    body: { expected_revision: review.revision },
-                  })
+                act(
+                  () =>
+                    mutate(path + "/confirm", version, {
+                      method: "POST",
+                      body: { expected_revision: review.revision },
+                    }),
+                  "Template confirmed. Activate it in Version history to use it."
                 )
               }
             >
@@ -229,7 +302,10 @@ function ProposalReview({
             disabled={transaction.busy}
             onClick={() => {
               if (window.confirm("Cancel this template proposal?"))
-                act(() => remove(path + "/cancel", "POST"));
+                act(
+                  () => remove(path + "/cancel", "POST"),
+                  "Proposal canceled."
+                );
             }}
           >
             Cancel proposal
@@ -252,7 +328,10 @@ function Templates() {
     const request = ++sequence.current;
     try {
       const current = await read("/templates", templateList, signal);
-      if (request === sequence.current && !signal?.aborted) setLibrary(current);
+      if (request === sequence.current && !signal?.aborted) {
+        setLibrary(current);
+        setError("");
+      }
     } catch (failure) {
       if (request === sequence.current && !signal?.aborted)
         setError(message(failure));
@@ -261,11 +340,7 @@ function Templates() {
 
   useEffect(() => {
     const controller = new AbortController();
-    read("/templates", templateList, controller.signal)
-      .then(setLibrary)
-      .catch((failure: unknown) => {
-        if (!controller.signal.aborted) setError(message(failure));
-      });
+    void refresh(controller.signal);
     return () => controller.abort();
   }, []);
 
@@ -299,110 +374,165 @@ function Templates() {
     });
   }
 
+  const active = library?.versions.find((item) => item.is_active);
+  const versionHeading = useRef<HTMLHeadingElement>(null);
+
   return (
     <>
       <header className="page-heading">
         <div>
           <h1>Templates</h1>
           <p className="muted">
-            Review Word templates and choose the active version for new reports
-            across all Positions.
+            Review Word mappings and choose the template used for new reports.
           </p>
         </div>
+        <nav className="template-jumps" aria-label="Template sections">
+          <a href="#new-template">Upload template</a>
+          <a href="#version-history">Version history</a>
+        </nav>
       </header>
       <ErrorMessage>{error}</ErrorMessage>
-      <div className="position-tools">
-        <section className="surface">
-          <h2>Upload a template</h2>
-          <p className="muted">DOCX · 15 MiB per file</p>
-          <form onSubmit={upload} className="form-stack">
-            <label className="file-zone">
-              Choose a Word template
-              <input
-                type="file"
-                accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                disabled={transaction.busy}
-                onChange={(event) => {
-                  transaction.reset("template");
-                  setFile(event.currentTarget.files?.[0]);
-                }}
-              />
-            </label>
-            {notice && (
-              <p className="notice success" role="status">
-                {notice}
-              </p>
-            )}
-            <div>
-              <button
-                className="primary"
-                disabled={!file || transaction.busy || !library}
-              >
-                Upload template
-              </button>
-            </div>
-          </form>
-        </section>
-        <section className="surface">
-          <h2>Version history</h2>
-          {library?.versions.length ? (
-            <ul className="versions">
-              {library.versions.map((item) => (
-                <li key={item.template_version_id}>
-                  <div>
-                    <strong>{item.filename}</strong>
-                    <small>{readableDate(item.confirmed_at)}</small>
-                  </div>
-                  {item.is_active ? (
-                    <span className="status succeeded">Active</span>
-                  ) : (
-                    <button
-                      disabled={transaction.busy}
-                      onClick={() =>
-                        void transaction.run(async () => {
-                          setError("");
-                          try {
-                            await mutate(
-                              `/templates/${item.template_version_id}/activate`,
-                              version,
-                              { method: "POST" }
-                            );
-                            await refresh();
-                          } catch (failure) {
-                            setError(message(failure));
-                          }
-                        })
-                      }
-                    >
-                      Activate
-                    </button>
-                  )}
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="muted">
-              {library ? "No confirmed versions." : "Loading versions…"}
-            </p>
-          )}
-        </section>
-      </div>
-      <section className="candidate-list">
-        <h2>Template proposals</h2>
-        {library?.proposals.length ? (
-          library.proposals.map((review) => (
-            <ProposalReview
-              key={review.proposal_id}
-              review={review}
-              refresh={refresh}
-            />
-          ))
+      <div className="template-updates" role="status">
+        {transaction.busy ? (
+          <p className="muted">Saving template changes…</p>
         ) : (
-          <p className="surface empty">
-            {library ? "No template proposals." : "Loading proposals…"}
-          </p>
+          notice && <p className="notice success">{notice}</p>
         )}
-      </section>
+      </div>
+      {!library &&
+        (error ? (
+          <button onClick={() => void refresh()}>Reload Templates</button>
+        ) : (
+          <Loading>Loading Templates…</Loading>
+        ))}
+      <div className="template-workspace">
+        <section className="proposal-list" aria-labelledby="proposals-title">
+          <h2 id="proposals-title">Template proposals</h2>
+          {library &&
+            (library.proposals.length ? (
+              library.proposals.map((review) => (
+                <ProposalReview
+                  key={review.proposal_id}
+                  review={review}
+                  refresh={refresh}
+                />
+              ))
+            ) : (
+              <p className="surface empty">
+                Upload a Word template to review its field mapping.
+              </p>
+            ))}
+        </section>
+        <div className="template-library">
+          <section className="surface" aria-labelledby="new-template">
+            <div className="panel-heading">
+              <h2 id="new-template" tabIndex={-1}>
+                Upload template
+              </h2>
+              <p className="muted">DOCX · 15 MiB per file</p>
+            </div>
+            <form onSubmit={upload} className="form-stack">
+              <div className="file-selection">
+                <label className="file-button">
+                  Choose Word file
+                  <input
+                    type="file"
+                    name="file"
+                    accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                    disabled={transaction.busy}
+                    onChange={(event) => {
+                      transaction.reset("template");
+                      setFile(event.currentTarget.files?.[0]);
+                    }}
+                  />
+                </label>
+                {file && <small>{file.name}</small>}
+              </div>
+              <div>
+                <button
+                  className="primary"
+                  disabled={!file || transaction.busy || !library}
+                >
+                  <Icon name="upload" /> Upload for review
+                </button>
+              </div>
+            </form>
+          </section>
+          <section
+            className="surface history"
+            aria-labelledby="version-history"
+          >
+            <div className="panel-heading">
+              <h2 id="version-history" tabIndex={-1} ref={versionHeading}>
+                Version history
+              </h2>
+              <p className="muted">
+                Activation applies to newly queued reports across all Positions.
+              </p>
+            </div>
+            {library?.versions.length ? (
+              <ul className="versions">
+                {library.versions.map((item) => {
+                  const rollback =
+                    active &&
+                    Date.parse(item.confirmed_at) <
+                      Date.parse(active.confirmed_at);
+                  return (
+                    <li key={item.template_version_id}>
+                      <div>
+                        <strong id={`version-${item.template_version_id}`}>
+                          {item.filename}
+                        </strong>
+                        <small>
+                          Confirmed <DateLabel value={item.confirmed_at} />
+                        </small>
+                      </div>
+                      {item.is_active ? (
+                        <span className="status succeeded">Active</span>
+                      ) : (
+                        <button
+                          disabled={transaction.busy}
+                          aria-describedby={`version-${item.template_version_id}`}
+                          onClick={() =>
+                            void transaction.run(async () => {
+                              setError("");
+                              setNotice("");
+                              versionHeading.current?.focus();
+                              try {
+                                await mutate(
+                                  `/templates/${item.template_version_id}/activate`,
+                                  version,
+                                  { method: "POST" }
+                                );
+                                await refresh();
+                                setNotice(
+                                  rollback
+                                    ? "Earlier template restored."
+                                    : "Template activated."
+                                );
+                              } catch (failure) {
+                                setError(message(failure));
+                              }
+                            })
+                          }
+                        >
+                          {rollback ? "Roll back" : "Activate"}
+                        </button>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              library && (
+                <p className="muted">
+                  Confirm a reviewed proposal to add the first version.
+                </p>
+              )
+            )}
+          </section>
+        </div>
+      </div>
     </>
   );
 }

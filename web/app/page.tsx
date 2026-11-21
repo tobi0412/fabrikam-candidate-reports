@@ -1,18 +1,36 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { message, mutate, read } from "../lib/api";
 import { positionList, positionSummary } from "../lib/contract";
-import { ErrorMessage, PortalShell, readableDate } from "../lib/ui";
+import { DateLabel, ErrorMessage, Icon, Loading, PortalShell } from "../lib/ui";
 import { useSubmit } from "../lib/use-submit";
+
+const positionFields = [
+  { name: "job_title", label: "Job title", error: "Enter a job title." },
+  {
+    name: "hiring_company",
+    label: "Hiring company",
+    error: "Enter a hiring company.",
+  },
+] as const;
 
 function Positions() {
   const [list, setList] =
     useState<ReturnType<typeof positionList.parse>["positions"]>();
   const [creating, setCreating] = useState(false);
-  const [error, setError] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [saveError, setSaveError] = useState("");
   const [load, setLoad] = useState(0);
+  const [search, setSearch] = useState(
+    () => new URLSearchParams(window.location.search).get("q") ?? ""
+  );
+  const [notice, setNotice] = useState("");
+  const [invalid, setInvalid] = useState<string[]>([]);
+  const createButton = useRef<HTMLButtonElement>(null);
+  const firstField = useRef<HTMLInputElement>(null);
+  const returnFocus = useRef(false);
   const submission = useSubmit();
 
   useEffect(() => {
@@ -20,85 +38,184 @@ function Positions() {
     read("/positions", positionList, controller.signal)
       .then((data) => setList(data.positions))
       .catch((failure: unknown) => {
-        if (!controller.signal.aborted) setError(message(failure));
+        if (!controller.signal.aborted) setLoadError(message(failure));
       });
     return () => controller.abort();
   }, [load]);
+
+  useEffect(() => {
+    if (!creating && !submission.busy && returnFocus.current) {
+      returnFocus.current = false;
+      createButton.current?.focus();
+    }
+  }, [creating, submission.busy]);
+
+  useEffect(() => {
+    if (creating && matchMedia("(pointer: fine)").matches)
+      firstField.current?.focus();
+  }, [creating]);
+
+  function changeSearch(value: string) {
+    setSearch(value);
+    const url = new URL(window.location.href);
+    if (value) url.searchParams.set("q", value);
+    else url.searchParams.delete("q");
+    window.history.replaceState(null, "", url);
+  }
+
+  function closeForm() {
+    submission.reset("position");
+    setCreating(false);
+    setInvalid([]);
+    setSaveError("");
+    returnFocus.current = true;
+  }
 
   function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
     const data = new FormData(form);
+    const jobTitle = String(data.get("job_title") ?? "").trim();
+    const company = String(data.get("hiring_company") ?? "").trim();
+    const errors = positionFields.filter(
+      ({ name }) => !(name === "job_title" ? jobTitle : company)
+    );
+    setInvalid(errors.map(({ name }) => name));
+    const firstError = errors[0];
+    if (firstError) {
+      const control = form.elements.namedItem(firstError.name);
+      if (control instanceof HTMLInputElement) control.focus();
+      return;
+    }
     void submission.run(async () => {
-      setError("");
+      setSaveError("");
       try {
         const saved = await mutate("/positions", positionSummary, {
           method: "POST",
-          body: {
-            job_title: data.get("job_title"),
-            hiring_company: data.get("hiring_company"),
-          },
+          body: { job_title: jobTitle, hiring_company: company },
           key: submission.key("position"),
         });
-        submission.reset("position");
-        setList((current) => [saved, ...(current ?? [])]);
-        setCreating(false);
+        setList((current) => [
+          saved,
+          ...(current ?? []).filter(
+            (item) => item.position_id !== saved.position_id
+          ),
+        ]);
+        changeSearch("");
+        setNotice("Position created.");
+        closeForm();
       } catch (failure) {
-        setError(message(failure));
+        setSaveError(message(failure));
       }
     });
   }
+
+  const query = search.trim().toLocaleLowerCase();
+  const visible = list?.filter(
+    ({ job_title, hiring_company }) =>
+      !query ||
+      [job_title, hiring_company].some((value) =>
+        value.toLocaleLowerCase().includes(query)
+      )
+  );
 
   return (
     <>
       <header className="page-heading">
         <div>
           <h1>Positions</h1>
-          <p className="muted">Prepare candidate reports for each shortlist.</p>
+          <p className="muted">
+            Open a shortlist to upload CVs and download Word reports.
+          </p>
         </div>
         <button
+          type="button"
+          ref={createButton}
           className="primary"
-          onClick={() => setCreating(true)}
-          disabled={creating || !list}
+          aria-expanded={creating}
+          aria-controls={creating ? "position-create" : undefined}
+          onClick={() => {
+            if (creating) closeForm();
+            else {
+              setNotice("");
+              setCreating(true);
+            }
+          }}
+          disabled={!list || submission.busy}
         >
-          New Position
+          <Icon name="plus" /> New Position
         </button>
       </header>
-      <ErrorMessage>{error}</ErrorMessage>
+      <span className="sr-only" role="status">
+        {notice}
+      </span>
       {creating && (
-        <section className="surface">
-          <h2>New Position</h2>
+        <section
+          id="position-create"
+          className="surface create-position"
+          aria-labelledby="create-title"
+        >
+          <h2 id="create-title">New Position</h2>
           <form
             onSubmit={create}
-            onChange={() => submission.reset("position")}
+            noValidate
             className="form-stack"
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && !submission.busy) closeForm();
+            }}
           >
             <div className="form-row">
-              <label>
-                Job title
-                <input name="job_title" required disabled={submission.busy} />
-              </label>
-              <label>
-                Hiring company
-                <input
-                  name="hiring_company"
-                  required
-                  disabled={submission.busy}
-                />
-              </label>
+              {positionFields.map(({ name, label, error }, index) => (
+                <div className="field" key={name}>
+                  <label htmlFor={name}>{label}</label>
+                  <input
+                    id={name}
+                    ref={index === 0 ? firstField : undefined}
+                    name={name}
+                    autoComplete="off"
+                    required
+                    disabled={submission.busy}
+                    aria-invalid={invalid.includes(name) || undefined}
+                    aria-describedby={name + "-error"}
+                    onChange={(event) => {
+                      submission.reset("position");
+                      setSaveError("");
+                      if (event.currentTarget.value.trim()) {
+                        setInvalid((current) =>
+                          current.filter((field) => field !== name)
+                        );
+                      }
+                    }}
+                    onBlur={(event) => {
+                      if (
+                        event.currentTarget.value.length &&
+                        !event.currentTarget.value.trim()
+                      ) {
+                        setInvalid((current) =>
+                          current.includes(name) ? current : [...current, name]
+                        );
+                      }
+                    }}
+                  />
+                  <span
+                    className="field-error"
+                    id={name + "-error"}
+                    aria-live="polite"
+                  >
+                    {invalid.includes(name) ? error : ""}
+                  </span>
+                </div>
+              ))}
             </div>
+            <ErrorMessage>{saveError}</ErrorMessage>
             <div className="actions">
               <button className="primary" disabled={submission.busy}>
-                Create Position
+                {submission.busy ? "Creating Position…" : "Create Position"}
               </button>
               <button
                 type="button"
                 disabled={submission.busy}
-                onClick={() => {
-                  submission.reset("position");
-                  setCreating(false);
-                  setError("");
-                }}
+                onClick={closeForm}
               >
                 Cancel
               </button>
@@ -106,26 +223,47 @@ function Positions() {
           </form>
         </section>
       )}
-      <section className="surface table-shell" aria-label="Position list">
-        {list?.length ? (
-          <table>
+
+      <section className="surface table-shell" aria-labelledby="position-list">
+        <div className="section-toolbar">
+          <h2 id="position-list">Position directory</h2>
+          {!!list?.length && (
+            <label className="search">
+              <span className="sr-only">Search Positions</span>
+              <Icon name="search" />
+              <input
+                type="search"
+                name="q"
+                autoComplete="off"
+                value={search}
+                placeholder="Search title or company…"
+                onChange={(event) => changeSearch(event.currentTarget.value)}
+              />
+            </label>
+          )}
+        </div>
+        {visible?.length ? (
+          <table className="position-table">
             <thead>
               <tr>
-                <th>Job title</th>
-                <th>Hiring company</th>
-                <th>Created</th>
+                <th scope="col">Job title</th>
+                <th scope="col">Hiring company</th>
+                <th scope="col">Created</th>
               </tr>
             </thead>
             <tbody>
-              {list.map((item) => (
+              {visible.map((item) => (
                 <tr key={item.position_id}>
                   <th scope="row">
                     <Link href={`/positions/${item.position_id}`}>
-                      {item.job_title}
+                      <Icon name="positions" className="position-icon" />
+                      <span>{item.job_title}</span>
                     </Link>
                   </th>
-                  <td>{item.hiring_company}</td>
-                  <td className="muted">{readableDate(item.created_at)}</td>
+                  <td className="company-cell">{item.hiring_company}</td>
+                  <td className="date-cell">
+                    <DateLabel value={item.created_at} />
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -133,19 +271,36 @@ function Positions() {
         ) : (
           <div className="empty">
             {list ? (
-              "No Positions yet."
-            ) : error ? (
-              <button
-                onClick={() => {
-                  setError("");
-                  setLoad(load + 1);
-                }}
-              >
-                Reload Positions
-              </button>
+              list.length ? (
+                <p>No Positions match your search.</p>
+              ) : (
+                <p>
+                  <strong>No Positions yet.</strong> Select New Position to
+                  start a shortlist.
+                </p>
+              )
+            ) : loadError ? (
+              <>
+                <ErrorMessage>{loadError}</ErrorMessage>
+                <button
+                  onClick={() => {
+                    setLoadError("");
+                    setLoad((current) => current + 1);
+                  }}
+                >
+                  Reload Positions
+                </button>
+              </>
             ) : (
-              <span role="status">Loading Positions…</span>
+              <Loading>Loading Positions…</Loading>
             )}
+          </div>
+        )}
+        {list && (
+          <div className="table-footer" role="status">
+            {visible?.length ?? 0}
+            {query ? ` of ${list.length}` : ""}{" "}
+            {list.length === 1 ? "Position" : "Positions"}
           </div>
         )}
       </section>
