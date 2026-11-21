@@ -4,7 +4,14 @@ import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { message, mutate, read } from "../lib/api";
 import { positionList, positionSummary } from "../lib/contract";
-import { DateLabel, ErrorMessage, Icon, Loading, PortalShell } from "../lib/ui";
+import {
+  DateLabel,
+  ErrorMessage,
+  Icon,
+  Loading,
+  PortalShell,
+  Workflow,
+} from "../lib/ui";
 import { useSubmit } from "../lib/use-submit";
 
 const positionFields = [
@@ -26,7 +33,8 @@ function Positions() {
   const [search, setSearch] = useState(
     () => new URLSearchParams(window.location.search).get("q") ?? ""
   );
-  const [notice, setNotice] = useState("");
+  const [created, setCreated] =
+    useState<ReturnType<typeof positionSummary.parse>>();
   const [invalid, setInvalid] = useState<string[]>([]);
   const createButton = useRef<HTMLButtonElement>(null);
   const firstField = useRef<HTMLInputElement>(null);
@@ -102,7 +110,7 @@ function Positions() {
           ),
         ]);
         changeSearch("");
-        setNotice("Position created.");
+        setCreated(saved);
         closeForm();
       } catch (failure) {
         setSaveError(message(failure));
@@ -125,7 +133,7 @@ function Positions() {
         <div>
           <h1>Positions</h1>
           <p className="muted">
-            Open a shortlist to upload CVs and download Word reports.
+            Manage shortlists and candidate reports by position.
           </p>
         </div>
         <button
@@ -137,25 +145,47 @@ function Positions() {
           onClick={() => {
             if (creating) closeForm();
             else {
-              setNotice("");
+              setCreated(undefined);
               setCreating(true);
             }
           }}
           disabled={!list || submission.busy}
         >
-          <Icon name="plus" /> New Position
+          <Icon name="plus" /> New position
         </button>
       </header>
-      <span className="sr-only" role="status">
-        {notice}
-      </span>
+      <Workflow
+        label="Candidate report workflow"
+        steps={[
+          {
+            label: "Open a shortlist",
+            description: "Choose or create a position",
+          },
+          {
+            label: "Upload CVs",
+            description: "Add one or more candidate PDFs",
+          },
+          {
+            label: "Download Word reports",
+            description: "Open and edit the reports in Word",
+          },
+        ]}
+      />
+      {created && (
+        <div className="notice success created-position">
+          <p role="status">
+            <Icon name="check" /> <strong>{created.job_title}</strong> created.
+          </p>
+          <Link href={`/positions/${created.position_id}`}>Open shortlist</Link>
+        </div>
+      )}
       {creating && (
         <section
           id="position-create"
           className="surface create-position"
           aria-labelledby="create-title"
         >
-          <h2 id="create-title">New Position</h2>
+          <h2 id="create-title">New position</h2>
           <form
             onSubmit={create}
             noValidate
@@ -210,7 +240,7 @@ function Positions() {
             <ErrorMessage>{saveError}</ErrorMessage>
             <div className="actions">
               <button className="primary" disabled={submission.busy}>
-                {submission.busy ? "Creating Position…" : "Create Position"}
+                {submission.busy ? "Creating position…" : "Create position"}
               </button>
               <button
                 type="button"
@@ -258,6 +288,7 @@ function Positions() {
                     <Link href={`/positions/${item.position_id}`}>
                       <Icon name="positions" className="position-icon" />
                       <span>{item.job_title}</span>
+                      <Icon name="arrow" className="row-arrow" />
                     </Link>
                   </th>
                   <td className="company-cell">{item.hiring_company}</td>
@@ -272,10 +303,15 @@ function Positions() {
           <div className="empty">
             {list ? (
               list.length ? (
-                <p>No Positions match your search.</p>
+                <>
+                  <p>No positions match your search.</p>
+                  <button type="button" onClick={() => changeSearch("")}>
+                    Clear search
+                  </button>
+                </>
               ) : (
                 <p>
-                  <strong>No Positions yet.</strong> Select New Position to
+                  <strong>No positions yet.</strong> Select New position to
                   start a shortlist.
                 </p>
               )
@@ -288,11 +324,11 @@ function Positions() {
                     setLoad((current) => current + 1);
                   }}
                 >
-                  Reload Positions
+                  Reload positions
                 </button>
               </>
             ) : (
-              <Loading>Loading Positions…</Loading>
+              <Loading>Loading positions…</Loading>
             )}
           </div>
         )}
@@ -300,7 +336,9 @@ function Positions() {
           <div className="table-footer" role="status">
             {visible?.length ?? 0}
             {query ? ` of ${list.length}` : ""}{" "}
-            {list.length === 1 ? "Position" : "Positions"}
+            {(query ? list.length : visible?.length) === 1
+              ? "position"
+              : "positions"}
           </div>
         )}
       </section>

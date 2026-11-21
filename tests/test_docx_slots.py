@@ -110,6 +110,34 @@ async def test_a_slot_cannot_belong_to_two_fields() -> None:
         await analyze_template(_case("basic"), executor=executor)
 
 
+async def test_a_sample_cannot_be_both_fillable_and_protected() -> None:
+    doc = Document()
+    doc.add_paragraph("Candidate: [NAME]")
+    doc.add_paragraph("Employer: Example Logistics")
+    stream = BytesIO()
+    doc.save(stream)
+
+    class ConflictingExecutor:
+        async def execute(self, request: ModelRequest) -> ModelResponse:
+            _, sample = json.loads(request.input_text)["slots"]
+            return ModelResponse(
+                output_json=json.dumps(
+                    {
+                        "fields": {
+                            sample["id"]: {
+                                "label": "Employer",
+                                "description": "Candidate's employer",
+                            }
+                        },
+                        "fixed_samples": [sample["id"]],
+                    }
+                )
+            )
+
+    with pytest.raises(MappingValidationError, match="invalid fixed sample"):
+        await analyze_template(stream.getvalue(), executor=ConflictingExecutor())
+
+
 async def test_blank_after_tab_can_be_mapped_and_filled() -> None:
     source = _case("blank-tab")
     executor = Executor(
@@ -338,6 +366,49 @@ async def test_unmapped_sample_value_blocks_approval_in_a_mixed_template() -> No
     (issue,) = [issue for issue in review.issues if issue.severity == "blocking"]
     assert issue.location is not None and "Professional membership" in issue.location
     assert "upload" in issue.message.lower()
+
+
+async def test_mixed_repeat_slots_are_presented_in_word_order() -> None:
+    doc = Document()
+    doc.add_paragraph("Candidate: [NAME]")
+    doc.add_heading("Career history", level=1)
+    doc.add_paragraph("Employer: Example Logistics")
+    doc.add_paragraph("Role title:\t")
+    stream = BytesIO()
+    doc.save(stream)
+    source = stream.getvalue()
+
+    class MixedExecutor:
+        async def execute(self, request: ModelRequest) -> ModelResponse:
+            slots = json.loads(request.input_text)["slots"]
+            root, employer, role = slots
+            return ModelResponse(
+                output_json=json.dumps(
+                    {
+                        "fields": {
+                            slot["id"]: {"label": label, "description": label}
+                            for slot, label in zip(
+                                slots, ("Name", "Employer", "Role title"), strict=True
+                            )
+                        },
+                        "candidate_name_slot": root["id"],
+                        "groups": [
+                            {
+                                "label": "Employment",
+                                "first_slot": employer["id"],
+                                "last_slot": role["id"],
+                            }
+                        ],
+                    }
+                )
+            )
+
+    review = await analyze_template(source, executor=MixedExecutor())
+    (employment,) = review.mapping.groups
+    employer, role = employment.fields
+    assert employer.target is not None and employer.target.kind == "text"
+    assert role.target is not None and role.target.kind == "insert"
+    validate_approved_mapping(source, review.mapping)
 
 
 @pytest.mark.parametrize("layout", ["inline", "tab", "table"])

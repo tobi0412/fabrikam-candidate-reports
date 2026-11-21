@@ -1,11 +1,19 @@
 import json
 from dataclasses import dataclass
+from time import monotonic
 
 from psycopg import Error as DatabaseError
 from psycopg.rows import DictRow
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
+from fabrikam.analysis_diagnostics import (
+    Stage,
+    elapsed_ms,
+    event,
+    template_trace,
+    word_failure,
+)
 from fabrikam.contracts.extraction import CvSelection, ExtractionError
 from fabrikam.contracts.model import (
     ModelExecutionError,
@@ -35,13 +43,37 @@ class Worker:
 
     async def analyze(self, row: DictRow, executor: Executor) -> Analysis:
         docx = row["source_docx"]
-        try:
-            review = await self.word.analyze_template(docx, executor=executor)
-            summary = await run_in_threadpool(self.word.describe_mapping, docx, review)
-        except (ClaimLost, ModelRateLimited, ModelExecutionError, DatabaseError):
-            raise
-        except Exception:  # noqa: BLE001
-            raise AnalysisFailed() from None
+        with template_trace(executor.claim.job_id):
+            start = monotonic()
+            stage: Stage = "word_mapping"
+            event("analysis", "started")
+            try:
+                review = await self.word.analyze_template(docx, executor=executor)
+                stage = "word_summary"
+                summary = await run_in_threadpool(
+                    self.word.describe_mapping, docx, review
+                )
+            except ModelRateLimited:
+                event(stage, "model_rate_limited", phase_ms=elapsed_ms(start))
+                raise
+            except ModelExecutionError as error:
+                event(stage, error.code, phase_ms=elapsed_ms(start))
+                raise
+            except (ClaimLost, DatabaseError):
+                raise
+            except Exception as error:  # noqa: BLE001
+                event(stage, word_failure(error), phase_ms=elapsed_ms(start))
+                raise AnalysisFailed() from None
+            blockers = sum(issue.severity == "blocking" for issue in review.issues)
+            event(
+                "analysis",
+                "reviewable",
+                phase_ms=elapsed_ms(start),
+                fields=len(summary.fields),
+                groups=len(summary.groups),
+                warnings=len(review.issues) - blockers,
+                blockers=blockers,
+            )
         return Analysis(review, summary)
 
     async def generate(self, row: DictRow, executor: Executor) -> Report:

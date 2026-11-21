@@ -20,6 +20,7 @@ import {
   type TemplateList,
 } from "../../lib/contract";
 import {
+  ConfirmAction,
   DateLabel,
   ErrorMessage,
   Icon,
@@ -29,6 +30,7 @@ import {
   PortalShell,
   Status,
   usePolling,
+  Workflow,
 } from "../../lib/ui";
 import { useSubmit } from "../../lib/use-submit";
 
@@ -149,7 +151,7 @@ function ProposalReview({
             >
               {review.review_state === "reviewable"
                 ? blockers
-                  ? "Blocked"
+                  ? "Needs changes"
                   : "Ready for review"
                 : review.review_state === "confirmed"
                   ? "Confirmed"
@@ -275,7 +277,14 @@ function ProposalReview({
         {transaction.busy ? (
           <p className="muted">Saving review…</p>
         ) : (
-          notice && <p className="notice info">{notice}</p>
+          notice && (
+            <p className="notice info">
+              {notice}{" "}
+              {review.review_state === "confirmed" && (
+                <a href="#version-history">View version history</a>
+              )}
+            </p>
+          )
         )}
       </div>
       {(review.review_state === "pending" || reviewable) && (
@@ -298,18 +307,21 @@ function ProposalReview({
               Confirm template
             </button>
           )}
-          <button
+          <ConfirmAction
+            label="Cancel proposal"
+            cancelLabel="Keep proposal"
+            pendingLabel="Canceling proposal…"
+            description={`This discards the review and uploaded copy of ${review.filename}.`}
             disabled={transaction.busy}
-            onClick={() => {
-              if (window.confirm("Cancel this template proposal?"))
-                act(
-                  () => remove(path + "/cancel", "POST"),
-                  "Proposal canceled."
-                );
+            onConfirm={async () => {
+              await remove(path + "/cancel", "POST");
+              await refresh();
             }}
-          >
-            Cancel proposal
-          </button>
+            afterConfirm={() => {
+              heading.current?.focus();
+              setNotice("Proposal canceled.");
+            }}
+          />
         </div>
       )}
     </article>
@@ -386,11 +398,41 @@ function Templates() {
             Review Word mappings and choose the template used for new reports.
           </p>
         </div>
-        <nav className="template-jumps" aria-label="Template sections">
-          <a href="#new-template">Upload template</a>
-          <a href="#version-history">Version history</a>
-        </nav>
       </header>
+      <Workflow
+        label="Template workflow"
+        steps={[
+          {
+            label: "Upload template",
+            description: "Start with a Word document",
+            href: "#new-template",
+          },
+          {
+            label: "Review mapping",
+            description: "Resolve issues and confirm",
+            href: "#proposals-title",
+          },
+          {
+            label: "Activate version",
+            description: "Use it for newly queued reports",
+            href: "#version-history",
+          },
+        ]}
+      />
+      {library && (
+        <div className="active-template">
+          <Icon name="templates" className="document-icon" />
+          <div>
+            <h2>Active template</h2>
+            <p className="muted">
+              {active
+                ? active.filename
+                : "Activate a confirmed version to enable report generation."}
+            </p>
+          </div>
+          {active && <a href="#version-history">View versions</a>}
+        </div>
+      )}
       <ErrorMessage>{error}</ErrorMessage>
       <div className="template-updates" role="status">
         {transaction.busy ? (
@@ -406,8 +448,47 @@ function Templates() {
           <Loading>Loading Templates…</Loading>
         ))}
       <div className="template-workspace">
+        <section
+          className="surface template-upload"
+          aria-labelledby="new-template"
+        >
+          <div className="panel-heading">
+            <h2 id="new-template" tabIndex={-1}>
+              Upload template
+            </h2>
+            <p className="muted">DOCX, up to 15 MiB</p>
+          </div>
+          <form onSubmit={upload} className="form-stack">
+            <div className="file-selection">
+              <label className="file-button">
+                Choose Word file
+                <input
+                  type="file"
+                  name="file"
+                  accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                  disabled={transaction.busy}
+                  onChange={(event) => {
+                    transaction.reset("template");
+                    setFile(event.currentTarget.files?.[0]);
+                  }}
+                />
+              </label>
+              {file && <small>{file.name}</small>}
+            </div>
+            <div>
+              <button
+                className="primary"
+                disabled={!file || transaction.busy || !library}
+              >
+                <Icon name="upload" /> Upload for review
+              </button>
+            </div>
+          </form>
+        </section>
         <section className="proposal-list" aria-labelledby="proposals-title">
-          <h2 id="proposals-title">Template proposals</h2>
+          <h2 id="proposals-title" tabIndex={-1}>
+            Template proposals
+          </h2>
           {library &&
             (library.proposals.length ? (
               library.proposals.map((review) => (
@@ -423,115 +504,76 @@ function Templates() {
               </p>
             ))}
         </section>
-        <div className="template-library">
-          <section className="surface" aria-labelledby="new-template">
-            <div className="panel-heading">
-              <h2 id="new-template" tabIndex={-1}>
-                Upload template
-              </h2>
-              <p className="muted">DOCX · 15 MiB per file</p>
-            </div>
-            <form onSubmit={upload} className="form-stack">
-              <div className="file-selection">
-                <label className="file-button">
-                  Choose Word file
-                  <input
-                    type="file"
-                    name="file"
-                    accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                    disabled={transaction.busy}
-                    onChange={(event) => {
-                      transaction.reset("template");
-                      setFile(event.currentTarget.files?.[0]);
-                    }}
-                  />
-                </label>
-                {file && <small>{file.name}</small>}
-              </div>
-              <div>
-                <button
-                  className="primary"
-                  disabled={!file || transaction.busy || !library}
-                >
-                  <Icon name="upload" /> Upload for review
-                </button>
-              </div>
-            </form>
-          </section>
-          <section
-            className="surface history"
-            aria-labelledby="version-history"
-          >
-            <div className="panel-heading">
-              <h2 id="version-history" tabIndex={-1} ref={versionHeading}>
-                Version history
-              </h2>
+        <section className="surface history" aria-labelledby="version-history">
+          <div className="panel-heading">
+            <h2 id="version-history" tabIndex={-1} ref={versionHeading}>
+              Version history
+            </h2>
+            <p className="muted">
+              Activation applies to newly queued reports across all positions.
+            </p>
+          </div>
+          {library?.versions.length ? (
+            <ul className="versions">
+              {library.versions.map((item) => {
+                const rollback =
+                  active &&
+                  Date.parse(item.confirmed_at) <
+                    Date.parse(active.confirmed_at);
+                return (
+                  <li key={item.template_version_id}>
+                    <div>
+                      <strong id={`version-${item.template_version_id}`}>
+                        {item.filename}
+                      </strong>
+                      <small>
+                        Confirmed <DateLabel value={item.confirmed_at} />
+                      </small>
+                    </div>
+                    {item.is_active ? (
+                      <span className="status succeeded">Active</span>
+                    ) : (
+                      <button
+                        disabled={transaction.busy}
+                        aria-describedby={`version-${item.template_version_id}`}
+                        onClick={() =>
+                          void transaction.run(async () => {
+                            setError("");
+                            setNotice("");
+                            versionHeading.current?.focus();
+                            try {
+                              await mutate(
+                                `/templates/${item.template_version_id}/activate`,
+                                version,
+                                { method: "POST" }
+                              );
+                              await refresh();
+                              setNotice(
+                                rollback
+                                  ? "Earlier template restored."
+                                  : "Template activated."
+                              );
+                            } catch (failure) {
+                              setError(message(failure));
+                            }
+                          })
+                        }
+                      >
+                        {rollback ? "Roll back" : "Activate"}
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            library && (
               <p className="muted">
-                Activation applies to newly queued reports across all Positions.
+                Confirm a reviewed proposal to add the first version.
               </p>
-            </div>
-            {library?.versions.length ? (
-              <ul className="versions">
-                {library.versions.map((item) => {
-                  const rollback =
-                    active &&
-                    Date.parse(item.confirmed_at) <
-                      Date.parse(active.confirmed_at);
-                  return (
-                    <li key={item.template_version_id}>
-                      <div>
-                        <strong id={`version-${item.template_version_id}`}>
-                          {item.filename}
-                        </strong>
-                        <small>
-                          Confirmed <DateLabel value={item.confirmed_at} />
-                        </small>
-                      </div>
-                      {item.is_active ? (
-                        <span className="status succeeded">Active</span>
-                      ) : (
-                        <button
-                          disabled={transaction.busy}
-                          aria-describedby={`version-${item.template_version_id}`}
-                          onClick={() =>
-                            void transaction.run(async () => {
-                              setError("");
-                              setNotice("");
-                              versionHeading.current?.focus();
-                              try {
-                                await mutate(
-                                  `/templates/${item.template_version_id}/activate`,
-                                  version,
-                                  { method: "POST" }
-                                );
-                                await refresh();
-                                setNotice(
-                                  rollback
-                                    ? "Earlier template restored."
-                                    : "Template activated."
-                                );
-                              } catch (failure) {
-                                setError(message(failure));
-                              }
-                            })
-                          }
-                        >
-                          {rollback ? "Roll back" : "Activate"}
-                        </button>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-            ) : (
-              library && (
-                <p className="muted">
-                  Confirm a reviewed proposal to add the first version.
-                </p>
-              )
-            )}
-          </section>
-        </div>
+            )
+          )}
+        </section>
       </div>
     </>
   );
@@ -549,7 +591,7 @@ export default function TemplatesPage() {
             <p className="muted">
               A Manager account is required to manage templates.
             </p>
-            <Link href="/">Return to Positions</Link>
+            <Link href="/">Return to positions</Link>
           </section>
         )
       }

@@ -445,3 +445,17 @@ keep the supplied candidate documents separate.
 ### Live Word template evaluation
 
 Synthetic templates cover split runs, header and table fields, nested repeat groups, a blank value after a tab, and a dense document. The scorecards compare the approved Word spans, sources, and repeat scopes with independently authored expectations. Each selected nonbasic case must also pass a render check with synthetic extraction values and expected report content. The render check adds zero model calls. Azure's reported usage measures tokens consumed. The mapper's review and approval results are recorded separately so successful model responses and safe but incomplete reviews are visible. If the basic model proposal fails, a separately labeled reference mapping isolates the live CV extraction and Word rendering control.
+
+When explicit slots and authored samples coexist, send them to the model in Word story and paragraph order so the first and last slot of a repeat block can follow the document layout.
+
+The slot proposal assigns every supplied location to a field, an alternate for a field, or permanent wording. Group boundaries and the candidate name reference those assignments. Tell the model to check that the assignment sets are disjoint, and reject conflicting assignments during Word analysis.
+
+The local worker records template-analysis stages with a hashed job identifier, allowlisted outcome codes, timings, and counts. Keep document text, provider payloads, configuration values, and free-form errors out of those events.
+
+### Portal workflow and confirmations
+
+Treat "track the principal flow" as tracking the work in the portal. Positions lead to shortlists, PDF uploads queue report generation, and available Word reports are downloaded from their candidate rows. The shortlist shows counts and filters for the latest attempts in progress, candidates that need attention, and available reports. These filters can overlap because an earlier report can still be available during a new attempt or after a failure. Filtering preserves in-progress CV edits.
+
+Template management follows upload, review, and activation. Show the active template to Managers and keep the server authoritative when it chooses a template for a new job. The position view continues to show the activation requirement when no template is active.
+
+Use in-app confirmations for deleting candidates or positions and canceling proposals. Focus the safe action on open, restore focus when dismissed, and keep request failures in the dialog so users can retry. The portal uses the existing session, role and API contracts for these actions.
