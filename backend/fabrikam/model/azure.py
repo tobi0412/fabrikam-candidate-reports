@@ -6,10 +6,12 @@ import struct
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
+from time import monotonic
 
 import httpx
 from pydantic import BaseModel, ConfigDict, JsonValue
 
+from fabrikam.analysis_diagnostics import active, elapsed_ms, event
 from fabrikam.contracts.model import (
     ModelExecutionError,
     ModelRateLimited,
@@ -26,6 +28,12 @@ _HTTP_DATE = re.compile(
 _PNG_IHDR = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"
 # The staged leak guard also matches the Azure HTTP header name.
 _API_KEY_HEADER = "-".join(("api", "key"))  # noqa: FLY002
+_FINISH_REASONS = {"stop", "length", "content_filter", "tool_calls", "function_call"}
+_NETWORK_PHASES = {
+    "connection.connect_tcp": "connect_ms",
+    "connection.start_tls": "tls_ms",
+    "http11.receive_response_headers": "headers_ms",
+}
 
 
 class _Message(BaseModel):
@@ -170,6 +178,18 @@ class AzureOpenAIProvider:
             "response_format": {"type": "json_object"},
             "max_completion_tokens": request.max_output_tokens,
         }
+        start = monotonic()
+        network_starts: dict[str, float] = {}
+        timings: dict[str, int] = {}
+
+        async def trace(name: str, _: dict[str, object]) -> None:
+            phase, _, outcome = name.rpartition(".")
+            if phase in _NETWORK_PHASES:
+                if outcome == "started":
+                    network_starts[phase] = monotonic()
+                elif phase in network_starts:
+                    timings[_NETWORK_PHASES[phase]] = elapsed_ms(network_starts[phase])
+
         try:
             async with httpx.AsyncClient(
                 timeout=self._timeout,
@@ -178,18 +198,50 @@ class AzureOpenAIProvider:
                 follow_redirects=False,
             ) as client:
                 response = await client.post(
-                    self._url, headers={_API_KEY_HEADER: self._api_key}, json=payload
+                    self._url,
+                    headers={_API_KEY_HEADER: self._api_key},
+                    json=payload,
+                    extensions={"trace": trace} if active() else None,
                 )
+            timings.update(status=response.status_code, provider_ms=elapsed_ms(start))
             if response.status_code == 429:
                 now = self._clock().astimezone(UTC)
-                raise ModelRateLimited(
-                    now, _retry_at(response.headers.get("Retry-After"), now)
+                retry = _retry_at(response.headers.get("Retry-After"), now)
+                event(
+                    "azure",
+                    "retry_after_present"
+                    if retry is not None
+                    else "retry_after_absent",
+                    **timings,
                 )
+                raise ModelRateLimited(now, retry)
 
             response.raise_for_status()
             choice = _Completion.model_validate_json(response.content).choices[0]
-            if choice.finish_reason != "stop" or not choice.message.content.strip():
+            finish = choice.finish_reason
+            event(
+                "azure",
+                finish if finish in _FINISH_REASONS else "other_finish",
+                **timings,
+            )
+            if finish != "stop" or not choice.message.content.strip():
+                if finish == "stop":
+                    event("azure", "empty_content")
                 raise ModelExecutionError("model_call_failed")
             return ModelResponse(output_json=choice.message.content)
-        except (httpx.HTTPError, ValueError, IndexError):
+        except (httpx.HTTPError, ValueError, IndexError) as error:
+            if isinstance(error, httpx.HTTPStatusError):
+                reason = "http_error"
+            elif isinstance(error, httpx.ConnectError):
+                reason = "connect_error"
+            elif isinstance(error, httpx.TimeoutException):
+                reason = "timeout"
+            elif isinstance(error, httpx.HTTPError):
+                reason = "transport_error"
+            elif isinstance(error, IndexError):
+                reason = "no_choice"
+            else:
+                reason = "invalid_completion"
+            timings.setdefault("provider_ms", elapsed_ms(start))
+            event("azure", reason, **timings)
             raise ModelExecutionError("model_call_failed") from None

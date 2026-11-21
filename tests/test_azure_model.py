@@ -7,6 +7,7 @@ from typing import Literal
 import httpx
 import pymupdf
 import pytest
+from fabrikam.analysis_diagnostics import template_trace
 from fabrikam.contracts.model import (
     ModelExecutionError,
     ModelImage,
@@ -49,6 +50,37 @@ def _provider(transport: httpx.MockTransport, path: str = "") -> AzureOpenAIProv
         transport=transport,
         clock=lambda: _NOW,
     )
+
+
+async def test_template_trace_allowlists_provider_finish_reason(
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    provider = _provider(
+        httpx.MockTransport(
+            lambda _: httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "finish_reason": "private-provider-detail",
+                            "message": {"content": "private-model-response"},
+                        }
+                    ]
+                },
+            )
+        )
+    )
+    with template_trace("private-raw-job-id"), pytest.raises(ModelExecutionError):
+        await provider.send(_request("template_analysis"))
+    logs = capfd.readouterr().err
+    assert logs.startswith("template_diagnostic ")
+    record = json.loads(logs.removeprefix("template_diagnostic "))
+    assert record["stage"] == "azure"
+    assert record["code"] == "other_finish"
+    assert record["status"] == 200
+    assert len(record["job"]) == 16
+    assert "private" not in logs
+    assert "Synthetic data" not in logs
 
 
 @pytest.mark.parametrize(

@@ -110,6 +110,34 @@ async def test_a_slot_cannot_belong_to_two_fields() -> None:
         await analyze_template(_case("basic"), executor=executor)
 
 
+async def test_a_sample_cannot_be_both_fillable_and_protected() -> None:
+    doc = Document()
+    doc.add_paragraph("Candidate: [NAME]")
+    doc.add_paragraph("Employer: Example Logistics")
+    stream = BytesIO()
+    doc.save(stream)
+
+    class ConflictingExecutor:
+        async def execute(self, request: ModelRequest) -> ModelResponse:
+            _, sample = json.loads(request.input_text)["slots"]
+            return ModelResponse(
+                output_json=json.dumps(
+                    {
+                        "fields": {
+                            sample["id"]: {
+                                "label": "Employer",
+                                "description": "Candidate's employer",
+                            }
+                        },
+                        "fixed_samples": [sample["id"]],
+                    }
+                )
+            )
+
+    with pytest.raises(MappingValidationError, match="invalid fixed sample"):
+        await analyze_template(stream.getvalue(), executor=ConflictingExecutor())
+
+
 async def test_blank_after_tab_can_be_mapped_and_filled() -> None:
     source = _case("blank-tab")
     executor = Executor(
