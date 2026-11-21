@@ -33,6 +33,10 @@ applies the byte limit before calling either upload format validator.
 
 ```python
 type WordRegion = TextTarget | BlockTarget
+type InsertionAnchor = Literal["after_tab", "empty_cell"]
+type FieldTarget = Annotated[
+	TextTarget | InsertionTarget, PydanticField(discriminator="kind")
+]
 type PositionKey = Literal["job_title", "hiring_company"]
 type MappingIssueCode = Literal[
 	"ambiguous_target", "target_not_found", "overlapping_targets",
@@ -48,6 +52,11 @@ class TextTarget(ContractModel):
 	paragraph: ElementPath
 	start: int
 	end: int
+
+class InsertionTarget(ContractModel):
+	kind: Literal["insert"]
+	paragraph: ElementPath
+	anchor: InsertionAnchor
 
 class BlockTarget(ContractModel):
 	kind: Literal["block"]
@@ -67,7 +76,7 @@ class Field(ContractModel):
 	label: str
 	description: str
 	source: Annotated[CVSource | PositionSource, PydanticField(discriminator="kind")]
-	target: TextTarget | None
+	target: FieldTarget | None
 	removable_block: BlockTarget | None
 
 class RepeatGroup(ContractModel):
@@ -90,7 +99,7 @@ class TemplateMapping(ContractModel):
 class TargetChoice(ContractModel):
 	id: str
 	context: str
-	target: TextTarget
+	target: FieldTarget
 	removable_block: BlockTarget | None
 
 class MappingIssue(ContractModel):
@@ -132,13 +141,38 @@ Quoted literals and IDs are case-sensitive.
   into the paragraph's concatenated `w:t` text. A block range indexes full
   element children such as paragraphs or table rows. Both ranges are
   half-open, nonempty, and in bounds.
+- An insertion target locates the blank after a label and trailing tab,
+  with an optional colon before the tab, or
+  the first paragraph in a labeled empty table cell. The engine validates
+  the anchor against the source paragraph and uses the neighboring run
+  formatting. Saved text replacement targets remain valid.
+- For templates with explicit placeholders or blank anchors, the engine
+  resolves Word locators locally and sends slot IDs and context to the
+  model. In mixed templates, it also offers sample text after a colon or
+  tab label, or in a table cell beside a label, in paragraphs without
+  explicit slots. It also offers the sample name in the paragraph
+  immediately after a standalone Candidate, Candidate name, or Full name
+  label. That sample requires a unique root CV name target. The model
+  classifies other samples as fields or fixed wording. Unclassified or
+  unsupported samples block approval.
+  The review tells the Manager where to add an explicit placeholder before
+  uploading the template again. Templates without explicit slots use the
+  Word inventory to resolve model-proposed spans.
 - A field target sits within the nearest owning item and outside its child
   groups. Sibling group blocks are disjoint. A nested group belongs entirely
   to its parent prototype. An optional removable block contains the field's
   whole labeled line and target, and has no other field, group, or protected
   content. The Word engine blocks all other editable overlaps. Fixed
-  wording inside a repeated prototype can be copied verbatim. Protected
-  Comments belong outside editable and repeated regions.
+  wording inside a repeated prototype can be copied verbatim. The engine
+  protects the `Comments` heading and following sibling content, including
+  entire tables and nested content. Protection ends at a Word section
+  break, the end of the container, or a sibling Word heading at the same
+  or higher level. After an unstyled `Comments` heading, the next styled
+  heading or outline heading ends protection. For a heading in a table
+  cell, protection also covers subsequent cells in the same row. The
+  inventory path retains proposed protected regions that extend beyond
+  the locally protected content. Protected Comments belong outside
+  editable and repeated regions.
 - The first engine supports ordinary text runs in body, table-cell,
   header, and footer paragraphs. Repeat complete paragraphs and table
   rows under one container, including nested blocks. Report a blocking
@@ -151,8 +185,9 @@ Quoted literals and IDs are case-sensitive.
   `ambiguous_target` with those choices. When no supported target resolves,
   report the blocking issue and its location when known. A CV field with
   no removable block has a `no_removable_block` warning. Its missing-value
-  rule blanks the target and leaves the line in place. Issues other than `ambiguous_target` have
-  empty choice arrays. Include choices in document order.
+  rule clears a text target or leaves an insertion target empty. The line
+  stays in place. Issues other than `ambiguous_target` have empty choice
+  arrays. Include choices in document order.
 - Selection is pure with respect to persistence and uses the current
   review. A choice ID is opaque and belongs to one field in that review.
   The engine raises `InvalidMappingChoice` for an unoffered choice. It

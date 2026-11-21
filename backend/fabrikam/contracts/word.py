@@ -1,9 +1,16 @@
 from __future__ import annotations
+
 from typing import Annotated, Literal
+
 from pydantic import Field as PydanticField
+
 from .base import ContractModel
 
 type WordRegion = TextTarget | BlockTarget
+type InsertionAnchor = Literal["after_tab", "empty_cell"]
+type FieldTarget = Annotated[
+    TextTarget | InsertionTarget, PydanticField(discriminator="kind")
+]
 type PositionKey = Literal["job_title", "hiring_company"]
 type MappingIssueCode = Literal[
     "ambiguous_target",
@@ -24,6 +31,12 @@ class TextTarget(ContractModel):
     paragraph: ElementPath
     start: int
     end: int
+
+
+class InsertionTarget(ContractModel):
+    kind: Literal["insert"]
+    paragraph: ElementPath
+    anchor: InsertionAnchor
 
 
 class BlockTarget(ContractModel):
@@ -47,7 +60,7 @@ class Field(ContractModel):
     label: str
     description: str
     source: Annotated[CVSource | PositionSource, PydanticField(discriminator="kind")]
-    target: TextTarget | None
+    target: FieldTarget | None
     removable_block: BlockTarget | None
 
 
@@ -74,7 +87,7 @@ class TemplateMapping(ContractModel):
 class TargetChoice(ContractModel):
     id: str
     context: str
-    target: TextTarget
+    target: FieldTarget
     removable_block: BlockTarget | None
 
 

@@ -1,5 +1,6 @@
 """Read source locators without reserializing unrelated OPC parts."""
 
+import re
 from collections.abc import Iterator
 from copy import copy
 from dataclasses import dataclass
@@ -14,7 +15,10 @@ from fabrikam.contracts.uploads import UploadFormatError
 from fabrikam.contracts.word import (
     BlockTarget,
     ElementPath,
+    InsertionAnchor,
+    InsertionTarget,
     MappingIssueCode,
+    ProtectedRegion,
     TextTarget,
 )
 
@@ -190,6 +194,21 @@ class Paragraph:
         )
 
 
+def heading_level(element: Element) -> int | None:
+    properties = element.find(W + "pPr")
+    if properties is not None:
+        outline = properties.find(W + "outlineLvl")
+        if outline is not None:
+            value = outline.get(W + "val", "")
+            return int(value) + 1 if re.fullmatch(r"[0-8]", value) else None
+        style = properties.find(W + "pStyle")
+        if style is not None and (
+            match := re.fullmatch(r"Heading([1-9])", style.get(W + "val", ""))
+        ):
+            return int(match[1])
+    return None
+
+
 def _is_heading(paragraph: Paragraph) -> bool:
     properties = paragraph.element.find(W + "pPr")
     if properties is not None:
@@ -204,6 +223,37 @@ def _is_heading(paragraph: Paragraph) -> bool:
         and 0 < len(value) <= 80
         and not any(char in value for char in ":.\t\n[]{}")
     )
+
+
+def blank_anchor(paragraph: Paragraph) -> InsertionAnchor | None:
+    if paragraph.visible.endswith("\t"):
+        label = paragraph.visible.rstrip("\t").strip()
+        if paragraph.text.rstrip().endswith(":") or (
+            re.fullmatch(r"[^:\t\n.!?\[\]{}]+", label)
+            and any(char.isalpha() for char in label)
+        ):
+            return "after_tab"
+    node = paragraph.element
+    cell = node.getparent()
+    left = cell.getprevious()
+    if (
+        cell.tag == W + "tc"
+        and not paragraph.visible.strip()
+        and left is not None
+        and left.tag == W + "tc"
+        and any(text.strip() for text in left.itertext(tag=W + "t"))
+        and not any(text.strip() for text in cell.itertext(tag=W + "t"))
+        and cell.find(W + "p") is node
+    ):
+        return "empty_cell"
+    return None
+
+
+def insertion_run(paragraph: Element, anchor: InsertionAnchor) -> Element | None:
+    runs = paragraph.findall(W + "r")
+    if anchor == "after_tab":
+        return next(run for run in reversed(runs) if run.find(W + "tab") is not None)
+    return runs[-1] if runs else None
 
 
 class Package:
@@ -267,6 +317,61 @@ class Package:
 
         visit(root, ())
 
+    def comments_regions(self) -> tuple[ProtectedRegion, ...]:
+        regions: list[ProtectedRegion] = []
+        for paragraph in self.paragraphs.values():
+            if (
+                paragraph.visible.strip().removesuffix(":").rstrip().casefold()
+                != "comments"
+            ):
+                continue
+            path = paragraph.path
+            container = path.model_copy(update={"children": path.children[:-1]})
+            start = path.children[-1]
+            level = heading_level(paragraph.element)
+            siblings = children(paragraph.element.getparent())
+            end = start
+            for sibling in siblings[start:]:
+                if sibling.tag == W + "sectPr":
+                    break
+                if end > start and sibling.tag == W + "p":
+                    next_level = heading_level(sibling)
+                    if next_level is not None and (
+                        level is None or next_level <= level
+                    ):
+                        break
+                end += 1
+                if sibling.find(f"{W}pPr/{W}sectPr") is not None:
+                    break
+            regions.append(
+                ProtectedRegion(
+                    kind="comments",
+                    region=BlockTarget(
+                        kind="block", container=container, start=start, end=end
+                    ),
+                )
+            )
+            cell = paragraph.element.getparent()
+            row = cell.getparent()
+            if cell.tag == W + "tc" and row is not None and row.tag == W + "tr":
+                first = path.children[-2] + 1
+                row_children = children(row)
+                if any(child.tag == W + "tc" for child in row_children[first:]):
+                    regions.append(
+                        ProtectedRegion(
+                            kind="comments",
+                            region=BlockTarget(
+                                kind="block",
+                                container=container.model_copy(
+                                    update={"children": path.children[:-2]}
+                                ),
+                                start=first,
+                                end=len(row_children),
+                            ),
+                        )
+                    )
+        return tuple(regions)
+
     def resolve(self, path: ElementPath) -> Element:
         if path.part not in self.roots:
             if path.part in self.entries:
@@ -314,6 +419,35 @@ class Package:
                 raise LocatorError(
                     "unsupported_structure", "The target uses unsupported Word content."
                 )
+        return paragraph
+
+    def insertion_target(self, target: InsertionTarget) -> Paragraph:
+        path = target.paragraph
+        self.resolve(path)
+        paragraph = self.paragraphs.get((path.part, path.children))
+        if paragraph is None or blank_anchor(paragraph) != target.anchor:
+            raise LocatorError(
+                "target_not_found", "The blank value slot could not be found."
+            )
+        if (
+            paragraph.unsupported
+            or paragraph.field_depth
+            or paragraph.element.getparent().tag not in _PARAGRAPH_CONTAINERS
+            or any(
+                child.tag not in (W + "pPr", W + "r")
+                or (
+                    child.tag == W + "r"
+                    and any(
+                        run_child.tag not in (W + "rPr", W + "t", W + "tab")
+                        for run_child in children(child)
+                    )
+                )
+                for child in children(paragraph.element)
+            )
+        ):
+            raise LocatorError(
+                "unsupported_structure", "The blank slot uses unsupported Word content."
+            )
         return paragraph
 
     def block(

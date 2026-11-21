@@ -11,6 +11,8 @@ from fabrikam.contracts.word import (
     CVSource,
     ElementPath,
     Field,
+    FieldTarget,
+    InsertionTarget,
     InvalidMappingChoice,
     MappingIssue,
     MappingIssueCode,
@@ -31,15 +33,16 @@ from .package import LocatorError, Package
 
 _ID = re.compile(r"[a-z][a-z0-9_]*")
 type FieldOwner = tuple[Field, RepeatGroup | None]
+type PlacementRegion = FieldTarget | BlockTarget
 
 
 @dataclass(frozen=True)
 class Placement:
-    target: TextTarget
+    target: FieldTarget
     removable_block: BlockTarget | None
 
     @property
-    def footprint(self) -> WordRegion:
+    def footprint(self) -> PlacementRegion:
         return self.removable_block or self.target
 
 
@@ -54,7 +57,7 @@ def _child_index(container: ElementPath, descendant: ElementPath) -> int | None:
     return None
 
 
-def _contains(outer: BlockTarget, inner: WordRegion) -> bool:
+def _contains(outer: BlockTarget, inner: PlacementRegion) -> bool:
     if isinstance(inner, BlockTarget) and outer.container == inner.container:
         return outer.start <= inner.start < inner.end <= outer.end
     path = inner.container if isinstance(inner, BlockTarget) else inner.paragraph
@@ -62,7 +65,9 @@ def _contains(outer: BlockTarget, inner: WordRegion) -> bool:
     return index is not None and outer.start <= index < outer.end
 
 
-def _intersects(left: WordRegion, right: WordRegion) -> bool:
+def _intersects(left: PlacementRegion, right: PlacementRegion) -> bool:
+    if isinstance(left, InsertionTarget) and isinstance(right, InsertionTarget):
+        return left.paragraph == right.paragraph
     if isinstance(left, TextTarget) and isinstance(right, TextTarget):
         return left.paragraph == right.paragraph and max(left.start, right.start) < min(
             left.end, right.end
@@ -199,7 +204,11 @@ class MappingCheck:
         field, owner = self.fields[field_id]
         target, removal = placement.target, placement.removable_block
         try:
-            paragraph = self.package.text_target(target)
+            paragraph = (
+                self.package.insertion_target(target)
+                if isinstance(target, InsertionTarget)
+                else self.package.text_target(target)
+            )
             if removal is not None:
                 contents = self.package.block(removal)
                 if removal.end != removal.start + 1 or not _contains(removal, target):
@@ -207,9 +216,13 @@ class MappingCheck:
                         "unsupported_structure",
                         "Use one complete labeled paragraph or row for removal.",
                     )
+                label = (
+                    paragraph.text
+                    if isinstance(target, InsertionTarget)
+                    else paragraph.text[: target.start] + paragraph.text[target.end :]
+                )
                 if not (
-                    paragraph.text[: target.start].strip()
-                    or paragraph.text[target.end :].strip()
+                    label.strip()
                     or any(
                         entry.element is not paragraph.element
                         and entry.text.strip()
@@ -261,8 +274,8 @@ class MappingCheck:
             location=self.context(placement.target),
         )
 
-    def context(self, region: WordRegion) -> str | None:
-        if isinstance(region, TextTarget):
+    def context(self, region: PlacementRegion) -> str | None:
+        if not isinstance(region, BlockTarget):
             path = region.paragraph
             paragraph = self.package.paragraphs.get((path.part, path.children))
             return paragraph.context if paragraph else None
@@ -340,8 +353,8 @@ def make_review(
             key = (
                 target.paragraph.part,
                 target.paragraph.children,
-                target.start,
-                target.end,
+                target.start if isinstance(target, TextTarget) else -1,
+                target.end if isinstance(target, TextTarget) else -1,
             )
             if key in seen:
                 continue
@@ -402,8 +415,8 @@ def make_review(
                 key=lambda item: (
                     package.order[item.target.paragraph.part],
                     item.target.paragraph.children,
-                    item.target.start,
-                    item.target.end,
+                    item.target.start if isinstance(item.target, TextTarget) else -1,
+                    item.target.end if isinstance(item.target, TextTarget) else -1,
                 ),
             ):
                 choice_number += 1

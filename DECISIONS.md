@@ -94,6 +94,8 @@ Preserve the template’s Comments section as authored. If it contains a consult
 
 The previous template’s section stays empty, and the current template’s gray italic prompt remains available for the consultant to replace or clear in Word before sharing the report.
 
+The Word engine protects whole blocks after the Comments heading, including tables and nested content. The protection lasts until the next sibling heading at the same or higher outline level, a Word section break, or the end of the container. After an unstyled Comments heading, any sibling heading with a Word heading style or outline level ends the section. When the heading is in a table cell, subsequent cells in the same row can hold authored notes and are also protected. The inventory path retains proposed protected regions whenever they extend beyond the locally protected content.
+
 ### Q4 · Template interpretation and Word rendering
 
 **Decision**
@@ -103,6 +105,12 @@ Have the model propose a mapping for each uploaded template. A Manager reviews t
 **Consequence**
 
 New fields can enter the extraction request through a template change. Deterministic rendering preserves the source layout and formatting. Ambiguous or unsupported structures need to be surfaced at review and may prevent activation.
+
+The template analysis request assigns short integer IDs to Word paragraphs and block containers. The model returns spans using these IDs so it can describe more of the template within its output allowance. The worker resolves the IDs against that request's Word inventory and applies the same locator checks before saving a review. Stored mappings continue to use full Word paths.
+
+For templates with recognized placeholders or labeled blanks, the worker resolves Word targets locally and sends slot IDs and short context to the model. In a mixed template, the worker also offers sample values in paragraphs with a colon or tab label and in table cells beside a label. The paragraph immediately after a standalone Candidate, Candidate name, or Full name label can hold a sample name. It requires a unique root CV name target so an approved report replaces or clears the sample identity. The model classifies other samples as fields or fixed wording. An unclassified or unsupported sample blocks approval and points the Manager to the content that needs an explicit placeholder. The worker computes repeat blocks from slot IDs, places fields in their deepest selected group, and protects Comments before approval. Templates with no explicit slots use the inventory path.
+
+An insertion target identifies a blank after a label and trailing tab or a labeled empty table cell. A colon before the trailing tab is optional. The worker validates the anchor against the original Word XML and fills it using the surrounding run formatting. An unavailable CV value leaves the blank in place unless the approved missing-value rule permits line removal. The Manager can select any valid insertion target offered for a field. Existing replacement mappings remain readable.
 
 ### Q5 · PDF extraction and evidence
 
@@ -433,3 +441,7 @@ Use [the synthetic PDF fixture set](evals/fixtures/synthetic-pdfs/README.md) for
 manual portal uploads and comparison against expected classifications, CV fields,
 and evidence pages. Store these fictional documents under `evals/fixtures/` to
 keep the supplied candidate documents separate.
+
+### Live Word template evaluation
+
+Synthetic templates cover split runs, header and table fields, nested repeat groups, a blank value after a tab, and a dense document. The scorecards compare the approved Word spans, sources, and repeat scopes with independently authored expectations. Each selected nonbasic case must also pass a render check with synthetic extraction values and expected report content. The render check adds zero model calls. Azure's reported usage measures tokens consumed. The mapper's review and approval results are recorded separately so successful model responses and safe but incomplete reviews are visible. If the basic model proposal fails, a separately labeled reference mapping isolates the live CV extraction and Word rendering control.
