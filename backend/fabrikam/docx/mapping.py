@@ -32,6 +32,7 @@ from fabrikam.contracts.word import (
 )
 
 from .package import LocatorError, Package
+from .review_outline import WordOutline
 
 _ID = re.compile(r"[a-z][a-z0-9_]*")
 type FieldOwner = tuple[Field, RepeatGroup | None]
@@ -870,4 +871,5 @@ def describe_mapping(docx_bytes: bytes, review: MappingReview) -> MappingSummary
             for region in check.protected_regions
         ),
         candidate_name_field_id=mapping.candidate_name_field_id,
+        document_outline=WordOutline(package).describe(mapping),
     )

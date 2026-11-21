@@ -1,4 +1,5 @@
 import json
+from hashlib import sha256
 from io import BytesIO
 from zipfile import ZipFile
 
@@ -16,15 +17,18 @@ from fabrikam.contracts.word import (
     FieldEditError,
     MappingReview,
     RemoveField,
+    TextTarget,
 )
 from fabrikam.database import connect, fetch
 from fabrikam.docx import (
     change_mapping_field,
+    describe_mapping,
     editable_targets,
     field_editor_options,
     render_mapping_preview,
 )
 from fabrikam.docx.document_view import _prepare
+from fabrikam.docx.package import Package
 from fabrikam.engines import default_pdf, default_word
 from fabrikam.worker.pipeline import Worker
 from fabrikam.worker.queue import Queue, worker_lease
@@ -52,6 +56,12 @@ from tests.test_portal import (
 )
 
 __all__ = ["database"]
+
+
+def assert_word_parts_equal(before: bytes, after: bytes) -> None:
+    with ZipFile(BytesIO(before)) as old, ZipFile(BytesIO(after)) as new:
+        assert old.namelist() == new.namelist()
+        assert all(old.read(part) == new.read(part) for part in old.namelist())
 
 
 def inspect_preview(source: bytes, preview: bytes) -> None:
@@ -150,6 +160,101 @@ def test_scope_options_and_required_fields() -> None:
     assert moved.id == "role_title"
     assert moved.target == moved.required_target
     assert all(issue.severity == "warning" for issue in updated.issues)
+
+
+def test_outline_uses_saved_named_headings_without_changing_render() -> None:
+    source, review = field_editor_source()
+    before, anchors = _prepare(source, review, original=False)
+    summary = describe_mapping(source, review)
+    outline = summary.document_outline
+    assert outline is not None
+    assert [heading.label for heading in outline.fields["candidate_name"].headings] == [
+        "Candidate Details"
+    ]
+    assert "role_title" not in outline.fields
+    assert outline.fields["candidate_name"].order < outline.groups["career_history"]
+    options = field_editor_options(source, review, field_id="candidate_name")
+    selected = next(
+        choice
+        for choice in options.sections[0].choices
+        if choice.id == options.current_choice_id
+    )
+    assert selected.headings == outline.fields["candidate_name"].headings
+    after, updated_anchors = _prepare(source, review, original=False)
+    assert anchors == updated_anchors
+    assert_word_parts_equal(before, after)
+
+
+def test_outline_preserves_nested_and_repeated_heading_names() -> None:
+    doc = Document()
+    doc.add_paragraph("Candidate Details").runs[0].bold = True
+    doc.add_paragraph("[UNHEADED]")
+    doc.add_heading("Candidate Details", level=1)
+    doc.add_paragraph("[NAME]")
+    doc.add_heading("Contact", level=2)
+    doc.add_table(rows=1, cols=1).cell(0, 0).text = "[PHONE]"
+    doc.add_heading("Candidate Details", level=1)
+    doc.add_paragraph("[SECOND]")
+    doc.add_heading("", level=1)
+    doc.add_paragraph("[UNNAMED]")
+    buffer = BytesIO()
+    doc.save(buffer)
+    source = buffer.getvalue()
+    paragraphs = {p.visible: p for p in Package(source).paragraphs.values()}
+    _, review = field_editor_source()
+    prototype = review.mapping.fields[0]
+
+    def field(id_: str, marker: str):
+        return prototype.model_copy(
+            update={
+                "id": id_,
+                "description": "Candidate Details",
+                "target": TextTarget(
+                    kind="text",
+                    paragraph=paragraphs[marker].path,
+                    start=0,
+                    end=len(marker),
+                ),
+            }
+        )
+
+    fields = (
+        field("second", "[SECOND]"),
+        field("phone", "[PHONE]"),
+        field("name", "[NAME]"),
+        field("unnamed", "[UNNAMED]"),
+        field("unheaded", "[UNHEADED]"),
+        prototype.model_copy(update={"id": "ambiguous", "target": None}),
+    )
+    mapping = review.mapping.model_copy(
+        update={
+            "docx_sha256": sha256(source).hexdigest(),
+            "fields": fields,
+            "groups": (),
+            "protected_regions": (),
+            "candidate_name_field_id": "name",
+        }
+    )
+    outline = describe_mapping(
+        source, MappingReview(mapping=mapping, issues=())
+    ).document_outline
+    assert outline is not None
+    assert "ambiguous" not in outline.fields
+    assert not outline.fields["unheaded"].headings
+    assert not outline.fields["unnamed"].headings
+    (first,) = outline.fields["name"].headings
+    (second,) = outline.fields["second"].headings
+    assert first.label == second.label == "Candidate Details"
+    assert first.id != second.id
+    assert outline.fields["phone"].headings[0] == first
+    assert outline.fields["phone"].headings[1].label == "Contact"
+    assert sorted(outline.fields, key=lambda id_: outline.fields[id_].order) == [
+        "unheaded",
+        "name",
+        "phone",
+        "second",
+        "unnamed",
+    ]
 
 
 def test_removed_marker_is_cleared_in_each_copy_and_can_be_reused() -> None:
@@ -354,7 +459,26 @@ async def test_fields_edit_real_queued_report_snapshots(
             )
         ).status_code == 403
         await sign_in(client, "manager")
+        legacy = await fetch(
+            connection,
+            "SELECT review, summary FROM template_proposals WHERE id = %s",
+            ("legacy-field-draft",),
+        )
+        assert legacy is not None and "document_outline" not in legacy["summary"]
+        listing = (await client.get("/templates")).json()
         blocked = (await client.get(resource)).json()
+        assert listing["proposals"] == [blocked]
+        assert blocked["revision"] == 4
+        named = blocked["mapping"]["document_outline"]["fields"]["candidate_name"][
+            "headings"
+        ]
+        assert [heading["label"] for heading in named] == ["Candidate Details"]
+        cached = await fetch(
+            connection,
+            "SELECT review, summary FROM template_proposals WHERE id = %s",
+            ("legacy-field-draft",),
+        )
+        assert cached == {"review": legacy["review"], "summary": blocked["mapping"]}
         assert blocked["editable_targets"] == []
         current, destination = (await options(resource, 4, "role_title"))["sections"]
         view = await client.post(
@@ -395,10 +519,20 @@ async def test_fields_edit_real_queued_report_snapshots(
         ).status_code == 409
         reloaded = (await client.get(resource)).json()
         assert reloaded["mapping"]["groups"][0]["fields"][0]["field_id"] == "role_title"
+        await connection.execute(
+            "UPDATE template_proposals SET summary = summary - 'document_outline' WHERE id = %s",
+            ("legacy-field-draft",),
+        )
+        legacy_preview = await client.post(
+            resource + "/preview", json={"expected_revision": 5}
+        )
+        assert legacy_preview.status_code == 200
+        assert (await client.get(resource)).json() == reloaded
         preview = await client.post(
             resource + "/preview", json={"expected_revision": 5}
         )
         assert preview.status_code == 200
+        assert_word_parts_equal(legacy_preview.content, preview.content)
         inspect_preview(source, preview.content)
         confirmed = await confirm(client, "legacy-field-draft", 5)
         assert confirmed.status_code == 200, confirmed.text

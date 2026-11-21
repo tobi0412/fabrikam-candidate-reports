@@ -1912,6 +1912,14 @@
           "excerpt": {
             "type": "string",
             "title": "Excerpt"
+          },
+          "headings": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewHeading"
+            },
+            "type": "array",
+            "title": "Headings",
+            "default": []
           }
         },
         "additionalProperties": false,
@@ -2094,6 +2102,16 @@
               }
             ],
             "title": "Candidate Name Field Id"
+          },
+          "document_outline": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentOutline"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -2917,6 +2935,76 @@
             "type": "string"
           }
         }
+      },
+      "DocumentOutline": {
+        "properties": {
+          "fields": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ReviewPosition"
+            },
+            "type": "object",
+            "title": "Fields"
+          },
+          "groups": {
+            "additionalProperties": {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Groups"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["fields", "groups"],
+        "title": "DocumentOutline"
+      },
+      "ReviewHeading": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "order": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Order"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["id", "label", "order"],
+        "title": "ReviewHeading"
+      },
+      "ReviewPosition": {
+        "properties": {
+          "order": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Order"
+          },
+          "headings": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewHeading"
+            },
+            "type": "array",
+            "title": "Headings"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["order", "headings"],
+        "title": "ReviewPosition"
       }
     },
     "securitySchemes": {

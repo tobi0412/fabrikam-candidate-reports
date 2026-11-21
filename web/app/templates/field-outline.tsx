@@ -7,9 +7,19 @@ import {
   type PointerEvent,
   type ReactNode,
 } from "react";
-import type { Proposal, ReviewField, ReviewGroup } from "../../lib/contract";
+import type {
+  Proposal,
+  ReviewField,
+  ReviewGroup,
+  ReviewHeading,
+} from "../../lib/contract";
 import { Icon } from "../../lib/ui";
 import type { FieldEdit } from "./field-editor";
+import {
+  compareOrder,
+  onceSection,
+  type FieldDestination,
+} from "./field-sections";
 
 type Drag = {
   field: ReviewField;
@@ -19,6 +29,12 @@ type Drag = {
   x: number;
   y: number;
   moving: boolean;
+};
+
+type HeadingSection = {
+  heading: ReviewHeading;
+  fields: ReviewField[];
+  children: Map<string, HeadingSection>;
 };
 
 export function FieldOutline({
@@ -33,7 +49,7 @@ export function FieldOutline({
   editable: boolean;
   disabled: boolean;
   open: (edit: FieldEdit) => void;
-  move: (field: ReviewField, groupId: string | null, section: string) => void;
+  move: (field: ReviewField, destination: FieldDestination) => void;
   correction: (id: string) => ReactNode;
 }) {
   const outline = useRef<HTMLDivElement>(null);
@@ -41,6 +57,34 @@ export function FieldOutline({
   const drag = useRef<Drag | null>(null);
   const [dragged, setDragged] = useState("");
   const [destination, setDestination] = useState<string | null>(null);
+  const documentOutline = mapping.document_outline;
+
+  function orderedFields(fields: ReviewField[]) {
+    return fields.toSorted((a, b) =>
+      compareOrder(
+        documentOutline?.fields[a.field_id]?.order,
+        documentOutline?.fields[b.field_id]?.order
+      )
+    );
+  }
+
+  const namedSections = new Map<string, HeadingSection>();
+  const onceFields: ReviewField[] = [];
+  for (const field of orderedFields(mapping.fields)) {
+    let fields = onceFields;
+    let headings = namedSections;
+    for (const heading of documentOutline?.fields[field.field_id]?.headings ??
+      []) {
+      let current = headings.get(heading.id);
+      if (!current) {
+        current = { heading, fields: [], children: new Map() };
+        headings.set(heading.id, current);
+      }
+      fields = current.fields;
+      headings = current.children;
+    }
+    fields.push(field);
+  }
 
   function sectionAt(x: number, y: number) {
     const element = document
@@ -111,17 +155,44 @@ export function FieldOutline({
     setDestination(sectionAt(point.x, point.y)?.dataset.fieldSection ?? null);
   }
 
-  function repeatSection(group: ReviewGroup) {
+  function repeatSection(group: ReviewGroup): ReactNode {
     // The summary includes surrounding Word excerpts following the section name.
     const title = group.context.split(" / ")[0] || group.group_id;
-    return section(group.group_id, title, group.fields, group.groups);
+    return section(
+      group.group_id,
+      title,
+      orderedFields(group.fields),
+      group.groups
+        .toSorted((a, b) =>
+          compareOrder(
+            documentOutline?.groups[a.group_id],
+            documentOutline?.groups[b.group_id]
+          )
+        )
+        .map(repeatSection)
+    );
+  }
+
+  function namedSection({
+    heading,
+    fields,
+    children,
+  }: HeadingSection): ReactNode {
+    return section(
+      heading.id,
+      heading.label,
+      fields,
+      Array.from(children.values())
+        .sort((a, b) => compareOrder(a.heading.order, b.heading.order))
+        .map(namedSection)
+    );
   }
 
   function section(
     id: string,
     name: string,
     fields: ReviewField[],
-    children: ReviewGroup[]
+    children: ReactNode[]
   ) {
     const target = destination === id && drag.current?.origin !== id;
     return (
@@ -142,13 +213,15 @@ export function FieldOutline({
               disabled={disabled}
               aria-label={`Add field to ${name}`}
               title={`Add field to ${name}`}
-              onClick={() => open({ kind: "add", groupId: id || null })}
+              onClick={() =>
+                open({ kind: "add", destination: { id, label: name } })
+              }
             >
               <Icon name="plus" />
             </button>
           )}
         </header>
-        {!fields.length && (
+        {!fields.length && (dragged || !children.length) && (
           <p className="outline-empty">
             {dragged ? "Drop field here" : "No fields"}
           </p>
@@ -195,11 +268,10 @@ export function FieldOutline({
                       clearDrag();
                       if (!point.moving) open({ kind: "move", field });
                       else if (drop && drop.dataset.fieldSection !== id)
-                        move(
-                          field,
-                          drop.dataset.fieldSection || null,
-                          drop.dataset.name ?? ""
-                        );
+                        move(field, {
+                          id: drop.dataset.fieldSection ?? "",
+                          label: drop.dataset.name ?? "",
+                        });
                     }}
                     onClick={(event) => {
                       if (event.detail === 0) open({ kind: "move", field });
@@ -249,10 +321,25 @@ export function FieldOutline({
             </div>
           ))}
         </dl>
-        {children.map(repeatSection)}
+        {children}
       </section>
     );
   }
+  const sections = [
+    {
+      order: documentOutline?.fields[onceFields[0]?.field_id]?.order,
+      content: section(onceSection.id, onceSection.label, onceFields, []),
+    },
+    ...Array.from(namedSections.values(), (node) => ({
+      order: node.heading.order,
+      content: namedSection(node),
+    })),
+    ...mapping.groups.map((group) => ({
+      order: documentOutline?.groups[group.group_id],
+      content: repeatSection(group),
+    })),
+  ].sort((a, b) => compareOrder(a.order, b.order));
+
   return (
     <div className="field-outline" ref={outline}>
       <span
@@ -263,8 +350,7 @@ export function FieldOutline({
       >
         <Icon name="grip" /> {drag.current?.field.label}
       </span>
-      {section("", "Once in the report", mapping.fields, [])}
-      {mapping.groups.map(repeatSection)}
+      {sections.map(({ content }) => content)}
     </div>
   );
 }

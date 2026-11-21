@@ -487,3 +487,9 @@ The packaged renderer requires Linux Landlock ABI 3 or later and seccomp. It rem
 ### Delete template proposals
 
 Keep confirmed proposals with their versions because saved Word sources and approved mappings serve version drafts and pinned report jobs. Delete any unconfirmed proposal and its analysis job under the portal write lock. Require the revision shown when the Manager opened the confirmation. Deleting the job revokes the worker claim. Retain the upload submission tombstone until its normal expiration so a network retry cannot recreate a deleted proposal. Repeated deletion of an absent proposal succeeds.
+
+### Word headings in the review outline
+
+Build the display outline from resolved source locations and semantic Word headings in the document body. Recognize built-in Heading 1–9 styles and explicit outline levels. Retain nested headings and distinguish repeated heading labels by their source coordinates. Leave unplaced fields, standalone table-cell headings, header and footer fields, and fields under unnamed headings outside the named outline. Body headings can contain table-hosted fields. Repeat ownership still comes from the approved mapping, and selecting a heading in the editor filters the eligible single-occurrence locations.
+
+Store the document outline in the existing review summary. When a saved proposal lacks the outline, read its saved Word source and cache the summary against the same proposal revision and state. The outline never enters the extraction, live viewer or report-rendering inputs. No database migration or re-upload is needed.

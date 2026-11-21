@@ -114,6 +114,20 @@ const group = z.object({
   },
 });
 
+const heading = z.object({
+  id,
+  label: z.string(),
+  order: z.array(z.int()),
+});
+
+const documentOutline = z.object({
+  fields: z.record(
+    id,
+    z.object({ order: z.array(z.int()), headings: z.array(heading) })
+  ),
+  groups: z.record(id, z.array(z.int())),
+});
+
 const summary = z.object({
   fields: z.array(field),
   groups: z.array(group),
@@ -124,6 +138,7 @@ const summary = z.object({
     })
   ),
   candidate_name_field_id: z.nullable(id),
+  document_outline: z.optional(z.nullable(documentOutline)),
 });
 
 const reviewChoice = z.object({ id, context: z.string() });
@@ -131,6 +146,7 @@ const reviewChoice = z.object({ id, context: z.string() });
 const editorLocation = z.extend(reviewChoice, {
   excerpt: z.string(),
   paragraph_id: z.optional(z.string()),
+  headings: z.optional(z.array(heading)),
 });
 
 export const fieldEditorOptions = z.object({
@@ -221,6 +237,7 @@ export type Proposal = z.infer<typeof proposal>;
 export type TemplateList = z.infer<typeof templateList>;
 export type ReviewField = z.infer<typeof field>;
 export type ReviewGroup = z.infer<typeof group>;
+export type ReviewHeading = z.infer<typeof heading>;
 export type ReviewChoice = z.infer<typeof reviewChoice>;
 export type FileIssue = z.infer<typeof issue>;
 

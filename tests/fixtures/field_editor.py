@@ -63,7 +63,9 @@ def studio_mark() -> BytesIO:
     )
 
 
-def field_editor_source(*, authored_role: bool = False) -> tuple[bytes, MappingReview]:
+def field_editor_source(
+    *, authored_role: bool = False, extra_heading: bool = False
+) -> tuple[bytes, MappingReview]:
     doc = Document()
     section = doc.sections[0]
     section.page_width, section.page_height = Inches(7.5), Inches(10.5)
@@ -79,7 +81,7 @@ def field_editor_source(*, authored_role: bool = False) -> tuple[bytes, MappingR
     title_style.font.name = "Liberation Serif"
     title_style.font.color.rgb = RGBColor.from_string("25365C")
     doc.add_picture(studio_mark(), width=Inches(1.65))
-    doc.add_heading("Candidate profile", level=1)
+    doc.add_heading("Candidate Details", level=1)
     candidate = doc.add_paragraph("Candidate: ")
     candidate.add_run("[NAME]").bold = True
     notes = doc.add_paragraph("Recruiter note: ")
@@ -103,6 +105,9 @@ def field_editor_source(*, authored_role: bool = False) -> tuple[bytes, MappingR
     role.add_run(role_value).bold = True
     cells[1].add_paragraph("Team: [TEAM]")
     doc.add_page_break()
+    if extra_heading:
+        doc.add_heading("Recruiting Context", level=1)
+        doc.add_paragraph("Interview note: [INTERVIEW]")
     doc.add_heading("Comments", level=1)
     doc.add_paragraph("Keep the authored assessment.").runs[0].italic = True
     buffer = BytesIO()
@@ -171,11 +176,14 @@ def field_editor_source(*, authored_role: bool = False) -> tuple[bytes, MappingR
 async def seed_field_editor_draft(
     url: str,
     proposal_id: str = "legacy-field-draft",
+    *,
+    extra_heading: bool = False,
 ) -> tuple[bytes, MappingReview]:
-    source, review = field_editor_source()
+    source, review = field_editor_source(extra_heading=extra_heading)
     payload = review.model_dump(mode="json")
     del payload["mapping"]["cleared_markers"]
-    summary = describe_mapping(source, review)
+    summary = describe_mapping(source, review).model_dump(mode="json")
+    summary.pop("document_outline", None)
     async with connect(url) as db, db.transaction():
         await db.execute(
             """
@@ -187,7 +195,7 @@ async def seed_field_editor_draft(
                 source,
                 now_utc(),
                 Jsonb(payload),
-                Jsonb(summary.model_dump(mode="json")),
+                Jsonb(summary),
             ),
         )
         await db.execute(
@@ -201,7 +209,7 @@ async def browser_fixture() -> None:
     url = database_url()
     await migrate(url)
     await seed_account(url, BROWSER_MANAGER, BROWSER_PASSWORD, "Manager")
-    await seed_field_editor_draft(url)
+    await seed_field_editor_draft(url, extra_heading=True)
 
 
 if __name__ == "__main__":

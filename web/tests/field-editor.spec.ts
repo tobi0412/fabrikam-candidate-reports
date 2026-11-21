@@ -29,6 +29,15 @@ test("a Manager moves, adds, edits and removes fields against saved Word", async
   });
   const wordPage = documentPane.getByRole("region", { name: "Word page" });
   const editorPage = dialog.getByRole("region", { name: "Word page" });
+  const candidateDetails = card.getByRole("region", {
+    name: "Candidate Details",
+  });
+  await expect(
+    candidateDetails.getByRole("button", {
+      name: "Move Candidate name",
+      exact: true,
+    })
+  ).toBeVisible();
   await expect(wordPage).toContainText("[ROLE]");
   await expect(wordPage).toContainText("Candidate: Sample Candidate name");
   await expect(wordPage.locator("img")).toHaveAttribute("width", "540");
@@ -171,7 +180,7 @@ test("a Manager moves, adds, edits and removes fields against saved Word", async
   await preview.saveAs(testInfo.outputPath("two-job-preview.docx"));
   await card
     .getByRole("button", {
-      name: "Add field to Once in the report",
+      name: "Add field to Candidate Details",
       exact: true,
     })
     .click();
@@ -234,7 +243,7 @@ test("a Manager moves, adds, edits and removes fields against saved Word", async
 
   await card
     .getByRole("button", {
-      name: "Add field to Once in the report",
+      name: "Add field to Candidate Details",
       exact: true,
     })
     .click();
@@ -246,6 +255,31 @@ test("a Manager moves, adds, edits and removes fields against saved Word", async
   await expect(wordPage).toContainText(
     "Recruiter note: Sample Recruiter note (verified)"
   );
+  await candidateDetails
+    .getByRole("button", { name: "Move Recruiter note", exact: true })
+    .focus();
+  await page.keyboard.press("Enter");
+  await section.selectOption({ label: "Recruiting Context" });
+  await expect(dialog.getByRole("blockquote")).toHaveText(
+    "Interview note: [INTERVIEW]"
+  );
+  await dialog.getByRole("button", { name: "Move field" }).click();
+  const recruiting = card.getByRole("region", { name: "Recruiting Context" });
+  const noteGrip = recruiting.getByRole("button", {
+    name: "Move Recruiter note",
+    exact: true,
+  });
+  await expect(noteGrip).toBeVisible();
+  const candidateHeader = candidateDetails.locator(":scope > header");
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await noteGrip.dragTo(candidateHeader);
+  await expect(
+    candidateDetails.getByRole("button", {
+      name: "Move Recruiter note",
+      exact: true,
+    })
+  ).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
   await card.getByRole("button", { name: "Edit field Recruiter note" }).click();
   await expect(save).toBeEnabled();
 
@@ -344,6 +378,9 @@ test("a Manager moves, adds, edits and removes fields against saved Word", async
   const history = page.getByRole("region", { name: "Version history" });
   await history.getByRole("button", { name: "Activate" }).click();
   await expect(history.getByText("Active", { exact: true })).toBeVisible();
+  await expect(
+    card.getByRole("button", { name: "Delete proposal" })
+  ).toHaveCount(0);
   await history.getByRole("button", { name: "Create draft" }).click();
   await expect(
     page.getByText("Draft created from the saved Word template.")

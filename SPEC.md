@@ -33,7 +33,7 @@ The decision log records Fabrikam’s answers and the adopted delivery and engin
 19. As a Manager, I want to perform the same reporting work as a Consultant, so that I can help prepare a shortlist.
 20. As a Manager, I want to upload the Word template as Fabrikam authors it, so that the team can keep working in Word.
 21. As a Manager, I want to review how fields, fixed wording, and repeated sections were interpreted, so that I can catch problems before anyone uses the template.
-22. As a Manager, I want to confirm or cancel a proposed template, so that I control what enters the version history.
+22. As a Manager, I want to confirm, cancel, or delete an unconfirmed template proposal, so that I can manage the review queue and control what enters the version history.
 23. As a Manager, I want to see which template version is active and reactivate an earlier confirmed version, so that I can recover from a template change.
 24. As a Manager, I want to add a new report field by uploading a revised template, so that report requirements can evolve without a code release.
 25. As a Manager, I want to delete a Position or Candidate and the associated candidate data, so that Fabrikam can remove material it no longer needs.
@@ -128,6 +128,8 @@ and API outputs, and cross-branch acceptance cases.
 - Upload a synthetic Word template with two valid targets for a field. Verify that the Manager can see both locations in context and that confirmation is blocked. Select one location in the portal and reload the review. Verify that the choice persists, the issue clears, and no new analysis job runs. Confirm and activate the version, then verify that a generated report fills the chosen location and preserves the other location.
 - Submit a selection from an outdated review after another Manager has saved a choice. Verify that the API rejects the submission and preserves the saved choice. Verify that a Consultant cannot save any selection and that an unsupported structure still blocks confirmation.
 - Confirm a revised template without activating it. Verify that the portal lists the version and keeps the previous version active. Activate the revised template and run a new Position with the synthetic CV. Download the report and verify that the new membership field appears. Verify its evidence against the saved CV revision.
+- Delete an unconfirmed proposal after reviewing the current state, then refresh the list and replay the original upload key. Verify that the proposal stays deleted and any in-flight analysis cannot publish. Confirmed proposals remain available for version drafts and reports.
+- Open a saved Word proposal with named headings and repeat blocks. Verify that single-occurrence fields appear under their source headings and that repeat scopes, editable locations and rendered reports still follow the approved mapping.
 
 ### Session and Position payloads
 

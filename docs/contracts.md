@@ -596,7 +596,8 @@ addition to the common status rules below.
   for a missing, expired, or revoked session. A signed-in Consultant on
   a Manager route receives `403 forbidden`, regardless of resource
   existence. An allowed caller receives `404 not_found` for a missing,
-  deleted, or inaccessible path resource.
+  deleted, or inaccessible path resource, except where an operation defines
+  an idempotent success for an absent resource.
 - **Origin.** Every `POST`, `PATCH`, and `DELETE` requires `Origin` to
   equal the configured web/API origin, including scheme and port. Reject
   missing, null, or mismatched origins with `403 invalid_origin` before

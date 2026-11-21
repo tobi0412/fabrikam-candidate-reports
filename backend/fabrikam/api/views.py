@@ -236,8 +236,10 @@ async def position_detail(connection: Connection, row: DictRow) -> HttpData:
 PROPOSALS = """
     SELECT p.id, p.filename, p.revision, p.state, p.review, p.summary, p.editable_targets,
       p.docx IS NOT NULL AS has_source,
-      CASE WHEN p.state = 'reviewable' AND p.editable_targets IS NULL
-        AND p.review IS NOT NULL THEN p.docx END AS legacy_source,
+      CASE WHEN p.review IS NOT NULL AND (
+        (p.state = 'reviewable' AND p.editable_targets IS NULL)
+        OR (p.summary IS NOT NULL AND p.summary->>'document_outline' IS NULL)
+      ) THEN p.docx END AS legacy_source,
       j.id AS job_id, j.state AS job_state, j.next_attempt_at, j.error_code,
       v.id AS confirmed_version_id
     FROM template_proposals p

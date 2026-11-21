@@ -15,11 +15,12 @@ import { ErrorMessage, Loading } from "../../lib/ui";
 import { useSubmit } from "../../lib/use-submit";
 
 import { DocumentView, type DocumentLocation } from "./document-view";
+import { editorSections, type FieldDestination } from "./field-sections";
 
 export type FieldEdit =
-  | { kind: "add"; groupId: string | null }
+  | { kind: "add"; destination: FieldDestination }
   | { kind: "edit" | "remove"; field: ReviewField }
-  | { kind: "move"; field: ReviewField; groupId?: string | null };
+  | { kind: "move"; field: ReviewField; destination?: FieldDestination };
 
 const sources: { label: string; value: string; source: FieldSource }[] = [
   { label: "CV", value: "cv", source: { kind: "cv" } },
@@ -88,16 +89,22 @@ function FieldForm({
   close: () => void;
 }) {
   const field = edit.kind === "add" ? null : edit.field;
-  const initialGroup =
-    "groupId" in edit ? (edit.groupId ?? null) : options.current_group_id;
-  const initialChoice = options.sections.find(
-    (s) => s.group_id === initialGroup
+  const destination = "destination" in edit ? edit.destination : undefined;
+  const sections = editorSections(options, destination);
+  const currentChoice = options.sections
+    .find((item) => item.group_id === options.current_group_id)
+    ?.choices.find(({ id }) => id === options.current_choice_id);
+  const currentSection =
+    options.current_group_id ?? currentChoice?.headings?.at(-1)?.id ?? "";
+  const initialSection = destination?.id ?? currentSection;
+  const initialChoices = sections.find(
+    ({ id }) => id === initialSection
   )?.choices;
-  const [groupId, setGroupId] = useState(initialGroup ?? "");
+  const [sectionId, setSectionId] = useState(initialSection);
   const [choiceId, setChoiceId] = useState(
-    edit.kind === "move" && initialGroup !== options.current_group_id
-      ? initialChoice?.length === 1
-        ? initialChoice[0].id
+    edit.kind === "move" && initialSection !== currentSection
+      ? initialChoices?.length === 1
+        ? initialChoices[0].id
         : ""
       : (options.current_choice_id ?? "")
   );
@@ -106,9 +113,7 @@ function FieldForm({
   const initialSource =
     field?.source.kind === "position" ? field.source.key : "cv";
   const [sourceValue, setSourceValue] = useState(initialSource);
-  const section = options.sections.find(
-    ({ group_id }) => (group_id ?? "") === groupId
-  );
+  const section = sections.find(({ id }) => id === sectionId);
   const location = section?.choices.find(({ id }) => id === choiceId);
   const source = sources.find(({ value }) => value === sourceValue)?.source;
   const removal = options.removal;
@@ -117,7 +122,7 @@ function FieldForm({
       ? { id: removal.paragraph_id, label: edit.field.label }
       : location?.paragraph_id
         ? { id: location.paragraph_id, label: location.context }
-        : field && groupId === (options.current_group_id ?? "")
+        : field && sectionId === currentSection
           ? { id: "field-" + field.field_id, label: field.label }
           : undefined;
   const change: FieldChange | undefined = (() => {
@@ -131,14 +136,14 @@ function FieldForm({
       label.trim() === field.label &&
       sourceValue === initialSource &&
       location.id === options.current_choice_id &&
-      section.group_id === options.current_group_id
+      section.groupId === options.current_group_id
     )
       return;
     const details = {
       label: label.trim() || "New field",
       description: "Illustrative field",
       source,
-      group_id: section.group_id,
+      group_id: section.groupId,
       choice_id: location.id,
     };
     return field
@@ -161,7 +166,7 @@ function FieldForm({
       label: label.trim(),
       description: description.trim(),
       source,
-      group_id: section.group_id,
+      group_id: section.groupId,
       choice_id: location.id,
     };
     save(
@@ -169,7 +174,7 @@ function FieldForm({
         ? { kind: "edit", field_id: field.field_id, ...details }
         : { kind: "add", ...details },
       edit.kind === "move"
-        ? `${details.label} moved to ${section.group_id ? section.path.join(" › ") : "Once in the report"}.`
+        ? `${details.label} moved to ${section.label}.`
         : `${details.label} saved at ${location.context}.`
     );
   }
@@ -272,12 +277,11 @@ function FieldForm({
         <label>
           Belongs to section
           <select
-            value={groupId}
+            value={sectionId}
             onChange={(event) => {
-              setGroupId(event.currentTarget.value);
-              const next = options.sections.find(
-                (s) => (s.group_id ?? "") === event.currentTarget.value
-              );
+              const selected = event.currentTarget.value;
+              setSectionId(selected);
+              const next = sections.find(({ id }) => id === selected);
               setChoiceId(
                 edit.kind === "move" && next?.choices.length === 1
                   ? next.choices[0].id
@@ -285,9 +289,9 @@ function FieldForm({
               );
             }}
           >
-            {options.sections.map(({ group_id, path }) => (
-              <option key={group_id ?? ""} value={group_id ?? ""}>
-                {group_id ? path.join(" › ") : "Once in the report"}
+            {sections.map(({ id, label }) => (
+              <option key={id} value={id}>
+                {label}
               </option>
             ))}
           </select>

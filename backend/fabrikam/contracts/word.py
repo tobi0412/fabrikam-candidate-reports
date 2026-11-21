@@ -135,11 +135,28 @@ class ReviewRegion(ContractModel):
     context: str
 
 
+class ReviewHeading(ContractModel):
+    id: str
+    label: str
+    order: tuple[int, ...]
+
+
+class ReviewPosition(ContractModel):
+    order: tuple[int, ...]
+    headings: tuple[ReviewHeading, ...]
+
+
+class DocumentOutline(ContractModel):
+    fields: dict[str, ReviewPosition]
+    groups: dict[str, tuple[int, ...]]
+
+
 class MappingSummary(ContractModel):
     fields: tuple[ReviewField, ...]
     groups: tuple[ReviewGroup, ...]
     protected_regions: tuple[ReviewRegion, ...]
     candidate_name_field_id: str | None
+    document_outline: DocumentOutline | None = None
 
 
 class FieldLocation(ContractModel):
@@ -147,6 +164,7 @@ class FieldLocation(ContractModel):
     id: str
     context: str
     excerpt: str
+    headings: tuple[ReviewHeading, ...] = ()
 
 
 class FieldSection(ContractModel):

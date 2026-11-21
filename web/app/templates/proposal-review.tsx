@@ -30,6 +30,7 @@ import { FieldEditorDialog, type FieldEdit } from "./field-editor";
 
 import { DocumentView, type DocumentLocation } from "./document-view";
 import { FieldOutline } from "./field-outline";
+import { editorSections, type FieldDestination } from "./field-sections";
 
 function reviewLocations(review: Proposal) {
   const fields = new Map<string, { field: ReviewField; section: string[] }>();
@@ -40,7 +41,16 @@ function reviewLocations(review: Proposal) {
     groups: ReviewGroup[],
     section: string[]
   ) {
-    for (const field of items) fields.set(field.field_id, { field, section });
+    for (const field of items) {
+      const headings =
+        review.mapping?.document_outline?.fields[field.field_id]?.headings;
+      fields.set(field.field_id, {
+        field,
+        section: headings?.length
+          ? headings.map(({ label }) => label)
+          : section,
+      });
+    }
     for (const group of groups) {
       const nested = [...section, group.context];
       sections.set(group.group_id, nested);
@@ -331,27 +341,23 @@ export function ProposalReview({
     );
   }
 
-  function moveField(
-    field: ReviewField,
-    groupId: string | null,
-    section: string
-  ) {
+  function moveField(field: ReviewField, destination: FieldDestination) {
     void act("Checking destination…", "", async () => {
       const options = await mutate(path + "/field-editor", fieldEditorOptions, {
         method: "POST",
         body: { expected_revision: review.revision, field_id: field.field_id },
       });
-      const choices = options.sections.find(
-        (s) => s.group_id === groupId
-      )?.choices;
-      if (!choices) {
+      const section = editorSections(options, destination).find(
+        ({ id }) => id === destination.id
+      );
+      if (!section) {
         setError(
-          `${field.label} cannot move to ${section}. Choose a section offered in the field editor.`
+          `${field.label} cannot move to ${destination.label}. Choose a section offered in the field editor.`
         );
         return;
       }
-      if (choices.length !== 1) {
-        openField({ kind: "move", field, groupId });
+      if (section.choices.length !== 1) {
+        openField({ kind: "move", field, destination });
         return;
       }
       const updated = await mutate(path + "/fields", proposal, {
@@ -364,13 +370,13 @@ export function ProposalReview({
             label: field.label,
             description: field.description,
             source: field.source,
-            group_id: groupId,
-            choice_id: choices[0].id,
+            group_id: section.groupId,
+            choice_id: section.choices[0].id,
           },
         },
       });
       updateProposal(updated);
-      return `${field.label} moved to ${section}.`;
+      return `${field.label} moved to ${section.label}.`;
     });
   }
 

@@ -131,27 +131,50 @@ async def save_mapping(
     return JSONResponse(proposal_view(await proposal(connection, id)))
 
 
-async def cache_legacy_choices(
+async def cache_legacy_review(
     config: PortalConfig, connection: Connection, record: DictRow
 ) -> None:
-    if record["legacy_source"] is None:
+    docx = record["legacy_source"]
+    if docx is None:
         return
-    try:
-        choices = await editable_choices(
-            config, record["legacy_source"], mapping_review(record)
-        )
-    except MappingValidationError:
-        choices = []
-    # A concurrent edit can publish its own choice set while the Word package opens.
+    review = mapping_review(record)
+    choices = None
+    summary = None
+    if record["state"] == "reviewable" and record["editable_targets"] is None:
+        try:
+            choices = await editable_choices(config, docx, review)
+        except MappingValidationError:
+            choices = []
+        record["editable_targets"] = choices
+    saved_summary = record["summary"]
+    if saved_summary is not None and saved_summary.get("document_outline") is None:
+        try:
+            described = await run_in_threadpool(
+                config.word.describe_mapping, docx, review
+            )
+            summary = described.model_dump(mode="json")
+            record["summary"] = summary
+        except MappingValidationError:
+            pass
+    if choices is None and summary is None:
+        return
+    # A concurrent edit can publish a newer summary while the Word package opens.
     await connection.execute(
         """
-        UPDATE template_proposals SET editable_targets = %s
-        WHERE id = %s AND revision = %s AND state = 'reviewable'
-          AND editable_targets IS NULL
+        UPDATE template_proposals
+        SET editable_targets = COALESCE(editable_targets, %s),
+            summary = CASE WHEN summary->>'document_outline' IS NULL
+              THEN COALESCE(%s, summary) ELSE summary END
+        WHERE id = %s AND revision = %s AND state = %s
         """,
-        (Jsonb(choices), record["id"], record["revision"]),
+        (
+            Jsonb(choices) if choices is not None else None,
+            Jsonb(summary) if summary is not None else None,
+            record["id"],
+            record["revision"],
+            record["state"],
+        ),
     )
-    record["editable_targets"] = choices
 
 
 @router.get("/templates", response_model=TemplateList)
@@ -172,7 +195,7 @@ async def list_templates(
             connection, VERSIONS + " ORDER BY v.confirmed_at DESC, v.id"
         )
     for record in proposals:
-        await cache_legacy_choices(config, connection, record)
+        await cache_legacy_review(config, connection, record)
     return JSONResponse(
         {
             "active_version_id": state["active_version_id"],
@@ -232,7 +255,7 @@ async def get_template(
 ) -> Response:
     await require_empty(request)
     record = await proposal(connection, id)
-    await cache_legacy_choices(config, connection, record)
+    await cache_legacy_review(config, connection, record)
     return JSONResponse(proposal_view(record))
 
 
@@ -521,7 +544,7 @@ async def draft_from_version(
             (new_id(), draft_id, now),
         )
         record = await proposal(connection, draft_id)
-    await cache_legacy_choices(config, connection, record)
+    await cache_legacy_review(config, connection, record)
     return JSONResponse(proposal_view(record), status_code=201)
 
 

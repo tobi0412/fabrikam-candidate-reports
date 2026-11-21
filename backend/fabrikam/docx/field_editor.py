@@ -28,6 +28,7 @@ from .mapping import (
 )
 from .package import LocatorError, _visible_text
 from .render import _replace
+from .review_outline import WordOutline
 from .slots import is_marker
 
 
@@ -124,6 +125,7 @@ def field_editor_options(
 ) -> FieldEditorOptions:
     check = MappingCheck(_open_for_mapping(docx_bytes), review.mapping)
     field = _field(check, field_id)
+    outline = WordOutline(check.package)
     sections = []
     current_choice_id = None
     owner = check.fields[field.id][1] if field_id is not None else None
@@ -149,6 +151,7 @@ def field_editor_options(
                     context=choice.context,
                     excerpt=paragraph.visible,
                     paragraph_id=paragraph_anchor(paragraph.path),
+                    headings=outline.headings(path) if group is None else (),
                 )
             )
             if group == owner and choice.target == field.target:
