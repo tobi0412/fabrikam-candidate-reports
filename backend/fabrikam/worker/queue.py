@@ -1,4 +1,5 @@
 import asyncio
+import json
 import re
 import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -9,6 +10,7 @@ from secrets import randbelow
 
 from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
+from pydantic import JsonValue
 
 from fabrikam.contracts.extraction import CvSelection, ExtractionResult
 from fabrikam.contracts.model import (
@@ -30,6 +32,7 @@ from fabrikam.database import (
     rows,
     write_lock,
 )
+from fabrikam.docx.analysis_workflow import AnalysisProgress
 
 BUDGET = 9000
 WINDOW = timedelta(seconds=60)
@@ -49,6 +52,7 @@ class Claim:
 class Analysis:
     review: MappingReview
     summary: MappingSummary
+    editable_targets: list[JsonValue]
 
 
 @dataclass(frozen=True)
@@ -154,6 +158,17 @@ class Queue:
                 (Jsonb(selection.model_dump(mode="json")), row["cv_revision_id"]),
             )
 
+    async def save_template_progress(
+        self, claim: Claim, progress: AnalysisProgress
+    ) -> None:
+        async with self.connection.transaction():
+            await write_lock(self.connection)
+            await self.current(claim)
+            await self.connection.execute(
+                "UPDATE jobs SET template_analysis_progress = %s WHERE id = %s",
+                (Jsonb(progress.model_dump(mode="json")), claim.job_id),
+            )
+
     async def succeed(self, claim: Claim, outcome: Analysis | Report) -> None:
         async with self.connection.transaction():
             await write_lock(self.connection)
@@ -161,12 +176,15 @@ class Queue:
             if isinstance(outcome, Analysis):
                 await self.connection.execute(
                     """
-                    UPDATE template_proposals SET state = 'reviewable', revision = 1, review = %s, summary = %s
+                    UPDATE template_proposals SET state = 'reviewable',
+                        revision = GREATEST(revision + 1, 1), review = %s,
+                        summary = %s, editable_targets = %s
                     WHERE id = %s
                     """,
                     (
                         Jsonb(outcome.review.model_dump(mode="json")),
                         Jsonb(outcome.summary.model_dump(mode="json")),
+                        Jsonb(outcome.editable_targets),
                         row["proposal_id"],
                     ),
                 )
@@ -200,7 +218,8 @@ class Queue:
                 )
             await self.connection.execute(
                 """
-                UPDATE jobs SET state = 'succeeded', claim_token = NULL WHERE id = %s
+                UPDATE jobs SET state = 'succeeded', claim_token = NULL,
+                    template_analysis_progress = NULL WHERE id = %s
                 """,
                 (claim.job_id,),
             )
@@ -211,7 +230,8 @@ class Queue:
             await self.current(claim)
             await self.connection.execute(
                 """
-                UPDATE jobs SET state = 'failed', claim_token = NULL, error_code = %s WHERE id = %s
+                UPDATE jobs SET state = 'failed', claim_token = NULL, error_code = %s,
+                    template_analysis_progress = NULL WHERE id = %s
                 """,
                 (code, claim.job_id),
             )
@@ -235,7 +255,8 @@ class Queue:
             if retry > 2:
                 await self.connection.execute(
                     """
-                    UPDATE jobs SET state = 'failed', claim_token = NULL, error_code = 'model_rate_limited'
+                    UPDATE jobs SET state = 'failed', claim_token = NULL,
+                        error_code = 'model_rate_limited', template_analysis_progress = NULL
                     WHERE id = %s
                     """,
                     (claim.job_id,),
@@ -249,13 +270,19 @@ class Queue:
             )
             await self.connection.execute(
                 """
-                UPDATE jobs SET state = 'retry_wait', claim_token = NULL, retry_count = %s, next_attempt_at = %s
+                UPDATE jobs SET state = 'retry_wait', claim_token = NULL,
+                    retry_count = %s, next_attempt_at = %s,
+                    template_analysis_progress = CASE
+                      WHEN template_analysis_progress->>'status' = 'repair_started'
+                      THEN jsonb_set(template_analysis_progress, '{status}', '"repair_ready"')
+                      ELSE template_analysis_progress
+                    END
                 WHERE id = %s
                 """,
                 (retry, due, claim.job_id),
             )
 
-    async def reserve(self, claim: Claim, tokens: int) -> None:
+    async def reserve(self, claim: Claim, tokens: int, *, repair: bool = False) -> None:
         while True:
             async with self.connection.transaction():
                 await write_lock(self.connection)
@@ -267,6 +294,17 @@ class Queue:
                         "INSERT INTO model_reservations (reserved_at, tokens) VALUES (%s, %s)",
                         (now, tokens),
                     )
+                    if repair:
+                        updated = await self.connection.execute(
+                            """
+                            UPDATE jobs SET template_analysis_progress =
+                              jsonb_set(template_analysis_progress, '{status}', '"repair_started"')
+                            WHERE id = %s AND template_analysis_progress->>'status' = 'repair_ready'
+                            """,
+                            (claim.job_id,),
+                        )
+                        if updated.rowcount != 1:
+                            raise ClaimLost()
                     return
             await self.sleep((earliest - now).total_seconds())
 
@@ -298,7 +336,25 @@ class Executor:
     claim: Claim
     provider: ModelProvider
 
+    async def load_template_progress(self) -> AnalysisProgress | None:
+        row = await self.queue.current(self.claim)
+        saved = row["template_analysis_progress"]
+        return (
+            AnalysisProgress.model_validate_json(json.dumps(saved)) if saved else None
+        )
+
+    async def save_template_progress(self, progress: AnalysisProgress) -> None:
+        await self.queue.save_template_progress(self.claim, progress)
+
+    async def execute_template_repair(self, request: ModelRequest) -> ModelResponse:
+        return await self._execute(request, repair=True)
+
     async def execute(self, request: ModelRequest) -> ModelResponse:
+        return await self._execute(request)
+
+    async def _execute(
+        self, request: ModelRequest, *, repair: bool = False
+    ) -> ModelResponse:
         await self.queue.current(self.claim)
         pages = [image.page for image in request.images]
         if (
@@ -313,6 +369,6 @@ class Executor:
         tokens = estimate + request.max_output_tokens
         if tokens > BUDGET:
             raise ModelExecutionError("model_request_over_budget")
-        await self.queue.reserve(self.claim, tokens)
+        await self.queue.reserve(self.claim, tokens, repair=repair)
         await self.queue.current(self.claim)
         return await self.provider.send(request)

@@ -16,6 +16,7 @@ from fabrikam.contracts.word import (
     CVSource,
     ElementPath,
     Field,
+    MappingIssue,
     MappingReview,
     MappingValidationError,
     PositionSource,
@@ -25,7 +26,8 @@ from fabrikam.contracts.word import (
     TextTarget,
 )
 
-from .mapping import Placement, _contains, make_review
+from .analysis_workflow import AnalysisDraft, RepairProblem, run_analysis
+from .mapping import MappingCheck, Placement, _contains, make_review
 from .package import Element, Package, W, children
 from .slots import analyze_slots
 
@@ -155,14 +157,23 @@ async def analyze_template(
     except UploadFormatError:
         raise MappingValidationError("The Word package could not be opened.") from None
 
-    review = await analyze_slots(package, executor)
-    if review is not None:
-        return review
-    return await analyze_inventory(package, executor)
+    async def analyze() -> AnalysisDraft:
+        draft = await analyze_slots(package, executor)
+        return (
+            draft if draft is not None else await _analyze_inventory(package, executor)
+        )
+
+    return await run_analysis(docx_bytes, executor, analyze)
 
 
 async def analyze_inventory(package: Package, executor: ModelExecutor) -> MappingReview:
     """Use model-proposed locators for templates without recognized slots."""
+    return (await _analyze_inventory(package, executor)).review
+
+
+async def _analyze_inventory(
+    package: Package, executor: ModelExecutor
+) -> AnalysisDraft:
     docx_bytes = package.original
     inventory, paths = _inventory(package)
     response = await executor.execute(
@@ -183,6 +194,8 @@ async def analyze_inventory(package: Package, executor: ModelExecutor) -> Mappin
         ) from None
 
     proposals: dict[str, tuple[Placement, ...]] = {}
+    unknown_ids: dict[str, set[int]] = {}
+    proposed_ids: dict[str, set[int]] = {}
 
     def path(location: int) -> ElementPath:
         if location not in paths:
@@ -198,15 +211,24 @@ async def analyze_inventory(package: Package, executor: ModelExecutor) -> Mappin
         return BlockTarget(kind="block", container=path(location), start=start, end=end)
 
     def declare(field: ProposedField) -> Field:
-        proposals[field.id] = tuple(
-            Placement(
-                text(option.target),
-                block(option.removable_block)
-                if option.removable_block is not None
-                else None,
+        placements = []
+        for option in field.candidates:
+            ids = {option.target[0]}
+            if option.removable_block is not None:
+                ids.add(option.removable_block[0])
+            proposed_ids.setdefault(field.id, set()).update(ids)
+            if missing := ids.difference(paths):
+                unknown_ids.setdefault(field.id, set()).update(missing)
+                continue
+            placements.append(
+                Placement(
+                    text(option.target),
+                    block(option.removable_block)
+                    if option.removable_block is not None
+                    else None,
+                )
             )
-            for option in field.candidates
-        )
+        proposals[field.id] = tuple(placements)
         return Field(
             id=field.id,
             label=field.label,
@@ -239,14 +261,51 @@ async def analyze_inventory(package: Package, executor: ModelExecutor) -> Mappin
         ):
             protected.append(ProtectedRegion(kind=proposed.kind, region=region))
 
-    return make_review(
-        package,
-        TemplateMapping(
-            docx_sha256=sha256(docx_bytes).hexdigest(),
-            fields=tuple(declare(field) for field in proposal.fields),
-            groups=tuple(declare_group(group) for group in proposal.groups),
-            protected_regions=tuple(protected),
-            candidate_name_field_id=proposal.candidate_name_field_id,
-        ),
-        proposals,
+    mapping = TemplateMapping(
+        docx_sha256=sha256(docx_bytes).hexdigest(),
+        fields=tuple(declare(field) for field in proposal.fields),
+        groups=tuple(declare_group(group) for group in proposal.groups),
+        protected_regions=tuple(protected),
+        candidate_name_field_id=proposal.candidate_name_field_id,
     )
+    check = MappingCheck(package, mapping)
+    failures = {
+        field_id: MappingIssue(
+            code="target_not_found",
+            severity="blocking",
+            message="The model used an unknown Word location. Select a location for this field.",
+            field_id=field_id,
+            group_id=owner.id if (owner := check.fields[field_id][1]) else None,
+            location=None,
+            choices=(),
+        )
+        for field_id in unknown_ids
+        if not proposals[field_id]
+    }
+    review = make_review(package, mapping, proposals, failures)
+    problems = []
+    for issue in review.issues:
+        field_id = issue.field_id
+        if field_id is None or field_id not in proposed_ids:
+            continue
+        if issue.code == "target_not_found":
+            code = (
+                "unknown_word_location"
+                if field_id in unknown_ids
+                else "target_not_found"
+            )
+        elif issue.code == "overlapping_targets" and any(
+            check.placement_issue(field_id, placement) is None
+            for placement in proposals[field_id]
+        ):
+            code = "overlapping_targets"
+        else:
+            continue
+        problems.append(
+            RepairProblem(
+                code=code,
+                field_id=field_id,
+                location_ids=tuple(sorted(proposed_ids[field_id])),
+            )
+        )
+    return AnalysisDraft(review=review, problems=tuple(problems))

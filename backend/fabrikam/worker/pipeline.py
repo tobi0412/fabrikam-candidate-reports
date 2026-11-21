@@ -4,7 +4,7 @@ from time import monotonic
 
 from psycopg import Error as DatabaseError
 from psycopg.rows import DictRow
-from pydantic import ValidationError
+from pydantic import JsonValue, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from fabrikam.analysis_diagnostics import (
@@ -53,6 +53,9 @@ class Worker:
                 summary = await run_in_threadpool(
                     self.word.describe_mapping, docx, review
                 )
+                targets = await run_in_threadpool(
+                    self.word.editable_targets, docx, review
+                )
             except ModelRateLimited:
                 event(stage, "model_rate_limited", phase_ms=elapsed_ms(start))
                 raise
@@ -74,7 +77,17 @@ class Worker:
                 warnings=len(review.issues) - blockers,
                 blockers=blockers,
             )
-        return Analysis(review, summary)
+        public_targets: list[JsonValue] = [
+            {
+                "field_id": entry.field_id,
+                "choices": [
+                    {"id": choice.id, "context": choice.context}
+                    for choice in entry.choices
+                ],
+            }
+            for entry in targets
+        ]
+        return Analysis(review, summary, public_targets)
 
     async def generate(self, row: DictRow, executor: Executor) -> Report:
         docx = row["source_docx"]

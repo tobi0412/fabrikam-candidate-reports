@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections import Counter
 from dataclasses import dataclass
 from hashlib import sha256
 from typing import cast
@@ -18,7 +19,6 @@ from fabrikam.contracts.word import (
     FieldTarget,
     InsertionTarget,
     MappingIssue,
-    MappingReview,
     MappingValidationError,
     PositionKey,
     PositionSource,
@@ -28,6 +28,7 @@ from fabrikam.contracts.word import (
     TextTarget,
 )
 
+from .analysis_workflow import AnalysisDraft, RepairProblem
 from .mapping import Placement, _child_index, _contains, make_review
 from .package import LocatorError, Package, Paragraph, W, blank_anchor, heading_level
 
@@ -165,7 +166,12 @@ def _sample_target(
     return target, candidate_label
 
 
-def _scan(package: Package, protected: list[ProtectedRegion]) -> list[Slot]:
+def _scan(
+    package: Package,
+    protected: list[ProtectedRegion],
+    *,
+    include_standalone_samples: bool = False,
+) -> list[Slot]:
     slots: list[Slot] = []
     samples: list[tuple[Paragraph, TextTarget, str | None]] = []
     comments = [
@@ -209,7 +215,7 @@ def _scan(package: Package, protected: list[ProtectedRegion]) -> list[Slot]:
             else:
                 valid = True
             slots.append(Slot(paragraph, target, valid))
-    if slots:
+    if slots or include_standalone_samples:
         for paragraph, target, candidate_label in samples:
             try:
                 package.text_target(target)
@@ -299,7 +305,7 @@ def _removable(package: Package, slot: Slot, slots: list[Slot]) -> BlockTarget |
 
 async def analyze_slots(
     package: Package, executor: ModelExecutor
-) -> MappingReview | None:
+) -> AnalysisDraft | None:
     protected = list(package.comments_regions())
     slots = _scan(package, protected)
     if not slots:
@@ -341,14 +347,24 @@ async def analyze_slots(
             ) from None
     proposals: dict[str, tuple[Placement, ...]] = {}
     failures: dict[str, MappingIssue] = {}
+    problems: list[RepairProblem] = []
+    unlocated: dict[str, set[str]] = {}
     fields_by_group: dict[str | None, list[Field]] = {None: []}
     used_slots: set[int] = set()
     used_ids: set[str] = set()
+    mentions = Counter(
+        slot_id
+        for index, item in assignments.fields.items()
+        for slot_id in (index, *item.alternatives)
+    )
     identity_slots = {index for index, slot in enumerate(slots) if slot.candidate_label}
     candidate_name = None
 
+    def label_key(label: str) -> str:
+        return _LABEL.sub("_", label.casefold()).strip("_")
+
     def identifier(label: str, fallback: str) -> str:
-        base = _LABEL.sub("_", label.casefold()).strip("_")
+        base = label_key(label)
         if not base or not base[0].isalpha():
             base = fallback
         value = base
@@ -382,11 +398,9 @@ async def analyze_slots(
         )
         options = []
         for slot_id in indexes:
-            slot = slot_at(slot_id)
-            if slot_id in used_slots:
-                raise MappingValidationError(
-                    "The model assigned a Word slot more than once."
-                )
+            if not 0 <= slot_id < len(slots):
+                continue
+            slot = slots[slot_id]
             used_slots.add(slot_id)
             removal = (
                 _removable(package, slot, slots)
@@ -394,15 +408,52 @@ async def analyze_slots(
                 else None
             )
             options.append(Placement(slot.target, removal))
-        is_candidate_name = (
-            isinstance(source, CVSource) and assignments.candidate_name_slot in indexes
+        is_candidate_name = isinstance(source, CVSource) and (
+            assignments.candidate_name_slot == index
+            or (
+                assignments.candidate_name_slot in item.alternatives
+                and mentions[assignments.candidate_name_slot] == 1
+            )
+        )
+        duplicate_ids = tuple(sorted({id_ for id_ in indexes if mentions[id_] > 1}))
+        unknown_ids = tuple(
+            sorted({id_ for id_ in indexes if not 0 <= id_ < len(slots)})
         )
         group_id = None
         if is_candidate_name:
             candidate_name = field_id
-        elif isinstance(source, CVSource):
-            group_id = owner(options, groups)
-        proposals[field_id] = tuple(options)
+        elif isinstance(source, CVSource) and options:
+            group_id = owner(
+                options[:1] if duplicate_ids and 0 <= index < len(slots) else options,
+                groups,
+            )
+        if duplicate_ids or unknown_ids:
+            if not options:
+                unlocated[field_id] = {label_key(label), label_key(item.key or label)}
+            problems.append(
+                RepairProblem(
+                    code="duplicate_word_slot"
+                    if duplicate_ids
+                    else "unknown_word_location",
+                    field_id=field_id,
+                    location_ids=tuple(sorted(set(duplicate_ids + unknown_ids))),
+                )
+            )
+            failures[field_id] = MappingIssue(
+                code="overlapping_targets" if duplicate_ids else "target_not_found",
+                severity="blocking",
+                message=(
+                    "The model assigned this Word location more than once. Select a location for this field."
+                    if duplicate_ids
+                    else "The model used an unknown Word location. Select a location for this field."
+                ),
+                field_id=field_id,
+                group_id=group_id,
+                location=slots[index].context if 0 <= index < len(slots) else None,
+                choices=(),
+            )
+        else:
+            proposals[field_id] = tuple(options)
         fields_by_group.setdefault(group_id, []).append(
             Field(
                 id=field_id,
@@ -480,13 +531,58 @@ async def analyze_slots(
         raise MappingValidationError(
             "The Candidate name must refer to a root CV field."
         )
-    fields = fields_by_group[None]
-    for index, slot in enumerate(slots):
-        if index in used_slots:
-            continue
+    remaining_slots = [
+        slot for index, slot in enumerate(slots) if index not in used_slots
+    ]
+    labels_by_slot = [
+        {label_key(slot.context.rsplit(" / ", 1)[-1]), label_key(slot.marker)}
+        if slot.valid
+        else set()
+        for slot in remaining_slots
+    ]
+    matched = {
+        field_id: matches[0]
+        for field_id, labels in unlocated.items()
+        if len(
+            matches := [
+                index
+                for index, candidates in enumerate(labels_by_slot)
+                if labels & candidates
+            ]
+        )
+        == 1
+    }
+    match_counts = Counter(matched.values())
+    reconciled = {
+        index: field_id
+        for field_id, index in matched.items()
+        if match_counts[index] == 1
+    }
+    for index, slot in enumerate(remaining_slots):
+        group_id = owner([Placement(slot.target, None)], groups)
+        if (field_id := reconciled.get(index)) is not None:
+            root_fields = fields_by_group[None]
+            position = next(
+                i for i, field in enumerate(root_fields) if field.id == field_id
+            )
+            field = root_fields[position]
+            if group_id is None or (
+                isinstance(field.source, CVSource) and field.id != candidate_name
+            ):
+                pinned = field.model_copy(update={"required_target": slot.target})
+                if group_id is None:
+                    root_fields[position] = pinned
+                else:
+                    root_fields.pop(position)
+                    fields_by_group.setdefault(group_id, []).append(pinned)
+                failures[field_id] = failures[field_id].model_copy(
+                    update={"group_id": group_id, "location": slot.context}
+                )
+                continue
         label = (
             slot.context if slot.sample else slot.marker.strip("[]{}_ ") or slot.context
         )
+        fields = fields_by_group.setdefault(group_id, [])
         fields.append(
             Field(
                 id=identifier(label, "field"),
@@ -495,6 +591,7 @@ async def analyze_slots(
                 source=CVSource(kind="cv"),
                 target=None,
                 removable_block=None,
+                required_target=slot.target if slot.valid else None,
             )
         )
         if slot.sample:
@@ -502,24 +599,31 @@ async def analyze_slots(
             failures[field_id] = MappingIssue(
                 code="target_not_found" if slot.valid else "unsupported_structure",
                 severity="blocking",
-                message="The sample value needs review. Replace it with an explicit placeholder in Word and upload the template again.",
+                message=(
+                    "Select this sample location, or add a placeholder in Word and upload the template again."
+                    if slot.valid
+                    else "The sample value needs review. Replace it with an explicit placeholder in Word and upload the template again."
+                ),
                 field_id=field_id,
-                group_id=None,
+                group_id=group_id,
                 location=slot.context,
                 choices=(),
             )
         elif not slot.valid:
             proposals[fields[-1].id] = (Placement(slot.target, None),)
 
-    return make_review(
-        package,
-        TemplateMapping(
-            docx_sha256=sha256(package.original).hexdigest(),
-            fields=tuple(fields),
-            groups=tuple(attach_fields(group) for group in groups),
-            protected_regions=tuple(protected),
-            candidate_name_field_id=candidate_name,
+    return AnalysisDraft(
+        review=make_review(
+            package,
+            TemplateMapping(
+                docx_sha256=sha256(package.original).hexdigest(),
+                fields=tuple(fields_by_group[None]),
+                groups=tuple(attach_fields(group) for group in groups),
+                protected_regions=tuple(protected),
+                candidate_name_field_id=candidate_name,
+            ),
+            proposals,
+            failures,
         ),
-        proposals,
-        failures,
+        problems=tuple(problems),
     )

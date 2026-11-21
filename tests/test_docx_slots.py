@@ -26,12 +26,22 @@ from evals.template_cases import CASES, Layout, generate_template
 
 
 class Executor:
-    def __init__(self, assign: Callable[[list[int]], dict[str, object]]) -> None:
+    def __init__(
+        self,
+        assign: Callable[[list[int]], dict[str, object]],
+        *,
+        exhaust_repair: bool = False,
+    ) -> None:
         self.assign = assign
         self.slot_count = 0
+        self.exhaust_repair = exhaust_repair
+        self.repairs = 0
 
     async def execute(self, request: ModelRequest) -> ModelResponse:
         payload = json.loads(request.input_text)
+        if self.exhaust_repair and "issues" in payload:
+            self.repairs += 1
+            return ModelResponse(output_json='{"assignments":{}}')
         assert set(payload) == {"slots"}
         for slot in payload["slots"]:
             assert set(slot) == {"id", "marker", "context", "part"}
@@ -94,6 +104,7 @@ async def test_unassigned_slots_cannot_be_approved() -> None:
 
 
 async def test_a_slot_cannot_belong_to_two_fields() -> None:
+    source = _case("basic")
     executor = Executor(
         lambda ids: {
             "fields": {
@@ -104,10 +115,16 @@ async def test_a_slot_cannot_belong_to_two_fields() -> None:
                     "alternatives": [ids[0]],
                 },
             }
-        }
+        },
+        exhaust_repair=True,
     )
-    with pytest.raises(MappingValidationError, match="more than once"):
-        await analyze_template(_case("basic"), executor=executor)
+    review = await analyze_template(source, executor=executor)
+    assert executor.repairs == 1
+    assert {
+        issue.field_id for issue in review.issues if issue.code == "overlapping_targets"
+    } == {"name", "assignment"}
+    with pytest.raises(MappingValidationError, match="unresolved target"):
+        validate_approved_mapping(source, review.mapping)
 
 
 async def test_a_sample_cannot_be_both_fillable_and_protected() -> None:
@@ -186,11 +203,28 @@ async def test_blank_after_tab_can_be_mapped_and_filled() -> None:
 
 
 async def test_an_unknown_slot_id_is_rejected() -> None:
+    source = _case("basic")
     executor = Executor(
-        lambda ids: {"fields": {max(ids) + 1: {"label": "Name", "description": "Name"}}}
+        lambda ids: {
+            "fields": {
+                ids[0]: {
+                    "label": "Name",
+                    "description": "Name",
+                    "alternatives": [max(ids) + 1],
+                },
+                ids[2]: {"label": "Company", "description": "Company"},
+            }
+        },
+        exhaust_repair=True,
     )
-    with pytest.raises(MappingValidationError, match="unknown Word location"):
-        await analyze_template(_case("basic"), executor=executor)
+    review = await analyze_template(source, executor=executor)
+    assert executor.repairs == 1
+    assert any(
+        issue.field_id == "name" and issue.code == "target_not_found"
+        for issue in review.issues
+    )
+    with pytest.raises(MappingValidationError, match="unresolved target"):
+        validate_approved_mapping(source, review.mapping)
 
 
 async def test_manager_can_choose_an_insertion_target_in_an_empty_cell() -> None:
