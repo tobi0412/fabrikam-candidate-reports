@@ -21,10 +21,12 @@ from fabrikam.docx import (
     field_editor_options,
     render_mapping_preview,
 )
+from fabrikam.docx.document_view import document_html
 from fabrikam.engines import default_pdf, default_word
 from fabrikam.worker.pipeline import Worker
 from fabrikam.worker.queue import Queue, worker_lease
 from httpx import ASGITransport, AsyncClient
+from lxml import html
 
 from tests.fixtures.documents import pdf_bytes
 from tests.fixtures.field_editor import field_editor_source, seed_field_editor_draft
@@ -72,6 +74,22 @@ def inspect_preview(source: bytes, preview: bytes) -> None:
     ]
     with ZipFile(BytesIO(source)) as saved, ZipFile(BytesIO(preview)) as rendered:
         assert saved.read("word/styles.xml") == rendered.read("word/styles.xml")
+
+
+def test_browser_view_keeps_document_markup_as_text() -> None:
+    source, review = field_editor_source()
+    doc = Document(BytesIO(source))
+    literal = '<a href="https://example.test/">Membership</a>'
+    doc.add_paragraph(literal)
+    doc.sections[0].header.paragraphs[0].text = "Synthetic header"
+    doc.sections[0].footer.paragraphs[0].text = "Synthetic footer"
+    buffer = BytesIO()
+    doc.save(buffer)
+    page = html.fromstring(document_html(buffer.getvalue(), review.mapping))
+    assert literal in page.text_content()
+    assert not page.xpath("//a|//script|//iframe|//img")
+    assert page.xpath("//header//p/text()") == ["Synthetic header"]
+    assert page.xpath("//footer//p/text()") == ["Synthetic footer"]
 
 
 def test_scope_options_and_required_fields() -> None:
@@ -287,10 +305,20 @@ async def test_fields_edit_real_queued_report_snapshots(database: str) -> None:
         assert (
             await patch(resource, 4, kind="remove", field_id="role_title")
         ).status_code == 403
+        assert (await client.get(resource + "/document-view")).status_code == 403
         await sign_in(client, "manager")
         blocked = (await client.get(resource)).json()
         assert blocked["editable_targets"] == []
         current, destination = (await options(resource, 4, "role_title"))["sections"]
+        view = await client.get(resource + "/document-view")
+        assert view.status_code == 200
+        assert "no-store" in view.headers["cache-control"]
+        assert "default-src 'none'" in view.headers["content-security-policy"]
+        page = html.fromstring(view.text)
+        paragraph = page.get_element_by_id(destination["choices"][0]["paragraph_id"])
+        assert paragraph.text_content() == "[ROLE]"
+        assert paragraph.xpath("ancestor::table") and paragraph.xpath(".//strong")
+        assert page.get_element_by_id("field-role_title").getparent() == paragraph
         assert current["choices"] == []
         move = {
             "kind": "edit",

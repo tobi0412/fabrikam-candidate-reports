@@ -143,6 +143,7 @@ class MappingSummary(ContractModel):
 
 
 class FieldLocation(ContractModel):
+    paragraph_id: str
     id: str
     context: str
     excerpt: str

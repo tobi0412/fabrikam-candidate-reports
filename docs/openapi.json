@@ -1001,6 +1001,51 @@
         ]
       }
     },
+    "/templates/{id}/document-view": {
+      "get": {
+        "summary": "View Document",
+        "operationId": "view_document_api_v1_templates__id__document_view_get",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Workflow error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-access": "Manager",
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/templates/{id}/field-editor": {
       "post": {
         "summary": "Get Field Editor",
@@ -1652,6 +1697,10 @@
       },
       "FieldLocation": {
         "properties": {
+          "paragraph_id": {
+            "type": "string",
+            "title": "Paragraph Id"
+          },
           "id": {
             "type": "string",
             "title": "Id"
@@ -1667,7 +1716,7 @@
         },
         "additionalProperties": false,
         "type": "object",
-        "required": ["id", "context", "excerpt"],
+        "required": ["paragraph_id", "id", "context", "excerpt"],
         "title": "FieldLocation"
       },
       "FieldRemoval": {

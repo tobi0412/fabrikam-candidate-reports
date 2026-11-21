@@ -17,6 +17,7 @@ from fabrikam.contracts.word import (
     TextTarget,
 )
 
+from .document_view import paragraph_anchor
 from .mapping import (
     MappingCheck,
     Placement,
@@ -140,7 +141,10 @@ def field_editor_options(
             paragraph = check.package.paragraphs[path.part, path.children]
             locations.append(
                 FieldLocation(
-                    id=choice.id, context=choice.context, excerpt=paragraph.visible
+                    id=choice.id,
+                    context=choice.context,
+                    excerpt=paragraph.visible,
+                    paragraph_id=paragraph_anchor(paragraph.path),
                 )
             )
             if group == owner and choice.target == field.target:

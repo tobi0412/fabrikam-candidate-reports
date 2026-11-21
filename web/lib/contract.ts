@@ -128,7 +128,10 @@ const summary = z.object({
 
 const reviewChoice = z.object({ id, context: z.string() });
 
-const editorLocation = z.extend(reviewChoice, { excerpt: z.string() });
+const editorLocation = z.extend(reviewChoice, {
+  excerpt: z.string(),
+  paragraph_id: z.optional(z.string()),
+});
 
 export const fieldEditorOptions = z.object({
   sections: z.array(

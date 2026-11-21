@@ -28,6 +28,7 @@ import {
 import { useSubmit } from "../../lib/use-submit";
 import { FieldEditorDialog, type FieldEdit } from "./field-editor";
 
+import { DocumentView, type DocumentLocation } from "./document-view";
 import { FieldOutline } from "./field-outline";
 
 function reviewLocations(review: Proposal) {
@@ -138,6 +139,7 @@ export function ProposalReview({
   const [notice, setNotice] = useState("");
   const [progress, setProgress] = useState("");
   const [needsReload, setNeedsReload] = useState(false);
+  const [viewLocation, setViewLocation] = useState<DocumentLocation>();
   const [fieldEdit, setFieldEdit] = useState<FieldEdit>();
   const heading = useRef<HTMLHeadingElement>(null);
   const fieldTrigger = useRef<HTMLElement | null>(null);
@@ -147,6 +149,11 @@ export function ProposalReview({
       document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null;
+    if (edit.kind !== "add")
+      setViewLocation({
+        id: "field-" + edit.field.field_id,
+        label: edit.field.label,
+      });
     setFieldEdit(edit);
   }
 
@@ -417,109 +424,141 @@ export function ProposalReview({
           )}
         </p>
       )}
-      {review.issues.length > 0 && (
-        <div className="issues">
-          <div className="title-row">
-            <h4>Mapping issues</h4>
-            <small role="status">
-              {[
-                blockers > 0 &&
-                  `${blockers} ${blockers === 1 ? "blocker" : "blockers"}`,
-                warnings > 0 &&
-                  `${warnings} ${warnings === 1 ? "warning" : "warnings"}`,
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-            </small>
-          </div>
-          {orderedIssues.map((item, index) => {
-            const field = item.field_id
-              ? locations.fields.get(item.field_id)
-              : undefined;
-            const section =
-              field?.section ??
-              (item.group_id
-                ? locations.sections.get(item.group_id)
-                : undefined);
-            const editorHere =
-              item.field_id && issueEditors.get(item.field_id) === index;
-            return (
-              <div
-                className={`notice ${item.severity === "blocking" ? "error" : "warning"}`}
-                key={`${item.code}-${index}`}
-              >
-                <strong>
-                  {item.severity === "blocking"
-                    ? "Blocks confirmation"
-                    : "Warning"}
-                  {field && ` · ${field.field.label}`}
-                </strong>
-                {!!section?.length && (
-                  <p className="word-context">{section.join(" › ")}</p>
-                )}
-                <p>{item.message}</p>
-                {item.location && (
-                  <p className="word-context">{item.location}</p>
-                )}
-                {reviewable &&
-                  item.code === "overlapping_targets" &&
-                  editorHere && (
-                    <p>
-                      Keep the location for one field and choose a different
-                      location for the other.
-                    </p>
-                  )}
-                {reviewable &&
-                  item.severity === "blocking" &&
-                  !field &&
-                  !(item.field_id && issueEditors.has(item.field_id)) && (
-                    <p>
-                      If the mapping has no eligible location for this issue,
-                      revise the affected section in Word and{" "}
-                      <a href="#new-template">upload a new copy</a>.
-                    </p>
-                  )}
-                {item.field_id && editorHere && choiceEditor(item.field_id)}
-                {reviewable && field && item.severity === "blocking" && (
-                  <div className="field-controls">
-                    {editButton(field.field)}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
-      {review.mapping && (
-        <details open={reviewable} className="mapping">
-          <summary>Word mapping</summary>
-          <FieldOutline
-            mapping={review.mapping}
-            editable={reviewable}
-            disabled={disabled}
-            open={openField}
-            move={moveField}
-            correction={inlineEditor}
+      <div className={review.mapping ? "document-review-layout" : undefined}>
+        {review.mapping && (
+          <DocumentView
+            key={review.revision}
+            path={path}
+            filename={review.filename}
+            location={viewLocation}
           />
-          {review.mapping.protected_regions.length > 0 && (
-            <>
-              <h4>Protected wording</h4>
-              <ul className="protected">
-                {review.mapping.protected_regions.map(
-                  ({ kind, context }, index) => (
-                    <li key={`${kind}-${index}`}>
-                      <strong>
-                        {kind === "comments" ? "Comments" : "Fixed text"}
-                      </strong>
-                      <span className="word-context">{context}</span>
-                    </li>
-                  )
-                )}
-              </ul>
-            </>
+        )}
+        <div className="document-review-controls">
+          {review.issues.length > 0 && (
+            <div className="issues">
+              <div className="title-row">
+                <h4>Mapping issues</h4>
+                <small role="status">
+                  {[
+                    blockers > 0 &&
+                      `${blockers} ${blockers === 1 ? "blocker" : "blockers"}`,
+                    warnings > 0 &&
+                      `${warnings} ${warnings === 1 ? "warning" : "warnings"}`,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </small>
+              </div>
+              {orderedIssues.map((item, index) => {
+                const field = item.field_id
+                  ? locations.fields.get(item.field_id)
+                  : undefined;
+                const section =
+                  field?.section ??
+                  (item.group_id
+                    ? locations.sections.get(item.group_id)
+                    : undefined);
+                const editorHere =
+                  item.field_id && issueEditors.get(item.field_id) === index;
+                return (
+                  <div
+                    className={`notice ${item.severity === "blocking" ? "error" : "warning"}`}
+                    key={`${item.code}-${index}`}
+                  >
+                    <strong>
+                      {item.severity === "blocking"
+                        ? "Blocks confirmation"
+                        : "Warning"}
+                      {field && ` · ${field.field.label}`}
+                    </strong>
+                    {!!section?.length && (
+                      <p className="word-context">{section.join(" › ")}</p>
+                    )}
+                    <p>
+                      {item.code === "no_removable_block"
+                        ? "If the CV has no value for this field, its label stays in Word and the value is blank. This warning alone does not block confirmation."
+                        : item.message}
+                    </p>
+                    {field && review.mapping && (
+                      <button
+                        type="button"
+                        className="show-word-location"
+                        aria-label={`Show in document: ${field.field.label}`}
+                        onClick={() =>
+                          setViewLocation({
+                            id: "field-" + field.field.field_id,
+                            label: field.field.label,
+                            reveal: true,
+                          })
+                        }
+                      >
+                        Show in document
+                      </button>
+                    )}
+                    {item.location && (
+                      <p className="word-context">{item.location}</p>
+                    )}
+                    {reviewable &&
+                      item.code === "overlapping_targets" &&
+                      editorHere && (
+                        <p>
+                          Keep the location for one field and choose a different
+                          location for the other.
+                        </p>
+                      )}
+                    {reviewable &&
+                      item.severity === "blocking" &&
+                      !field &&
+                      !(item.field_id && issueEditors.has(item.field_id)) && (
+                        <p>
+                          If the mapping has no eligible location for this
+                          issue, revise the affected section in Word and{" "}
+                          <a href="#new-template">upload a new copy</a>.
+                        </p>
+                      )}
+                    {item.field_id && editorHere && choiceEditor(item.field_id)}
+                    {reviewable && field && item.severity === "blocking" && (
+                      <div className="field-controls">
+                        {editButton(field.field)}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           )}
-        </details>
-      )}
+          {review.mapping && (
+            <details open={reviewable} className="mapping">
+              <summary>Word mapping</summary>
+              <FieldOutline
+                mapping={review.mapping}
+                editable={reviewable}
+                disabled={disabled}
+                open={openField}
+                move={moveField}
+                correction={inlineEditor}
+              />
+              {review.mapping.protected_regions.length > 0 && (
+                <>
+                  <h4>Protected wording</h4>
+                  <ul className="protected">
+                    {review.mapping.protected_regions.map(
+                      ({ kind, context }, index) => (
+                        <li key={`${kind}-${index}`}>
+                          <strong>
+                            {kind === "comments" ? "Comments" : "Fixed text"}
+                          </strong>
+                          <span className="word-context">{context}</span>
+                        </li>
+                      )
+                    )}
+                  </ul>
+                </>
+              )}
+            </details>
+          )}
+        </div>
+      </div>
       {(review.review_state === "pending" || reviewable || needsReload) && (
         <div className="actions">
           {needsReload && (

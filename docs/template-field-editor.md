@@ -15,6 +15,8 @@ Use the supplied `frontend-design` skill. Design for a recruiting Manager compar
 
 The Word mapping is a section outline. Use the **+** beside a section to add a field there, the pencil to edit a field, and **×** to review its removal. Drag a field by its grip to move it between sections. Selecting the grip opens the same move action for keyboard and touch users. A drop saves immediately when the destination offers one eligible location. Multiple locations open a picker, and an unavailable location leaves the saved draft intact.
 
+The left-hand document view displays the saved template’s headings, text, and tables even while the mapping has blockers. **Show in document** highlights the paragraph associated with a field issue. The field editor follows the selected Word location. The generated DOCX download shows the final formatting and pagination.
+
 ## Verification
 
 - Reproduce a field assigned to the wrong section with zero eligible locations there. Move it to its valid section, reload and download a preview with two distinctly named sample jobs. Reopen the DOCX and verify the candidate appears once, each job appears in its intended place, and styles, table structure and authored Comments survive.

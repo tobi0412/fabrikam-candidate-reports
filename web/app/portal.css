@@ -1598,3 +1598,103 @@ button.move-grip:active {
   font-weight: 600;
   overflow-wrap: anywhere;
 }
+
+@media (min-width: 1051px) {
+  .template-workspace:has(.document-review-layout) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    grid-template-areas: "upload history" "review review";
+  }
+}
+.document-review-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 1rem;
+  margin-block: 0.9rem;
+}
+.document-review-controls,
+.editor-source {
+  min-width: 0;
+}
+.document-review-layout > .document-view {
+  position: sticky;
+  top: 1rem;
+}
+.document-view {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--paper);
+}
+.document-view-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.55rem 0.75rem;
+  background: var(--subtle);
+}
+.document-view-heading div {
+  min-width: 0;
+}
+.document-view-heading span {
+  font-size: 0.78rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.document-view-heading button {
+  min-height: 32px;
+  padding: 0.2rem 0.5rem;
+}
+.document-view iframe {
+  display: block;
+  width: 100%;
+  height: clamp(17rem, 60vh, 45rem);
+  border: 0;
+  border-block: 1px solid var(--line);
+  background: #e8eeea;
+}
+.document-view iframe[hidden] {
+  display: none;
+}
+.document-caption,
+.document-retry {
+  padding: 0.55rem 0.75rem;
+  color: var(--muted);
+  font-size: 0.82rem;
+  overflow-wrap: anywhere;
+}
+button.show-word-location {
+  padding: 0.2rem 0;
+  min-height: 30px;
+  background: transparent;
+  border: 0;
+  text-decoration: underline;
+  color: inherit;
+}
+.field-dialog:has(.editor-source) {
+  width: min(70rem, calc(100% - 1.5rem));
+}
+.field-edit-form:has(.editor-source) {
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+}
+.editor-source .field-excerpt {
+  margin-block-start: 0.55rem;
+}
+.editor-source iframe {
+  height: clamp(14rem, 41vh, 30rem);
+}
+@media (max-width: 800px) {
+  .document-review-layout,
+  .field-edit-form:has(.editor-source) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .document-review-layout > .document-view {
+    position: static;
+  }
+  .document-view iframe {
+    height: min(38vh, 18rem);
+  }
+}

@@ -24,11 +24,29 @@ test("a Manager moves, adds, edits and removes fields against saved Word", async
   const blocker = card
     .locator(".issues")
     .getByRole("button", { name: "Edit field Job title" });
+  const documentPane = card.getByRole("complementary", {
+    name: "Saved Word document",
+  });
+  const documentFrame = documentPane.frameLocator("iframe");
+  await expect(documentFrame.getByRole("table")).toContainText("[ROLE]");
+  await documentPane.getByRole("button", { name: "Hide" }).click();
+  await card
+    .getByRole("button", { name: "Show in document: Candidate name" })
+    .click();
+  await expect(documentFrame.locator("[data-active]")).toHaveText(
+    "Candidate: [NAME]"
+  );
+  await expect(card.getByText(/its label stays in Word/)).toBeVisible();
   await blocker.click();
   await expect(
     dialog.getByRole("heading", { name: "Edit Job title" })
   ).toBeFocused();
   await expect(section).toBeEnabled();
+  await expect(
+    dialog.frameLocator("iframe").locator("[data-active]")
+  ).toHaveText("[ROLE]");
+  await section.focus();
+  await page.keyboard.press("Shift+Tab");
   await page.keyboard.press("Tab");
   await expect(section).toBeFocused();
   await expect(section).toHaveValue("");
@@ -127,6 +145,9 @@ test("a Manager moves, adds, edits and removes fields against saved Word", async
     })
     .click();
   await location.selectOption({ index: 1 });
+  await expect(
+    dialog.frameLocator("iframe").locator("[data-active]")
+  ).toHaveText("Recruiter note: [NOTE] (verified)");
   await expect(dialog.getByRole("blockquote")).toHaveText(
     "Recruiter note: [NOTE] (verified)"
   );

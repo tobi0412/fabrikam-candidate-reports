@@ -14,6 +14,8 @@ import {
 import { ErrorMessage, Loading } from "../../lib/ui";
 import { useSubmit } from "../../lib/use-submit";
 
+import { DocumentView } from "./document-view";
+
 export type FieldEdit =
   | { kind: "add"; groupId: string | null }
   | { kind: "edit" | "remove"; field: ReviewField }
@@ -60,6 +62,8 @@ function WordExcerpt({
 
 function FieldForm({
   edit,
+  path,
+  filename,
   options,
   candidateName,
   initialContext,
@@ -69,6 +73,8 @@ function FieldForm({
   close,
 }: {
   edit: FieldEdit;
+  path: string;
+  filename: string;
   options: FieldEditorOptions;
   candidateName: boolean;
   initialContext?: string | null;
@@ -194,15 +200,30 @@ function FieldForm({
 
   return (
     <form className="field-edit-form" onSubmit={submit}>
-      <WordExcerpt
-        context={location?.context ?? initialContext}
-        excerpt={location?.excerpt}
-        empty={
-          location
-            ? "The saved value area is blank."
-            : "Choose a Word location to see its excerpt."
-        }
-      />
+      <div className="editor-source">
+        <DocumentView
+          path={path}
+          filename={filename}
+          location={
+            location?.paragraph_id
+              ? { id: location.paragraph_id, label: location.context }
+              : field &&
+                  !location &&
+                  groupId === (options.current_group_id ?? "")
+                ? { id: "field-" + field.field_id, label: field.label }
+                : undefined
+          }
+        />
+        <WordExcerpt
+          context={location?.context ?? initialContext}
+          excerpt={location?.excerpt}
+          empty={
+            location
+              ? "The saved value area is blank."
+              : "Choose a Word location to see its excerpt."
+          }
+        />
+      </div>
       <fieldset className="field-edit-inputs" disabled={disabled}>
         <label>
           Belongs to section
@@ -454,6 +475,8 @@ export function FieldEditorDialog({
         <FieldForm
           key={revision}
           edit={edit}
+          path={path}
+          filename={review.filename}
           options={state.options}
           disabled={transaction.busy || stale}
           reloadDraft={stale && !transaction.busy ? retry : undefined}

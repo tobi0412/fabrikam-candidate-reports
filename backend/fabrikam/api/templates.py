@@ -1,7 +1,7 @@
 import json
 
 from fastapi import APIRouter, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
 from starlette.concurrency import run_in_threadpool
@@ -34,6 +34,7 @@ from fabrikam.api.views import (
     version_view,
 )
 from fabrikam.contracts.render import RenderError
+from fabrikam.contracts.uploads import UploadFormatError
 from fabrikam.contracts.word import (
     FieldEditError,
     FieldEditorOptions,
@@ -42,6 +43,7 @@ from fabrikam.contracts.word import (
     MappingValidationError,
 )
 from fabrikam.database import Connection, fetch, new_id, rows, write_lock
+from fabrikam.docx.document_view import document_html
 
 router = APIRouter()
 
@@ -305,6 +307,40 @@ async def select_target(
             raise ApiError(
                 422, "invalid_mapping_choice", "Select a target offered for this field."
             ) from None
+
+
+@router.get("/templates/{id}/document-view", response_class=HTMLResponse)
+async def view_document(
+    id: str, request: Request, _: Manager, connection: Database
+) -> HTMLResponse:
+    await require_empty(request)
+    row = await fetch(
+        connection,
+        "SELECT docx, review FROM template_proposals WHERE id = %s AND state IN ('reviewable','confirmed')",
+        (id,),
+    )
+    if row is None or row["docx"] is None or row["review"] is None:
+        raise ApiError(
+            404, "document_view_unavailable", "The saved Word document is unavailable."
+        )
+    try:
+        html = await run_in_threadpool(
+            document_html, row["docx"], mapping_review(row).mapping
+        )
+    except UploadFormatError:
+        raise ApiError(
+            422,
+            "document_view_unavailable",
+            "The saved Word document could not be displayed.",
+        ) from None
+    return HTMLResponse(
+        html,
+        headers={
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+        },
+    )
 
 
 @router.post(
