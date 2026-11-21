@@ -70,15 +70,18 @@ function ChoiceEditor({
   fieldLabel,
   choices,
   disabled,
+  selected,
+  select,
   save,
 }: {
   fieldLabel: string;
   choices: ReviewChoice[];
   disabled: boolean;
+  selected: string;
+  select: (id: string, label: string) => void;
   save: (choiceId: string) => void;
 }) {
   const group = useId();
-  const [selected, setSelected] = useState("");
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -98,12 +101,17 @@ function ChoiceEditor({
               name={group}
               value={id}
               checked={selected === id}
-              onChange={() => setSelected(id)}
+              onChange={() => select(id, context)}
             />
             <span className="word-context">{context}</span>
           </label>
         ))}
         <button disabled={!selected}>Save and check</button>
+        {selected && (
+          <button type="button" onClick={() => select("", "")}>
+            Cancel location change
+          </button>
+        )}
       </fieldset>
     </form>
   );
@@ -140,6 +148,14 @@ export function ProposalReview({
   const [progress, setProgress] = useState("");
   const [needsReload, setNeedsReload] = useState(false);
   const [viewLocation, setViewLocation] = useState<DocumentLocation>();
+  const [pendingLocation, setPendingLocation] = useState<{
+    revision: number;
+    fieldId: string;
+    choiceId: string;
+    label: string;
+  }>();
+  const activeChoice =
+    pendingLocation?.revision === review.revision ? pendingLocation : undefined;
   const [fieldEdit, setFieldEdit] = useState<FieldEdit>();
   const heading = useRef<HTMLHeadingElement>(null);
   const fieldTrigger = useRef<HTMLElement | null>(null);
@@ -253,6 +269,24 @@ export function ProposalReview({
         fieldLabel={locations.fields.get(fieldId)?.field.label ?? ""}
         choices={[...choices.values()]}
         disabled={disabled}
+        selected={
+          activeChoice?.fieldId === fieldId ? activeChoice.choiceId : ""
+        }
+        select={(choiceId, label) => {
+          setPendingLocation(
+            choiceId
+              ? { revision: review.revision, fieldId, choiceId, label }
+              : undefined
+          );
+          setViewLocation({
+            id: "field-" + fieldId,
+            label: choiceId
+              ? label
+              : (locations.fields.get(fieldId)?.field.label ??
+                "Selected field"),
+            reveal: !!choiceId,
+          });
+        }}
         save={(choiceId) =>
           act(
             "Checking mapping…",
@@ -383,7 +417,8 @@ export function ProposalReview({
           path={path}
           refresh={reload}
           close={closeField}
-          saved={(updated, confirmation) => {
+          saved={(updated, confirmation, location) => {
+            setViewLocation(location);
             setFieldEdit(undefined);
             updateProposal(updated);
             setError("");
@@ -427,10 +462,18 @@ export function ProposalReview({
       <div className={review.mapping ? "document-review-layout" : undefined}>
         {review.mapping && (
           <DocumentView
-            key={review.revision}
             path={path}
             filename={review.filename}
+            revision={review.revision}
+            reload={() => void reload()}
             location={viewLocation}
+            pending={
+              activeChoice && {
+                mode: "location",
+                field_id: activeChoice.fieldId,
+                choice_id: activeChoice.choiceId,
+              }
+            }
           />
         )}
         <div className="document-review-controls">

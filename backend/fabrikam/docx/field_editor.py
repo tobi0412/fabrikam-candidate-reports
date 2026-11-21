@@ -108,7 +108,11 @@ def _removal(check: MappingCheck, review: MappingReview, field: Field) -> FieldR
         return FieldRemoval(
             blocked_reason="The saved Word location is unreadable. Choose a valid location before removing the field."
         )
-    return FieldRemoval(context=paragraph.context, excerpt=_visible_text(element))
+    return FieldRemoval(
+        context=paragraph.context,
+        excerpt=_visible_text(element),
+        paragraph_id=paragraph_anchor(paragraph.path),
+    )
 
 
 def field_editor_options(

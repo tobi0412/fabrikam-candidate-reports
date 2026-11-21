@@ -1,5 +1,15 @@
 # syntax=docker/dockerfile:1
+FROM debian:bookworm-slim AS preview-sandbox
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev linux-libc-dev libseccomp-dev libreofficekit-dev
+COPY backend/fabrikam/docx/preview_sandbox.c backend/fabrikam/docx/preview_convert.c /tmp/
+RUN gcc -O2 -Wall -Wextra -Werror /tmp/preview_sandbox.c -lseccomp -o /preview-sandbox \
+    && gcc -O2 -Wall -Wextra /tmp/preview_convert.c -ldl -o /preview-convert
+
 FROM python:3.12-slim-bookworm
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libreoffice-writer fonts-crosextra-carlito fonts-crosextra-caladea fonts-liberation libseccomp2 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=preview-sandbox /preview-sandbox /preview-convert /usr/local/bin/
 
 COPY --from=ghcr.io/astral-sh/uv:0.11.7 /uv /usr/local/bin/uv
 

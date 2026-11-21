@@ -1002,9 +1002,9 @@
       }
     },
     "/templates/{id}/document-view": {
-      "get": {
+      "post": {
         "summary": "View Document",
-        "operationId": "view_document_api_v1_templates__id__document_view_get",
+        "operationId": "view_document_api_v1_templates__id__document_view_post",
         "parameters": [
           {
             "name": "id",
@@ -1014,15 +1014,23 @@
               "type": "string",
               "title": "Id"
             }
+          },
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
-              "text/html": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/DocumentPages"
                 }
               }
             }
@@ -1034,6 +1042,61 @@
                 "schema": {
                   "$ref": "#/components/schemas/Error"
                 }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "expected_revision": {
+                    "minimum": 0,
+                    "title": "Expected Revision",
+                    "type": "integer"
+                  },
+                  "mode": {
+                    "enum": ["original", "draft", "field", "location"],
+                    "title": "Mode",
+                    "type": "string"
+                  },
+                  "change": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/FieldChange"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "field_id": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/OpaqueId"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "choice_id": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/OpaqueId"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": ["expected_revision", "mode"],
+                "title": "DocumentViewRequest",
+                "type": "object"
               }
             }
           }
@@ -1514,6 +1577,79 @@
   },
   "components": {
     "schemas": {
+      "DocumentPage": {
+        "properties": {
+          "width": {
+            "type": "number",
+            "minimum": 36.0,
+            "title": "Width"
+          },
+          "height": {
+            "type": "number",
+            "minimum": 36.0,
+            "title": "Height"
+          },
+          "image": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9+/]+={0,2}$",
+            "title": "Image"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 25000,
+            "title": "Text"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["width", "height", "image", "text"],
+        "title": "DocumentPage"
+      },
+      "DocumentLocation": {
+        "properties": {
+          "page": {
+            "type": "integer",
+            "exclusiveMaximum": 24.0,
+            "minimum": 0.0,
+            "title": "Page"
+          },
+          "top": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Top"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["page", "top"],
+        "title": "DocumentLocation"
+      },
+      "DocumentPages": {
+        "properties": {
+          "pages": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentPage"
+            },
+            "type": "array",
+            "maxItems": 24,
+            "minItems": 1,
+            "title": "Pages"
+          },
+          "locations": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/DocumentLocation"
+            },
+            "type": "object",
+            "maxProperties": 5000,
+            "title": "Locations"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["pages", "locations"],
+        "title": "DocumentPages"
+      },
       "AcceptedFile": {
         "properties": {
           "file_index": {
@@ -1753,6 +1889,17 @@
               }
             ],
             "title": "Excerpt"
+          },
+          "paragraph_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paragraph Id"
           }
         },
         "additionalProperties": false,

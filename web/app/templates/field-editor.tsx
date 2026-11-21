@@ -14,7 +14,7 @@ import {
 import { ErrorMessage, Loading } from "../../lib/ui";
 import { useSubmit } from "../../lib/use-submit";
 
-import { DocumentView } from "./document-view";
+import { DocumentView, type DocumentLocation } from "./document-view";
 
 export type FieldEdit =
   | { kind: "add"; groupId: string | null }
@@ -64,22 +64,26 @@ function FieldForm({
   edit,
   path,
   filename,
+  revision,
   options,
   candidateName,
   initialContext,
   disabled,
   reloadDraft,
+  refreshView,
   save,
   close,
 }: {
   edit: FieldEdit;
   path: string;
   filename: string;
+  revision: number;
   options: FieldEditorOptions;
   candidateName: boolean;
   initialContext?: string | null;
   disabled: boolean;
   reloadDraft?: () => void;
+  refreshView: () => void;
   save: (change: FieldChange, notice: string) => void;
   close: () => void;
 }) {
@@ -99,15 +103,48 @@ function FieldForm({
   );
   const [label, setLabel] = useState(field?.label ?? "");
   const [description, setDescription] = useState(field?.description ?? "");
-  const [sourceValue, setSourceValue] = useState(
-    field?.source.kind === "position" ? field.source.key : "cv"
-  );
+  const initialSource =
+    field?.source.kind === "position" ? field.source.key : "cv";
+  const [sourceValue, setSourceValue] = useState(initialSource);
   const section = options.sections.find(
     ({ group_id }) => (group_id ?? "") === groupId
   );
   const location = section?.choices.find(({ id }) => id === choiceId);
   const source = sources.find(({ value }) => value === sourceValue)?.source;
   const removal = options.removal;
+  const wordLocation =
+    edit.kind === "remove" && removal?.paragraph_id
+      ? { id: removal.paragraph_id, label: edit.field.label }
+      : location?.paragraph_id
+        ? { id: location.paragraph_id, label: location.context }
+        : field && groupId === (options.current_group_id ?? "")
+          ? { id: "field-" + field.field_id, label: field.label }
+          : undefined;
+  const change: FieldChange | undefined = (() => {
+    if (edit.kind === "remove")
+      return removal && !removal.blocked_reason
+        ? { kind: "remove", field_id: edit.field.field_id }
+        : undefined;
+    if (!source || !section || !location) return;
+    if (
+      field &&
+      label.trim() === field.label &&
+      sourceValue === initialSource &&
+      location.id === options.current_choice_id &&
+      section.group_id === options.current_group_id
+    )
+      return;
+    const details = {
+      label: label.trim() || "New field",
+      description: "Illustrative field",
+      source,
+      group_id: section.group_id,
+      choice_id: location.id,
+    };
+    return field
+      ? { kind: "edit", field_id: field.field_id, ...details }
+      : { kind: "add", ...details };
+  })();
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -148,51 +185,63 @@ function FieldForm({
         </div>
       );
     return (
-      <div className="field-removal">
-        <WordExcerpt
-          heading="What the report will show"
-          context={removal.context}
-          excerpt={removal.excerpt}
-          empty={
-            removal.excerpt === null
-              ? "This field has no assigned location."
-              : "This Word location will be blank."
-          }
-        />
-        <p>
-          The field will stop supplying a value. The saved Word formatting stays
-          in place.
-        </p>
-        <div className="actions">
-          {reloadDraft ? (
-            <>
-              <button type="button" onClick={close}>
-                Cancel
-              </button>
-              <button type="button" onClick={reloadDraft}>
-                Reload draft
-              </button>
-            </>
-          ) : (
-            <>
-              <button type="button" disabled={disabled} onClick={close}>
-                Keep field
-              </button>
-              <button
-                type="button"
-                className="danger"
-                disabled={disabled}
-                onClick={() =>
-                  save(
-                    { kind: "remove", field_id: field.field_id },
-                    `${field.label} removed.`
-                  )
-                }
-              >
-                Remove field
-              </button>
-            </>
-          )}
+      <div className="field-removal field-removal-preview">
+        <div className="editor-source">
+          <DocumentView
+            path={path}
+            filename={filename}
+            revision={revision}
+            reload={refreshView}
+            location={wordLocation}
+            pending={change && { mode: "field", change }}
+          />
+        </div>
+        <div>
+          <WordExcerpt
+            heading="What the report will show"
+            context={removal.context}
+            excerpt={removal.excerpt}
+            empty={
+              removal.excerpt === null
+                ? "This field has no assigned location."
+                : "This Word location will be blank."
+            }
+          />
+          <p>
+            The field will stop supplying a value. The saved Word formatting
+            stays in place.
+          </p>
+          <div className="actions">
+            {reloadDraft ? (
+              <>
+                <button type="button" onClick={close}>
+                  Cancel
+                </button>
+                <button type="button" onClick={reloadDraft}>
+                  Reload draft
+                </button>
+              </>
+            ) : (
+              <>
+                <button type="button" disabled={disabled} onClick={close}>
+                  Keep field
+                </button>
+                <button
+                  type="button"
+                  className="danger"
+                  disabled={disabled}
+                  onClick={() =>
+                    save(
+                      { kind: "remove", field_id: field.field_id },
+                      `${field.label} removed.`
+                    )
+                  }
+                >
+                  Remove field
+                </button>
+              </>
+            )}
+          </div>
         </div>
       </div>
     );
@@ -204,15 +253,10 @@ function FieldForm({
         <DocumentView
           path={path}
           filename={filename}
-          location={
-            location?.paragraph_id
-              ? { id: location.paragraph_id, label: location.context }
-              : field &&
-                  !location &&
-                  groupId === (options.current_group_id ?? "")
-                ? { id: "field-" + field.field_id, label: field.label }
-                : undefined
-          }
+          revision={revision}
+          reload={refreshView}
+          location={wordLocation}
+          pending={change && { mode: "field", change }}
         />
         <WordExcerpt
           context={location?.context ?? initialContext}
@@ -354,7 +398,11 @@ export function FieldEditorDialog({
   path: string;
   refresh: () => Promise<boolean>;
   close: () => void;
-  saved: (updated: Proposal, notice: string) => void;
+  saved: (
+    updated: Proposal,
+    notice: string,
+    location?: DocumentLocation
+  ) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -427,8 +475,23 @@ export function FieldEditorDialog({
           method: "PATCH",
           body: { expected_revision: revision, change },
         });
+        const location =
+          change.kind === "remove"
+            ? state.options.removal
+            : state.options.sections
+                .find((section) => section.group_id === change.group_id)
+                ?.choices.find((choice) => choice.id === change.choice_id);
         dialog.current?.close();
-        saved(updated, notice);
+        saved(
+          updated,
+          notice,
+          location?.paragraph_id
+            ? {
+                id: location.paragraph_id,
+                label: location.context ?? "Updated Word location",
+              }
+            : undefined
+        );
       } catch (failure) {
         if (
           failure instanceof PortalError &&
@@ -477,9 +540,16 @@ export function FieldEditorDialog({
           edit={edit}
           path={path}
           filename={review.filename}
+          revision={revision}
           options={state.options}
           disabled={transaction.busy || stale}
           reloadDraft={stale && !transaction.busy ? retry : undefined}
+          refreshView={() => {
+            void transaction.run(async () => {
+              if (await refresh()) setError("");
+              else setError("The draft could not be reloaded. Try again.");
+            });
+          }}
           candidateName={fieldId === review.mapping?.candidate_name_field_id}
           initialContext={
             edit.kind !== "add"

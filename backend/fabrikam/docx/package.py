@@ -5,7 +5,7 @@ from collections.abc import Iterator
 from copy import copy
 from dataclasses import dataclass
 from io import BytesIO
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 from docx import Document
 from docx.opc.constants import RELATIONSHIP_TYPE
@@ -61,7 +61,32 @@ def children(element: Element) -> tuple[Element, ...]:
     return tuple(child for child in element if isinstance(child.tag, str))
 
 
+def check_package_bounds(docx_bytes: bytes) -> None:
+    try:
+        if len(docx_bytes) > 15 * 1024 * 1024:
+            raise ValueError
+        with ZipFile(BytesIO(docx_bytes)) as archive:
+            entries = archive.infolist()
+            if (
+                len(entries) > 1024
+                or len({entry.filename for entry in entries}) != len(entries)
+                or sum(entry.file_size for entry in entries) > 64 * 1024 * 1024
+                or any(
+                    entry.file_size > 16 * 1024 * 1024
+                    or entry.flag_bits & 1
+                    or entry.filename.startswith("/")
+                    or "\\" in entry.filename
+                    or ".." in entry.filename.split("/")
+                    for entry in entries
+                )
+            ):
+                raise ValueError
+    except (OSError, ValueError, BadZipFile):
+        raise UploadFormatError("invalid_docx") from None
+
+
 def _open_document(docx_bytes: bytes) -> tuple[str, tuple[str, ...]]:
+    check_package_bounds(docx_bytes)
     try:
         document = Document(BytesIO(docx_bytes))
         if (

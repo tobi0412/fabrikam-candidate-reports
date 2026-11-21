@@ -148,6 +148,7 @@ export const fieldEditorOptions = z.object({
       blocked_reason: z.nullable(z.string()),
       context: z.nullable(z.string()),
       excerpt: z.nullable(z.string()),
+      paragraph_id: z.optional(z.nullable(z.string())),
     })
   ),
 });
@@ -222,3 +223,22 @@ export type ReviewField = z.infer<typeof field>;
 export type ReviewGroup = z.infer<typeof group>;
 export type ReviewChoice = z.infer<typeof reviewChoice>;
 export type FileIssue = z.infer<typeof issue>;
+
+export const documentPages = z.object({
+  pages: z.array(
+    z.object({
+      width: z.number(),
+      height: z.number(),
+      text: z.string(),
+      image: z.string(),
+    })
+  ),
+  locations: z.record(
+    z.string(),
+    z.object({
+      page: z.int(),
+      top: z.number(),
+    })
+  ),
+});
+export type DocumentPages = z.infer<typeof documentPages>;

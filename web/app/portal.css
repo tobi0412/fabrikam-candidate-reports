@@ -1648,16 +1648,71 @@ button.move-grip:active {
   min-height: 32px;
   padding: 0.2rem 0.5rem;
 }
-.document-view iframe {
+.document-sheet-scroll {
+  position: relative;
+  --document-height: clamp(17rem, 60vh, 45rem);
+  height: var(--document-height);
+  overflow: auto;
+  border-block: 1px solid var(--line);
+  background: #dce5e2;
+  padding: 0.65rem;
+}
+.document-sheet {
+  position: relative;
+  width: min(
+    100%,
+    calc((var(--document-height) - 1.3rem) * var(--page-aspect))
+  );
+  background: #fff;
+  box-shadow: 0 1px 4px rgb(18 50 51 / 24%);
+  margin-inline: auto;
+}
+.document-sheet img {
   display: block;
   width: 100%;
-  height: clamp(17rem, 60vh, 45rem);
-  border: 0;
-  border-block: 1px solid var(--line);
-  background: #e8eeea;
+  height: auto;
 }
-.document-view iframe[hidden] {
-  display: none;
+.document-marker {
+  position: absolute;
+  inset-inline: 0.5%;
+  height: 2.7%;
+  min-height: 12px;
+  border-inline-start: 3px solid #a25716;
+  background: rgb(255 203 57 / 24%);
+  pointer-events: none;
+}
+.document-toolbar,
+.document-navigation {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  padding: 0.4rem 0.65rem;
+}
+.document-toolbar > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+.document-toolbar button,
+.document-navigation button {
+  min-height: 36px;
+  padding: 0.2rem 0.5rem;
+  font-size: 0.82rem;
+}
+.document-toolbar button[aria-pressed="true"] {
+  background: var(--accent-tint);
+  border-color: var(--accent);
+}
+.document-navigation span {
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+.field-removal-preview {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 1rem;
 }
 .document-caption,
 .document-retry {
@@ -1683,18 +1738,19 @@ button.show-word-location {
 .editor-source .field-excerpt {
   margin-block-start: 0.55rem;
 }
-.editor-source iframe {
-  height: clamp(14rem, 41vh, 30rem);
+.editor-source .document-sheet-scroll {
+  --document-height: clamp(14rem, 41vh, 30rem);
 }
 @media (max-width: 800px) {
   .document-review-layout,
-  .field-edit-form:has(.editor-source) {
+  .field-edit-form:has(.editor-source),
+  .field-removal-preview {
     grid-template-columns: minmax(0, 1fr);
   }
   .document-review-layout > .document-view {
     position: static;
   }
-  .document-view iframe {
-    height: min(38vh, 18rem);
+  .document-view .document-sheet-scroll {
+    --document-height: min(38vh, 18rem);
   }
 }

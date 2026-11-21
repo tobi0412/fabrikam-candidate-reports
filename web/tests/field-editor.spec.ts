@@ -25,26 +25,57 @@ test("a Manager moves, adds, edits and removes fields against saved Word", async
     .locator(".issues")
     .getByRole("button", { name: "Edit field Job title" });
   const documentPane = card.getByRole("complementary", {
-    name: "Saved Word document",
+    name: "Word document",
   });
-  const documentFrame = documentPane.frameLocator("iframe");
-  await expect(documentFrame.getByRole("table")).toContainText("[ROLE]");
+  const wordPage = documentPane.getByRole("region", { name: "Word page" });
+  const editorPage = dialog.getByRole("region", { name: "Word page" });
+  await expect(wordPage).toContainText("[ROLE]");
+  await expect(wordPage).toContainText("Candidate: Sample Candidate name");
+  await expect(wordPage.locator("img")).toHaveAttribute("width", "540");
+  await expect(wordPage.locator("img")).toHaveAttribute("height", "756");
+  const pageImage = wordPage.locator("img");
+  await expect
+    .poll(() =>
+      pageImage.evaluate(
+        (element) =>
+          element instanceof HTMLImageElement &&
+          element.complete &&
+          element.naturalWidth > 0
+      )
+    )
+    .toBeTruthy();
+  await documentPane
+    .getByRole("button", { name: "Original", exact: true })
+    .click();
+  await expect(wordPage).toContainText("Candidate: [NAME]");
+  await expect(wordPage).toContainText("SYNTHETIC TALENT STUDIO");
+  await expect(wordPage).toContainText("Fabrikam template layout fixture");
+  await documentPane.screenshot({
+    path: testInfo.outputPath("word-original-page-one.png"),
+  });
+  await documentPane.getByRole("button", { name: "Next", exact: true }).click();
+  await expect(wordPage).toContainText("Keep the authored assessment.");
+  await expect(wordPage).toContainText("SYNTHETIC TALENT STUDIO");
+  await documentPane.screenshot({
+    path: testInfo.outputPath("word-original-page-two.png"),
+  });
+  await documentPane.getByRole("button", { name: "Saved draft" }).click();
   await documentPane.getByRole("button", { name: "Hide" }).click();
   await card
     .getByRole("button", { name: "Show in document: Candidate name" })
     .click();
-  await expect(documentFrame.locator("[data-active]")).toHaveText(
-    "Candidate: [NAME]"
-  );
+  await expect(wordPage.locator("[data-active]")).toBeVisible();
+  await expect(
+    documentPane.getByText("Candidate name on page 1")
+  ).toBeVisible();
   await expect(card.getByText(/its label stays in Word/)).toBeVisible();
   await blocker.click();
   await expect(
     dialog.getByRole("heading", { name: "Edit Job title" })
   ).toBeFocused();
   await expect(section).toBeEnabled();
-  await expect(
-    dialog.frameLocator("iframe").locator("[data-active]")
-  ).toHaveText("[ROLE]");
+  await expect(editorPage.locator("[data-active]")).toBeVisible();
+  await expect(editorPage).toContainText("[ROLE]");
   await section.focus();
   await page.keyboard.press("Shift+Tab");
   await page.keyboard.press("Tab");
@@ -145,15 +176,76 @@ test("a Manager moves, adds, edits and removes fields against saved Word", async
     })
     .click();
   await location.selectOption({ index: 1 });
-  await expect(
-    dialog.frameLocator("iframe").locator("[data-active]")
-  ).toHaveText("Recruiter note: [NOTE] (verified)");
+  await expect(editorPage.locator("[data-active]")).toBeVisible();
+  await expect(editorPage).toContainText(
+    "Recruiter note: Sample New field (verified)"
+  );
   await expect(dialog.getByRole("blockquote")).toHaveText(
     "Recruiter note: [NOTE] (verified)"
   );
-  await dialog.getByLabel("Field name").fill("Recruiter note");
+  const fieldName = dialog.getByLabel("Field name");
+  let finishStale = () => {};
+  const staleFinished = new Promise<void>((resolve) => {
+    finishStale = resolve;
+  });
+  await page.route("**/document-view", async (route) => {
+    const body: unknown = route.request().postDataJSON();
+    if (JSON.stringify(body).includes("Superseded value")) {
+      try {
+        const response = await route.fetch();
+        await new Promise((resolve) => setTimeout(resolve, 1400));
+        await route.fulfill({ response });
+      } catch {
+        // A canceled browser request can close the intercepted route.
+      } finally {
+        finishStale();
+      }
+    } else {
+      await route.continue();
+    }
+  });
+  const started = page.waitForRequest(
+    (request) =>
+      request.url().endsWith("/document-view") &&
+      (request.postData()?.includes("Superseded value") ?? false)
+  );
+  await fieldName.fill("Superseded value");
+  await started;
+  const previewStart = Date.now();
+  await fieldName.fill("Latest value");
+  await expect(editorPage).toContainText(
+    "Recruiter note: Sample Latest value (verified)"
+  );
+  const previewMs = Date.now() - previewStart;
+  testInfo.annotations.push({
+    type: "edit-to-render-ms",
+    description: String(previewMs),
+  });
+  await staleFinished;
+  await expect(editorPage).toContainText(
+    "Recruiter note: Sample Latest value (verified)"
+  );
+  await dialog.screenshot({
+    path: testInfo.outputPath("word-unsaved-mobile.png"),
+  });
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(wordPage).toContainText("Recruiter note: [NOTE] (verified)");
+  await page.unroute("**/document-view");
+
+  await card
+    .getByRole("button", {
+      name: "Add field to Once in the report",
+      exact: true,
+    })
+    .click();
+  await location.selectOption({ index: 1 });
+  await fieldName.fill("Recruiter note");
   await dialog.getByLabel("What to extract").fill("Find the recruiter note");
   await dialog.getByRole("button", { name: "Add field", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(wordPage).toContainText(
+    "Recruiter note: Sample Recruiter note (verified)"
+  );
   await card.getByRole("button", { name: "Edit field Recruiter note" }).click();
   await expect(save).toBeEnabled();
 
@@ -220,6 +312,8 @@ test("a Manager moves, adds, edits and removes fields against saved Word", async
   await expect(dialog.getByRole("blockquote")).toHaveText(
     "Recruiter note:  (verified)"
   );
+  await expect(editorPage).toContainText(/Recruiter note:\s+\(verified\)/);
+  await expect(editorPage.locator("[data-active]")).toBeVisible();
   await page.screenshot({
     path: testInfo.outputPath("field-editor-390-removal.png"),
   });

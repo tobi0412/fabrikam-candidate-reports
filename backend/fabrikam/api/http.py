@@ -6,11 +6,18 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Literal, Self
 
 from fastapi import Request
 from psycopg.types.json import Jsonb
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    model_validator,
+)
 from python_multipart.exceptions import MultipartParseError
 from starlette.datastructures import UploadFile
 from starlette.formparsers import (
@@ -94,6 +101,23 @@ class FieldMutation(TemplateRevision):
     change: FieldChange
 
 
+class DocumentViewRequest(TemplateRevision):
+    mode: Literal["original", "draft", "field", "location"]
+    change: FieldChange | None = None
+    field_id: OpaqueId | None = None
+    choice_id: OpaqueId | None = None
+
+    @model_validator(mode="after")
+    def check_mode(self) -> Self:
+        if (
+            (self.change is not None) != (self.mode == "field")
+            or (self.field_id is not None) != (self.mode == "location")
+            or (self.choice_id is not None) != (self.mode == "location")
+        ):
+            raise ValueError("Unexpected document view options")
+        return self
+
+
 class FieldOptionsRequest(TemplateRevision):
     field_id: OpaqueId | None = None
 
@@ -120,11 +144,24 @@ def require_media(request: Request, expected: bytes) -> dict[bytes, bytes]:
     return options
 
 
-async def read_json[T: Input](request: Request, model: type[T]) -> T:
+async def read_json[T: Input](
+    request: Request, model: type[T], *, limit: int | None = None
+) -> T:
     require_media(request, b"application/json")
+    if limit is None:
+        raw = await request.body()
+    else:
+        buffer = bytearray()
+        async for chunk in request.stream():
+            if len(buffer) + len(chunk) > limit:
+                raise ApiError(
+                    413, "request_too_large", "The request exceeds the size limit."
+                )
+            buffer.extend(chunk)
+        raw = bytes(buffer)
     try:
         data = json.loads(
-            await request.body(),
+            raw,
             object_pairs_hook=unique_object,
             parse_constant=invalid_constant,
         )

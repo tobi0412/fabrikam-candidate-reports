@@ -1,7 +1,7 @@
 import json
 
 from fastapi import APIRouter, Request, Response
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import JSONResponse
 from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
 from starlette.concurrency import run_in_threadpool
@@ -11,11 +11,13 @@ from fabrikam.api.dependencies import Database, Manager, PortalConfig
 from fabrikam.api.http import (
     ApiError,
     ConfirmTemplate,
+    DocumentViewRequest,
     FieldMutation,
     FieldOptionsRequest,
     HttpData,
     MappingSelection,
     TemplateRevision,
+    invalid,
     read_json,
     read_uploads,
     require_empty,
@@ -34,8 +36,8 @@ from fabrikam.api.views import (
     version_view,
 )
 from fabrikam.contracts.render import RenderError
-from fabrikam.contracts.uploads import UploadFormatError
 from fabrikam.contracts.word import (
+    DocumentPages,
     FieldEditError,
     FieldEditorOptions,
     InvalidMappingChoice,
@@ -43,7 +45,11 @@ from fabrikam.contracts.word import (
     MappingValidationError,
 )
 from fabrikam.database import Connection, fetch, new_id, rows, write_lock
-from fabrikam.docx.document_view import document_html
+from fabrikam.docx.document_view import (
+    DocumentViewBusy,
+    DocumentViewError,
+    render_document_view,
+)
 
 router = APIRouter()
 
@@ -309,37 +315,73 @@ async def select_target(
             ) from None
 
 
-@router.get("/templates/{id}/document-view", response_class=HTMLResponse)
+@router.post(
+    "/templates/{id}/document-view",
+    response_model=DocumentPages,
+    openapi_extra=transport(DocumentViewRequest),
+)
 async def view_document(
-    id: str, request: Request, _: Manager, connection: Database
-) -> HTMLResponse:
-    await require_empty(request)
-    row = await fetch(
-        connection,
-        "SELECT docx, review FROM template_proposals WHERE id = %s AND state IN ('reviewable','confirmed')",
-        (id,),
-    )
-    if row is None or row["docx"] is None or row["review"] is None:
-        raise ApiError(
-            404, "document_view_unavailable", "The saved Word document is unavailable."
+    id: str, request: Request, _: Manager, config: PortalConfig, connection: Database
+) -> JSONResponse:
+    body = await read_json(request, DocumentViewRequest, limit=64 * 1024)
+    async with connection.transaction():
+        await connection.execute(
+            "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
         )
+        record = await proposal(connection, id)
+        require_revision(record, body.expected_revision)
+        if (
+            record["state"] not in ("reviewable", "confirmed")
+            or not record["has_source"]
+        ):
+            raise ApiError(
+                404, "document_view_unavailable", "The Word template is unavailable."
+            )
+        if body.mode in ("field", "location"):
+            require_reviewable(record, body.expected_revision)
+        docx = await source(connection, id)
+        review = mapping_review(record)
     try:
-        html = await run_in_threadpool(
-            document_html, row["docx"], mapping_review(row).mapping
+        if body.mode == "field" and body.change is not None:
+            review = await run_in_threadpool(
+                config.word.change_mapping_field,
+                docx,
+                review,
+                body.change,
+                draft_key=f"{id}:{body.expected_revision}",
+            )
+        elif body.mode == "location" and body.field_id and body.choice_id:
+            review = await run_in_threadpool(
+                config.word.select_mapping_target,
+                docx,
+                review,
+                field_id=body.field_id,
+                choice_id=body.choice_id,
+            )
+        elif body.mode not in ("original", "draft"):
+            raise invalid()
+        content = await run_in_threadpool(
+            render_document_view, docx, review, original=body.mode == "original"
         )
-    except UploadFormatError:
+    except (FieldEditError, InvalidMappingChoice, MappingValidationError):
+        raise ApiError(
+            422,
+            "invalid_field_edit",
+            "Choose a valid field and Word location to preview.",
+        ) from None
+    except DocumentViewBusy:
+        raise ApiError(
+            503, "document_view_busy", "The Word viewer is busy. Try again."
+        ) from None
+    except DocumentViewError:
         raise ApiError(
             422,
             "document_view_unavailable",
-            "The saved Word document could not be displayed.",
+            "The Word layout could not be displayed. You can still review the mapping.",
         ) from None
-    return HTMLResponse(
-        html,
-        headers={
-            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'",
-            "X-Content-Type-Options": "nosniff",
-            "Referrer-Policy": "no-referrer",
-        },
+    require_revision(await proposal(connection, id), body.expected_revision)
+    return JSONResponse(
+        content.model_dump(), headers={"X-Content-Type-Options": "nosniff"}
     )
 
 

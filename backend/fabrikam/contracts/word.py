@@ -159,6 +159,7 @@ class FieldRemoval(ContractModel):
     blocked_reason: str | None = None
     context: str | None = None
     excerpt: str | None = None
+    paragraph_id: str | None = None
 
 
 class FieldEditorOptions(ContractModel):
@@ -213,3 +214,20 @@ class FieldEditError(ValueError):
 
 class MappingValidationError(ValueError):
     pass
+
+
+class DocumentPage(ContractModel):
+    width: Annotated[float, PydanticField(ge=36)]
+    height: Annotated[float, PydanticField(ge=36)]
+    image: Annotated[str, PydanticField(pattern=r"^[A-Za-z0-9+/]+={0,2}$")]
+    text: Annotated[str, PydanticField(max_length=25000)]
+
+
+class DocumentLocation(ContractModel):
+    page: Annotated[int, PydanticField(ge=0, lt=24)]
+    top: Annotated[float, PydanticField(ge=0, le=1)]
+
+
+class DocumentPages(ContractModel):
+    pages: Annotated[list[DocumentPage], PydanticField(min_length=1, max_length=24)]
+    locations: Annotated[dict[str, DocumentLocation], PydanticField(max_length=5000)]

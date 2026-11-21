@@ -10,8 +10,11 @@ from fabrikam.contracts.model import ModelResponse
 from fabrikam.contracts.word import (
     AddField,
     CVSource,
+    DocumentPage,
+    DocumentPages,
     EditField,
     FieldEditError,
+    MappingReview,
     RemoveField,
 )
 from fabrikam.database import connect, fetch
@@ -21,12 +24,11 @@ from fabrikam.docx import (
     field_editor_options,
     render_mapping_preview,
 )
-from fabrikam.docx.document_view import document_html
+from fabrikam.docx.document_view import _prepare
 from fabrikam.engines import default_pdf, default_word
 from fabrikam.worker.pipeline import Worker
 from fabrikam.worker.queue import Queue, worker_lease
 from httpx import ASGITransport, AsyncClient
-from lxml import html
 
 from tests.fixtures.documents import pdf_bytes
 from tests.fixtures.field_editor import field_editor_source, seed_field_editor_draft
@@ -56,7 +58,12 @@ def inspect_preview(source: bytes, preview: bytes) -> None:
     original = Document(BytesIO(source))
     report = Document(BytesIO(preview))
     assert [p.text for p in report.paragraphs].count("Candidate: Sample Candidate") == 1
-    assert report.paragraphs[1].runs[1].bold is True
+    assert (
+        next(p for p in report.paragraphs if p.text.startswith("Candidate:"))
+        .runs[1]
+        .bold
+        is True
+    )
     assert len(report.tables) == 1
     (table,) = report.tables
     assert table.style.name == original.tables[0].style.name == "Table Grid"
@@ -76,20 +83,36 @@ def inspect_preview(source: bytes, preview: bytes) -> None:
         assert saved.read("word/styles.xml") == rendered.read("word/styles.xml")
 
 
-def test_browser_view_keeps_document_markup_as_text() -> None:
+def test_document_view_keeps_layout_xml_and_strips_external_relationships() -> None:
     source, review = field_editor_source()
     doc = Document(BytesIO(source))
     literal = '<a href="https://example.test/">Membership</a>'
     doc.add_paragraph(literal)
-    doc.sections[0].header.paragraphs[0].text = "Synthetic header"
-    doc.sections[0].footer.paragraphs[0].text = "Synthetic footer"
+    doc.part.relate_to(
+        "https://example.test/artwork.png",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image",
+        is_external=True,
+    )
     buffer = BytesIO()
     doc.save(buffer)
-    page = html.fromstring(document_html(buffer.getvalue(), review.mapping))
-    assert literal in page.text_content()
-    assert not page.xpath("//a|//script|//iframe|//img")
-    assert page.xpath("//header//p/text()") == ["Synthetic header"]
-    assert page.xpath("//footer//p/text()") == ["Synthetic footer"]
+
+    original, anchors = _prepare(buffer.getvalue(), review, original=True)
+    draft, _ = _prepare(buffer.getvalue(), review, original=False)
+    with ZipFile(buffer) as stored, ZipFile(BytesIO(original)) as viewer:
+        assert b"example.test" in stored.read("word/_rels/document.xml.rels")
+        assert b"example.test" not in viewer.read("word/_rels/document.xml.rels")
+        assert stored.read("word/media/image1.png") == viewer.read(
+            "word/media/image1.png"
+        )
+        assert b"[NAME]" in viewer.read("word/document.xml")
+        assert b"SYNTHETIC TALENT STUDIO" in viewer.read("word/header1.xml")
+        assert b"FabrikamP" in viewer.read("word/document.xml")
+    rendered = Document(BytesIO(draft))
+    assert literal in [p.text for p in rendered.paragraphs]
+    assert "Candidate: Sample Candidate name" in [p.text for p in rendered.paragraphs]
+    assert rendered.tables[0].rows[1].cells[1].text.startswith("[ROLE]")
+    assert rendered.sections[0].page_width == 7.5 * 914400
+    assert anchors["field-role_title"].startswith("p-")
 
 
 def test_scope_options_and_required_fields() -> None:
@@ -223,7 +246,26 @@ def test_edit_recovers_a_reported_sample_and_removal_restores_its_wording() -> N
         assert sample_text.runs[0].bold is True
 
 
-async def test_fields_edit_real_queued_report_snapshots(database: str) -> None:
+async def test_fields_edit_real_queued_report_snapshots(
+    database: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The platform-independent HTTP check replaces only the sandbox boundary.
+    def render(docx: bytes, review: MappingReview, *, original: bool) -> DocumentPages:
+        prepared, _ = _prepare(docx, review, original=original)
+        doc = Document(BytesIO(prepared))
+        return DocumentPages(
+            pages=[
+                DocumentPage(
+                    width=540,
+                    height=756,
+                    image="AQ==",
+                    text="\n".join(p.text for p in doc.paragraphs),
+                )
+            ],
+            locations={},
+        )
+
+    monkeypatch.setattr("fabrikam.api.templates.render_document_view", render)
     source, _ = await seed_field_editor_draft(database)
     for username, role in (("manager", "Manager"), ("consultant", "Consultant")):
         await seed_account(database, username, USER_PASSWORD, role)
@@ -305,20 +347,28 @@ async def test_fields_edit_real_queued_report_snapshots(database: str) -> None:
         assert (
             await patch(resource, 4, kind="remove", field_id="role_title")
         ).status_code == 403
-        assert (await client.get(resource + "/document-view")).status_code == 403
+        assert (
+            await client.post(
+                resource + "/document-view",
+                json={"expected_revision": 4, "mode": "draft"},
+            )
+        ).status_code == 403
         await sign_in(client, "manager")
         blocked = (await client.get(resource)).json()
         assert blocked["editable_targets"] == []
         current, destination = (await options(resource, 4, "role_title"))["sections"]
-        view = await client.get(resource + "/document-view")
+        view = await client.post(
+            resource + "/document-view",
+            json={"expected_revision": 4, "mode": "original"},
+        )
         assert view.status_code == 200
         assert "no-store" in view.headers["cache-control"]
-        assert "default-src 'none'" in view.headers["content-security-policy"]
-        page = html.fromstring(view.text)
-        paragraph = page.get_element_by_id(destination["choices"][0]["paragraph_id"])
-        assert paragraph.text_content() == "[ROLE]"
-        assert paragraph.xpath("ancestor::table") and paragraph.xpath(".//strong")
-        assert page.get_element_by_id("field-role_title").getparent() == paragraph
+        assert "[NAME]" in view.json()["pages"][0]["text"]
+        stale = await client.post(
+            resource + "/document-view",
+            json={"expected_revision": 3, "mode": "draft"},
+        )
+        assert stale.status_code == 409
         assert current["choices"] == []
         move = {
             "kind": "edit",
@@ -449,7 +499,11 @@ async def test_fields_edit_real_queued_report_snapshots(database: str) -> None:
             remove_path + "/preview", json={"expected_revision": 2}
         )
         assert clean_preview.status_code == 200
-        cleaned_note = Document(BytesIO(clean_preview.content)).paragraphs[2]
+        cleaned_note = next(
+            p
+            for p in Document(BytesIO(clean_preview.content)).paragraphs
+            if p.text.startswith("Recruiter note:")
+        )
         assert cleaned_note.text == "Recruiter note:  (verified)"
         assert cleaned_note.runs[-1].bold is True
 
@@ -491,7 +545,7 @@ async def test_fields_edit_real_queued_report_snapshots(database: str) -> None:
             attachment = await download(client, candidate)
             assert attachment.status_code == 200, attachment.text
             rendered = Document(BytesIO(attachment.content))
-            assert rendered.paragraphs[2].text == expected_note
+            assert expected_note in [p.text for p in rendered.paragraphs]
             assert rendered.tables[0].rows[1].cells[1].paragraphs[0].text == "Engineer"
         before, after = provider.requests[1::2]
         assert "Verbatim job title" in json.dumps(before.response_schema)

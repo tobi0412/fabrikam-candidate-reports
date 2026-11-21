@@ -15,7 +15,7 @@ Use the supplied `frontend-design` skill. Design for a recruiting Manager compar
 
 The Word mapping is a section outline. Use the **+** beside a section to add a field there, the pencil to edit a field, and **×** to review its removal. Drag a field by its grip to move it between sections. Selecting the grip opens the same move action for keyboard and touch users. A drop saves immediately when the destination offers one eligible location. Multiple locations open a picker, and an unavailable location leaves the saved draft intact.
 
-The left-hand document view displays the saved template’s headings, text, and tables even while the mapping has blockers. **Show in document** highlights the paragraph associated with a field issue. The field editor follows the selected Word location. The generated DOCX download shows the final formatting and pagination.
+The left pane shows paginated Word pages. Switch between **Original** and **Saved draft** to compare the source with illustrative field values. **Show in document** jumps to the mapped paragraph. In the field editor, selecting a location, editing a field or reviewing a removal updates **Unsaved changes**. Cancel returns to the saved draft. If a draft has blockers, the viewer displays the source layout and previews eligible fields. **Preview sample Word report** downloads the full production DOCX with repeat records.
 
 ## Verification
 
@@ -30,19 +30,11 @@ The left-hand document view displays the saved template’s headings, text, and 
 - `POST /templates/{id}/draft` takes the version ID with an empty body and returns a separate reviewable proposal. Create a draft in **Version history** to edit a confirmed or active version.
 - Removal clears explicit markers, keeps insertion anchors blank and restores optional authored samples. It preserves the surrounding runs and styles. Candidate-name and source-bound fields show why removal is unavailable.
 
-The synthetic browser workflow runs against the production Next.js build and the real API. Start a fresh isolated database, then run the following from the repository root. The fixture seeds a Manager login and a review created before the field editor existed. It makes no Azure requests.
+The synthetic browser workflow uses a separate Compose project with its own database volume and ports. Override the API origin to `http://127.0.0.1:3107`, publish the test web service on port 3107 and publish its PostgreSQL port on a separate localhost port. Seed that database with `DATABASE_URL="$FIELD_EDITOR_BROWSER_DATABASE" uv run python -m tests.fixtures.field_editor`. The fixture uses a fictional two-page template and makes no Azure requests.
 
-```sh
-DATABASE_URL="$FIELD_EDITOR_BROWSER_DATABASE" uv run python -m tests.fixtures.field_editor
-DATABASE_URL="$FIELD_EDITOR_BROWSER_DATABASE" PORTAL_AUTH_MODE=local \
-  PORTAL_ORIGIN=http://127.0.0.1:3107 PORTAL_SECURE_COOKIE=0 \
-  uv run uvicorn fabrikam.api.app:app --host 127.0.0.1 --port 58038
-```
-
-Run the browser suite in a second terminal. Playwright writes the synthetic screenshots and downloaded DOCX files to `web/test-results/`.
+Run the browser workflow against the packaged service. Playwright writes synthetic screenshots and downloaded DOCX files to `web/test-results/`.
 
 ```sh
 cd web
-FIELD_EDITOR_E2E=1 API_UPSTREAM=http://127.0.0.1:58038 \
-  PLAYWRIGHT_CHANNEL=chrome npm test -- --workers=1
+PLAYWRIGHT_EXTERNAL=1 FIELD_EDITOR_E2E=1 npm test -- --workers=1
 ```
