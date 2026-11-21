@@ -459,3 +459,11 @@ Treat "track the principal flow" as tracking the work in the portal. Positions l
 Template management follows upload, review, and activation. Show the active template to Managers and keep the server authoritative when it chooses a template for a new job. The position view continues to show the activation requirement when no template is active.
 
 Use in-app confirmations for deleting candidates or positions and canceling proposals. Focus the safe action on open, restore focus when dismissed, and keep request failures in the dialog so users can retry. The portal uses the existing session, role and API contracts for these actions.
+
+### Template correction workspace design
+
+Keep the saved proposal as the unit of Manager review. Reuse its Word source and analysis job for manual recovery. Increment the proposal revision when accepting a recovery and again when publishing the new draft so an old browser cannot overwrite it. A repeated request for the same in-flight recovery returns its current status.
+
+Use LangGraph for a single semantic repair attempt during template analysis. PostgreSQL owns durable job progress, claims and review revisions. Checkpoint the validated partial draft and identifiers needed to resume. An uncertain dispatch after a crash can return the partial draft to the Manager. A genuine ambiguity goes directly to review. The Word engine supplies eligible locations and applies every manual choice with local validation.
+
+Cache public target choices with the corresponding review revision so polling the template list can avoid parsing each Word file. Render previews from that revision with synthetic values. Previewing, confirming a version and activating it are separate Manager actions.
