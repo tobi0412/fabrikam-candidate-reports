@@ -23,6 +23,7 @@ from fabrikam.contracts.render import PositionValues, RenderedReport
 from fabrikam.contracts.uploads import UploadFormatError
 from fabrikam.contracts.word import (
     CVSource,
+    EditableFieldTargets,
     ElementPath,
     Field,
     InvalidMappingChoice,
@@ -90,6 +91,8 @@ class Provider:
 class Word:
     def __init__(self) -> None:
         self.render_calls = 0
+        self.editable_calls = 0
+        self.preview_calls = 0
 
     def validate_docx_upload(self, docx_bytes: bytes) -> None:
         try:
@@ -103,27 +106,10 @@ class Word:
         self, docx_bytes: bytes, *, executor: ModelExecutor
     ) -> MappingReview:
         await executor.execute(model_request("template_analysis"))
-        doc = Document(BytesIO(docx_bytes))
-        locations = [
-            i for i, p in enumerate(doc.paragraphs) if p.text.startswith("Membership:")
-        ]
+        choices = self.membership_choices(docx_bytes)
         fields: tuple[Field, ...] = ()
         issues: tuple[MappingIssue, ...] = ()
-        if locations:
-            choices = tuple(
-                TargetChoice(
-                    id=f"choice-{i}",
-                    context=f"Membership in section {i}",
-                    target=TextTarget(
-                        kind="text",
-                        paragraph=ElementPath(part="/word/document.xml", children=(i,)),
-                        start=12,
-                        end=24,
-                    ),
-                    removable_block=None,
-                )
-                for i in range(1, len(locations) + 1)
-            )
+        if choices:
             fields = (
                 Field(
                     id=MEMBER,
@@ -157,6 +143,45 @@ class Word:
             issues=issues,
         )
 
+    @staticmethod
+    def membership_choices(docx_bytes: bytes) -> tuple[TargetChoice, ...]:
+        doc = Document(BytesIO(docx_bytes))
+        locations = [p for p in doc.paragraphs if p.text.startswith("Membership:")]
+        return tuple(
+            TargetChoice(
+                id=f"choice-{i}",
+                context=f"Membership in section {i}",
+                target=TextTarget(
+                    kind="text",
+                    paragraph=ElementPath(part="/word/document.xml", children=(i,)),
+                    start=12,
+                    end=24,
+                ),
+                removable_block=None,
+            )
+            for i in range(1, len(locations) + 1)
+        )
+
+    def editable_targets(
+        self, docx_bytes: bytes, review: MappingReview
+    ) -> tuple[EditableFieldTargets, ...]:
+        self.editable_calls += 1
+        field = next(
+            (field for field in review.mapping.fields if field.id == MEMBER), None
+        )
+        if field is None:
+            return ()
+        choices = tuple(
+            choice
+            for choice in self.membership_choices(docx_bytes)
+            if choice.target != field.target
+        )
+        return (
+            (EditableFieldTargets(field_id=field.id, choices=choices),)
+            if choices
+            else ()
+        )
+
     def describe_mapping(
         self, docx_bytes: bytes, review: MappingReview
     ) -> MappingSummary:
@@ -180,28 +205,49 @@ class Word:
     def select_mapping_target(
         self, docx_bytes: bytes, review: MappingReview, *, field_id: str, choice_id: str
     ) -> MappingReview:
-        for issue in review.issues:
-            if issue.field_id != field_id:
-                continue
-            for choice in issue.choices:
-                if choice.id == choice_id:
-                    fields = tuple(
-                        field.model_copy(update={"target": choice.target})
-                        if field.id == field_id
-                        else field
-                        for field in review.mapping.fields
-                    )
-                    return MappingReview(
-                        mapping=review.mapping.model_copy(update={"fields": fields}),
-                        issues=(),
-                    )
-        raise InvalidMappingChoice()
+        selected = next(
+            (
+                choice
+                for targets in self.editable_targets(docx_bytes, review)
+                if targets.field_id == field_id
+                for choice in targets.choices
+                if choice.id == choice_id
+            ),
+            None,
+        )
+        if selected is None:
+            raise InvalidMappingChoice()
+        fields = tuple(
+            field.model_copy(update={"target": selected.target})
+            if field.id == field_id
+            else field
+            for field in review.mapping.fields
+        )
+        return MappingReview(
+            mapping=review.mapping.model_copy(update={"fields": fields}),
+            issues=tuple(
+                issue for issue in review.issues if issue.field_id != field_id
+            ),
+        )
 
     def validate_approved_mapping(
         self, docx_bytes: bytes, mapping: TemplateMapping
     ) -> None:
         if any(field.target is None for field in mapping.fields):
             raise MappingValidationError()
+
+    def render_mapping_preview(self, docx_bytes: bytes, review: MappingReview) -> bytes:
+        self.validate_approved_mapping(docx_bytes, review.mapping)
+        self.preview_calls += 1
+        doc = Document(BytesIO(docx_bytes))
+        locations = [p for p in doc.paragraphs if p.text.startswith("Membership:")]
+        for field in review.mapping.fields:
+            if field.id == MEMBER and isinstance(field.target, TextTarget):
+                (location,) = field.target.paragraph.children
+                locations[location - 1].text = "Membership: Synthetic Engineering Guild"
+        output = BytesIO()
+        doc.save(output)
+        return output.getvalue()
 
     def build_extraction_request(
         self, template_version_id: str, mapping: TemplateMapping

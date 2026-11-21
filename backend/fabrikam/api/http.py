@@ -76,11 +76,15 @@ class PositionInput(Input):
     hiring_company: TrimmedText
 
 
-class ConfirmTemplate(Input):
+class TemplateRevision(Input):
     expected_revision: int = Field(ge=0)
 
 
-class MappingSelection(ConfirmTemplate):
+class ConfirmTemplate(TemplateRevision):
+    pass
+
+
+class MappingSelection(TemplateRevision):
     field_id: OpaqueId
     choice_id: OpaqueId
 

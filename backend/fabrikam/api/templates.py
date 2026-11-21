@@ -6,13 +6,14 @@ from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
 from starlette.concurrency import run_in_threadpool
 
-from fabrikam.api.candidates import reply, require_valid_file, submission
+from fabrikam.api.candidates import WORD_MEDIA, reply, require_valid_file, submission
 from fabrikam.api.dependencies import Database, Manager, PortalConfig
 from fabrikam.api.http import (
     ApiError,
     ConfirmTemplate,
     HttpData,
     MappingSelection,
+    TemplateRevision,
     read_json,
     read_uploads,
     require_empty,
@@ -24,11 +25,13 @@ from fabrikam.api.views import (
     TemplateList,
     TemplateProposal,
     TemplateVersion,
+    can_retry_analysis,
     proposal,
     proposal_view,
     version,
     version_view,
 )
+from fabrikam.contracts.render import RenderError
 from fabrikam.contracts.word import (
     InvalidMappingChoice,
     MappingReview,
@@ -39,11 +42,7 @@ from fabrikam.database import Connection, fetch, new_id, rows, write_lock
 router = APIRouter()
 
 
-def require_reviewable(record: DictRow, expected_revision: int) -> MappingReview:
-    if record["state"] != "reviewable":
-        raise ApiError(
-            409, "template_not_reviewable", "The template is unavailable for review."
-        )
+def require_revision(record: DictRow, expected_revision: int) -> None:
     if expected_revision != record["revision"]:
         raise ApiError(
             409,
@@ -51,7 +50,24 @@ def require_reviewable(record: DictRow, expected_revision: int) -> MappingReview
             "Reload the current template review.",
             current_revision=record["revision"],
         )
+
+
+def require_reviewable(record: DictRow, expected_revision: int) -> None:
+    require_revision(record, expected_revision)
+    if record["state"] != "reviewable" or not record["has_source"]:
+        raise ApiError(
+            409, "template_not_reviewable", "The template is unavailable for review."
+        )
+
+
+def mapping_review(record: DictRow) -> MappingReview:
     return MappingReview.model_validate_json(json.dumps(record["review"]))
+
+
+def mapping_blocked() -> ApiError:
+    return ApiError(
+        409, "template_mapping_blocked", "Resolve the blocking mapping issues first."
+    )
 
 
 async def source(connection: Connection, proposal_id: str) -> bytes:
@@ -62,9 +78,47 @@ async def source(connection: Connection, proposal_id: str) -> bytes:
     return row["docx"]
 
 
+async def editable_choices(
+    config: PortalConfig, docx: bytes, review: MappingReview
+) -> list[HttpData]:
+    fields = await run_in_threadpool(config.word.editable_targets, docx, review)
+    return [
+        {
+            "field_id": field.field_id,
+            "choices": [
+                {"id": choice.id, "context": choice.context} for choice in field.choices
+            ],
+        }
+        for field in fields
+    ]
+
+
+async def cache_legacy_choices(
+    config: PortalConfig, connection: Connection, record: DictRow
+) -> None:
+    if record["legacy_source"] is None:
+        return
+    try:
+        choices = await editable_choices(
+            config, record["legacy_source"], mapping_review(record)
+        )
+    except MappingValidationError:
+        choices = []
+    # A concurrent edit can publish its own choice set while the Word package opens.
+    await connection.execute(
+        """
+        UPDATE template_proposals SET editable_targets = %s
+        WHERE id = %s AND revision = %s AND state = 'reviewable'
+          AND editable_targets IS NULL
+        """,
+        (Jsonb(choices), record["id"], record["revision"]),
+    )
+    record["editable_targets"] = choices
+
+
 @router.get("/templates", response_model=TemplateList)
 async def list_templates(
-    request: Request, _: Manager, connection: Database
+    request: Request, _: Manager, config: PortalConfig, connection: Database
 ) -> Response:
     await require_empty(request)
     async with connection.transaction():
@@ -79,13 +133,15 @@ async def list_templates(
         versions = await rows(
             connection, VERSIONS + " ORDER BY v.confirmed_at DESC, v.id"
         )
-        return JSONResponse(
-            {
-                "active_version_id": state["active_version_id"],
-                "proposals": [proposal_view(record) for record in proposals],
-                "versions": [version_view(record) for record in versions],
-            }
-        )
+    for record in proposals:
+        await cache_legacy_choices(config, connection, record)
+    return JSONResponse(
+        {
+            "active_version_id": state["active_version_id"],
+            "proposals": [proposal_view(record) for record in proposals],
+            "versions": [version_view(record) for record in versions],
+        }
+    )
 
 
 @router.post(
@@ -104,7 +160,13 @@ async def upload_template(
         async with connection.transaction():
             await write_lock(connection)
             if saved := await repeat.replay(connection, config.clock()):
-                return reply(saved)
+                status, body = saved
+                return reply(
+                    (
+                        status,
+                        {"editable_targets": [], "can_retry_analysis": False, **body},
+                    )
+                )
             data = await require_valid_file(
                 upload, config.word.validate_docx_upload, "invalid_docx"
             )
@@ -128,10 +190,61 @@ async def upload_template(
 
 @router.get("/templates/{id}", response_model=TemplateProposal)
 async def get_template(
-    id: str, request: Request, _: Manager, connection: Database
+    id: str, request: Request, _: Manager, config: PortalConfig, connection: Database
 ) -> Response:
     await require_empty(request)
-    return JSONResponse(proposal_view(await proposal(connection, id)))
+    record = await proposal(connection, id)
+    await cache_legacy_choices(config, connection, record)
+    return JSONResponse(proposal_view(record))
+
+
+@router.post(
+    "/templates/{id}/retry-analysis",
+    status_code=202,
+    response_model=TemplateProposal,
+    openapi_extra=transport(TemplateRevision),
+)
+async def retry_analysis(
+    id: str, request: Request, _: Manager, config: PortalConfig, connection: Database
+) -> JSONResponse:
+    body = await read_json(request, TemplateRevision)
+    async with connection.transaction():
+        await write_lock(connection)
+        record = await proposal(connection, id)
+        if (
+            record["state"] == "pending"
+            and record["has_source"]
+            and record["job_state"] in {"queued", "running", "retry_wait"}
+            and body.expected_revision == record["revision"] - 1
+        ):
+            return JSONResponse(proposal_view(record), status_code=202)
+        require_revision(record, body.expected_revision)
+        if not can_retry_analysis(record):
+            raise ApiError(
+                409,
+                "template_analysis_not_retryable",
+                "This analysis cannot be retried.",
+            )
+        await connection.execute(
+            """
+            UPDATE jobs SET state = 'queued', created_at = %s, claim_token = NULL,
+              retry_count = 0, next_attempt_at = NULL, error_code = NULL,
+              template_analysis_progress = NULL
+            WHERE id = %s
+            """,
+            (config.clock(), record["job_id"]),
+        )
+        await connection.execute(
+            """
+            UPDATE template_proposals SET revision = revision + 1, review = NULL,
+              summary = NULL, editable_targets = NULL
+            WHERE id = %s
+            """,
+            (id,),
+        )
+        return JSONResponse(
+            proposal_view(await proposal(connection, id)), status_code=202
+        )
 
 
 @router.patch(
@@ -147,7 +260,8 @@ async def select_target(
     async with connection.transaction():
         await write_lock(connection)
         record = await proposal(connection, id)
-        review = require_reviewable(record, body.expected_revision)
+        require_reviewable(record, body.expected_revision)
+        review = mapping_review(record)
         docx = await source(connection, id)
         try:
             updated = await run_in_threadpool(
@@ -160,19 +274,68 @@ async def select_target(
             summary = await run_in_threadpool(
                 config.word.describe_mapping, docx, updated
             )
+            choices = await editable_choices(config, docx, updated)
         except (InvalidMappingChoice, MappingValidationError):
             raise ApiError(
                 422, "invalid_mapping_choice", "Select a target offered for this field."
             ) from None
         await connection.execute(
-            "UPDATE template_proposals SET review = %s, summary = %s, revision = revision + 1 WHERE id = %s",
+            """
+            UPDATE template_proposals SET review = %s, summary = %s,
+              editable_targets = %s, revision = revision + 1
+            WHERE id = %s
+            """,
             (
                 Jsonb(updated.model_dump(mode="json")),
                 Jsonb(summary.model_dump(mode="json")),
+                Jsonb(choices),
                 id,
             ),
         )
         return JSONResponse(proposal_view(await proposal(connection, id)))
+
+
+@router.post(
+    "/templates/{id}/preview",
+    response_class=Response,
+    responses={
+        200: {
+            "content": {WORD_MEDIA: {"schema": {"type": "string", "format": "binary"}}},
+            "headers": {"Content-Disposition": {"schema": {"type": "string"}}},
+        }
+    },
+    openapi_extra=transport(TemplateRevision),
+)
+async def preview_template(
+    id: str, request: Request, _: Manager, config: PortalConfig, connection: Database
+) -> Response:
+    body = await read_json(request, TemplateRevision)
+    async with connection.transaction():
+        await connection.execute(
+            "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
+        )
+        record = await proposal(connection, id)
+        require_reviewable(record, body.expected_revision)
+        review = mapping_review(record)
+        if any(issue.severity == "blocking" for issue in review.issues):
+            raise mapping_blocked()
+        docx = await source(connection, id)
+    try:
+        content = await run_in_threadpool(
+            config.word.render_mapping_preview, docx, review
+        )
+    except (MappingValidationError, RenderError):
+        raise mapping_blocked() from None
+    # Rendering does not hold the application write lock. Reject a concurrent edit
+    # or state change before returning the attachment.
+    require_reviewable(await proposal(connection, id), body.expected_revision)
+    return Response(
+        content,
+        media_type=WORD_MEDIA,
+        headers={
+            "Content-Disposition": 'attachment; filename="Fabrikam_Template_Preview.docx"'
+        },
+    )
 
 
 @router.post(
@@ -190,24 +353,17 @@ async def confirm_template(
         record = await proposal(connection, id)
         if record["confirmed_version_id"] is not None:
             return await version(connection, record["confirmed_version_id"])
-        review = require_reviewable(record, body.expected_revision)
+        require_reviewable(record, body.expected_revision)
+        review = mapping_review(record)
         if any(issue.severity == "blocking" for issue in review.issues):
-            raise ApiError(
-                409,
-                "template_mapping_blocked",
-                "Resolve the blocking mapping issues first.",
-            )
+            raise mapping_blocked()
         docx = await source(connection, id)
         try:
             await run_in_threadpool(
                 config.word.validate_approved_mapping, docx, review.mapping
             )
         except MappingValidationError:
-            raise ApiError(
-                409,
-                "template_mapping_blocked",
-                "Resolve the blocking mapping issues first.",
-            ) from None
+            raise mapping_blocked() from None
         version_id = new_id()
         await connection.execute(
             "INSERT INTO template_versions (id, proposal_id, confirmed_at) VALUES (%s, %s, %s)",
@@ -250,14 +406,16 @@ async def cancel_template(
         if record["state"] != "canceled":
             await connection.execute(
                 """
-                UPDATE jobs SET state = 'canceled', claim_token = NULL, next_attempt_at = NULL
+                UPDATE jobs SET state = 'canceled', claim_token = NULL, next_attempt_at = NULL,
+                  template_analysis_progress = NULL
                 WHERE id = %s AND state IN ('queued', 'running', 'retry_wait')
                 """,
                 (record["job_id"],),
             )
             await connection.execute(
                 """
-                UPDATE template_proposals SET state = 'canceled', docx = NULL, review = NULL, summary = NULL
+                UPDATE template_proposals SET state = 'canceled', docx = NULL,
+                  review = NULL, summary = NULL, editable_targets = NULL
                 WHERE id = %s
                 """,
                 (id,),

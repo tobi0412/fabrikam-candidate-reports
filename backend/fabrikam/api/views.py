@@ -103,6 +103,11 @@ class ReviewChoice(BaseModel):
     context: str
 
 
+class EditableTargets(BaseModel):
+    field_id: str
+    choices: list[ReviewChoice]
+
+
 class ReviewIssue(BaseModel):
     code: MappingIssueCode
     message: str
@@ -125,6 +130,8 @@ class TemplateProposal(BaseModel):
     confirmed_version_id: str | None
     mapping: MappingSummary | None
     issues: list[ReviewIssue]
+    editable_targets: list[EditableTargets]
+    can_retry_analysis: bool
 
 
 class TemplateVersion(BaseModel):
@@ -227,7 +234,10 @@ async def position_detail(connection: Connection, row: DictRow) -> HttpData:
 
 
 PROPOSALS = """
-    SELECT p.id, p.filename, p.revision, p.state, p.review, p.summary,
+    SELECT p.id, p.filename, p.revision, p.state, p.review, p.summary, p.editable_targets,
+      p.docx IS NOT NULL AS has_source,
+      CASE WHEN p.state = 'reviewable' AND p.editable_targets IS NULL
+        AND p.review IS NOT NULL THEN p.docx END AS legacy_source,
       j.id AS job_id, j.state AS job_state, j.next_attempt_at, j.error_code,
       v.id AS confirmed_version_id
     FROM template_proposals p
@@ -250,16 +260,49 @@ async def proposal(connection: Connection, proposal_id: str) -> DictRow:
     return row
 
 
+def can_retry_analysis(row: DictRow) -> bool:
+    return (
+        row["state"] == "pending"
+        and row["job_state"] == "failed"
+        and row["has_source"]
+        and row["error_code"]
+        in {
+            "template_analysis_failed",
+            "model_rate_limited",
+            "model_call_failed",
+            "internal_error",
+        }
+    )
+
+
 def proposal_view(row: DictRow) -> HttpData:
+    editable_targets = (
+        row["editable_targets"]
+        if row["state"] == "reviewable" and row["has_source"]
+        else None
+    )
+    eligible_choices = {
+        field["field_id"]: field["choices"] for field in editable_targets or []
+    }
     issues: list[HttpData] = []
     if row["review"] is not None:
         for issue in row["review"]["issues"]:
+            choices = (
+                eligible_choices.get(issue["field_id"], [])
+                if issue["severity"] == "blocking" and editable_targets is not None
+                else issue["choices"]
+            )
             issues.append(
                 {
-                    **issue,
+                    "code": issue["code"],
+                    "message": issue["message"],
+                    "severity": issue["severity"],
+                    "field_id": issue["field_id"],
+                    "group_id": issue["group_id"],
+                    "location": issue["location"],
                     "choices": [
                         {"id": choice["id"], "context": choice["context"]}
-                        for choice in issue["choices"]
+                        for choice in choices
                     ],
                 }
             )
@@ -275,6 +318,8 @@ def proposal_view(row: DictRow) -> HttpData:
         "confirmed_version_id": row["confirmed_version_id"],
         "mapping": row["summary"],
         "issues": issues,
+        "editable_targets": editable_targets or [],
+        "can_retry_analysis": can_retry_analysis(row),
     }
 
 

@@ -871,6 +871,81 @@
         ]
       }
     },
+    "/templates/{id}/retry-analysis": {
+      "post": {
+        "summary": "Retry Analysis",
+        "operationId": "retry_analysis_api_v1_templates__id__retry_analysis_post",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Id"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateProposal"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Workflow error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "expected_revision": {
+                    "minimum": 0,
+                    "title": "Expected Revision",
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "expected_revision"
+                ],
+                "title": "TemplateRevision",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "x-access": "Manager",
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/templates/{id}/mapping": {
       "patch": {
         "summary": "Select Target",
@@ -946,6 +1021,89 @@
                   "choice_id"
                 ],
                 "title": "MappingSelection",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "x-access": "Manager",
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/templates/{id}/preview": {
+      "post": {
+        "summary": "Preview Template",
+        "operationId": "preview_template_api_v1_templates__id__preview_post",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Id"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/vnd.openxmlformats-officedocument.wordprocessingml.document": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            },
+            "headers": {
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Workflow error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "expected_revision": {
+                    "minimum": 0,
+                    "title": "Expected Revision",
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "expected_revision"
+                ],
+                "title": "TemplateRevision",
                 "type": "object"
               }
             }
@@ -1256,6 +1414,27 @@
           "available_artifact"
         ],
         "title": "CandidateStatus"
+      },
+      "EditableTargets": {
+        "properties": {
+          "field_id": {
+            "type": "string",
+            "title": "Field Id"
+          },
+          "choices": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewChoice"
+            },
+            "type": "array",
+            "title": "Choices"
+          }
+        },
+        "type": "object",
+        "required": [
+          "field_id",
+          "choices"
+        ],
+        "title": "EditableTargets"
       },
       "FileIssue": {
         "properties": {
@@ -1984,6 +2163,17 @@
             },
             "type": "array",
             "title": "Issues"
+          },
+          "editable_targets": {
+            "items": {
+              "$ref": "#/components/schemas/EditableTargets"
+            },
+            "type": "array",
+            "title": "Editable Targets"
+          },
+          "can_retry_analysis": {
+            "type": "boolean",
+            "title": "Can Retry Analysis"
           }
         },
         "type": "object",
@@ -1998,7 +2188,9 @@
           "review_state",
           "confirmed_version_id",
           "mapping",
-          "issues"
+          "issues",
+          "editable_targets",
+          "can_retry_analysis"
         ],
         "title": "TemplateProposal"
       },
