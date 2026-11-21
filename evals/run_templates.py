@@ -13,9 +13,16 @@ from pathlib import Path
 
 import httpx
 from docx import Document
-from fabrikam.contracts.extraction import ExtractionError
+from fabrikam.contracts.extraction import (
+    ExtractionError,
+    ExtractionResult,
+    ResultItem,
+    SupportedValue,
+    TextEvidence,
+)
 from fabrikam.contracts.model import ModelExecutionError, ModelRateLimited
 from fabrikam.contracts.render import PositionValues, RenderError
+from fabrikam.contracts.uploads import UploadFormatError
 from fabrikam.contracts.word import (
     BlockTarget,
     CVSource,
@@ -38,13 +45,16 @@ from pydantic import ValidationError
 
 from evals.run_live import LiveExecutor, RateLimitWaitExceeded, _emit
 from evals.template_cases import (
+    CAREER_VALUES,
     CASES,
     COMMENTS,
+    DENSE_VALUES,
     FOOTER,
     HEADER,
     NOTICE,
     ExpectedGroup,
     TemplateCase,
+    expected_report_body,
     generate_template,
 )
 from tests.fixtures.documents import pdf_bytes
@@ -350,6 +360,121 @@ async def _render_control(
     }
 
 
+def _fixture_extraction(
+    case: TemplateCase, source: bytes, mapping: TemplateMapping
+) -> ExtractionResult:
+    package = Package(source)
+    targets = [
+        (_expected_target(package, field.marker, blank=field.blank), field.marker)
+        for field in case.fields
+        if field.position_key is None
+    ]
+
+    def item(
+        fields: tuple[Field, ...],
+        values: dict[str, str],
+        groups: dict[str, tuple[ResultItem, ...]],
+    ) -> ResultItem:
+        supported = {}
+        for field in fields:
+            if isinstance(field.source, CVSource):
+                marker = next(
+                    marker for target, marker in targets if target == field.target
+                )
+                value = values[marker]
+                supported[field.id] = SupportedValue(
+                    value=value,
+                    evidence=(TextEvidence(kind="text", page=1, quote=value),),
+                )
+        return ResultItem(fields=supported, groups=groups)
+
+    groups = {}
+    if mapping.groups:
+        (employers,) = mapping.groups
+        (roles,) = employers.groups
+        groups[employers.id] = tuple(
+            item(
+                employers.fields,
+                {"[EMPLOYER NAME]": employer},
+                {
+                    roles.id: tuple(
+                        item(
+                            roles.fields,
+                            {"[ROLE TITLE]": title, "[ROLE DATES]": dates},
+                            {},
+                        )
+                        for title, dates in entries
+                    )
+                },
+            )
+            for employer, entries in CAREER_VALUES
+        )
+    return ExtractionResult(
+        is_cv=True,
+        root=item(
+            mapping.fields,
+            {
+                **DENSE_VALUES,
+                "[FULL NAME]": "Alex Example",
+                "Candidate:": "Alex Example",
+            },
+            groups,
+        ),
+    )
+
+
+def _render_layout(
+    case: TemplateCase, source: bytes, mapping: TemplateMapping
+) -> dict[str, bool]:
+    word = default_word()
+    report = word.render_report(
+        source, mapping, POSITION, _fixture_extraction(case, source, mapping)
+    )
+    word.validate_docx_upload(report.docx_bytes)
+    doc = Document(BytesIO(report.docx_bytes))
+    checks = {
+        "body": [p.text for p in doc.paragraphs] == expected_report_body(case),
+        "candidate_name": report.candidate_name == "Alex Example",
+        "footer": [p.text for p in doc.sections[0].footer.paragraphs] == [FOOTER],
+        "comments_format": any(
+            p.text == COMMENTS
+            and len(p.runs) == 1
+            and p.runs[0].italic
+            and str(p.runs[0].font.color.rgb) == "646464"
+            for p in doc.paragraphs
+        ),
+    }
+    header = [p.text for p in doc.sections[0].header.paragraphs]
+    if case.case_id == "table-header":
+        checks["header"] = header == [HEADER, "Assignment: Platform Lead"]
+        checks["table"] = (
+            len(doc.tables) == 1
+            and doc.tables[0].style.name == "Light Shading Accent 1"
+            and [[cell.text for cell in row.cells] for row in doc.tables[0].rows]
+            == [
+                ["Candidate", "Alex Example"],
+                ["Location", "Bristol"],
+                ["Languages", "English and Spanish"],
+            ]
+        )
+    else:
+        checks["header"] = header == [HEADER]
+        checks["no_unexpected_tables"] = not doc.tables
+    if case.case_id == "blank-tab":
+        checks["candidate_tab_stop"] = any(
+            p.text == "Candidate:\tAlex Example"
+            and [stop.position.twips for stop in p.paragraph_format.tab_stops] == [1800]
+            for p in doc.paragraphs
+        )
+    elif case.case_id != "table-header":
+        checks["candidate_format"] = any(
+            run.bold and run.text == "Alex Example"
+            for p in doc.paragraphs
+            for run in p.runs
+        )
+    return checks
+
+
 async def run(cases: Sequence[TemplateCase], *, reference_report: bool = False) -> int:
     transport = MeteredTransport()
     try:
@@ -399,6 +524,17 @@ async def run(cases: Sequence[TemplateCase], *, reference_report: bool = False) 
                 and outcome["comments_protected"] is True
                 and outcome["candidate_name_correct"] is True
             )
+            if passed and case.case_id != "basic":
+                outcome["render_input"] = "fixture"
+                try:
+                    checks = _render_layout(case, source, review.mapping)
+                except (RenderError, UploadFormatError) as error:
+                    outcome["render_code"] = type(error).__name__
+                    passed = False
+                else:
+                    outcome["render_checks"] = checks
+                    passed = all(checks.values())
+                outcome["render_passed"] = passed
             outcome["passed"] = passed
             passed_cases += passed
             if case.case_id == "basic" and passed:

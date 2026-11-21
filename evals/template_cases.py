@@ -90,6 +90,40 @@ _DENSE_SECTIONS = {
         "Compensation expectation",
     ),
 }
+DENSE_VALUES = {
+    "[CURRENT JOB TITLE]": "Principal Engineer",
+    "[CURRENT EMPLOYER]": "Northwind Systems",
+    "[LOCATION]": "Bristol",
+    "[LANGUAGES]": "English and Spanish",
+    "[PROFESSIONAL MEMBERSHIPS]": "Engineering Guild",
+    "[WORK AUTHORIZATION]": "United Kingdom",
+    "[NOTICE PERIOD]": "Six weeks",
+    "[HIGHEST DEGREE]": "MSc",
+    "[FIELD OF STUDY]": "Computer Science",
+    "[UNIVERSITY]": "Example University",
+    "[GRADUATION YEAR]": "2015",
+    "[CERTIFICATIONS]": "Cloud Architect",
+    "[RELEVANT TRAINING]": "Accessible Design",
+    "[PROGRAMMING LANGUAGES]": "Python and Rust",
+    "[CLOUD PLATFORMS]": "Azure",
+    "[DATA PLATFORMS]": "PostgreSQL",
+    "[DELIVERY METHODS]": "Continuous delivery",
+    "[SECURITY EXPERIENCE]": "Threat modeling",
+    "[TEAM LEADERSHIP]": "Six engineers",
+    "[PREFERRED ROLE]": "Staff Engineer",
+    "[PREFERRED INDUSTRY]": "Public services",
+    "[TRAVEL AVAILABILITY]": "Monthly",
+    "[REMOTE PREFERENCE]": "Hybrid",
+    "[RELOCATION PREFERENCE]": "Within the UK",
+    "[COMPENSATION EXPECTATION]": "GBP 100,000",
+}
+CAREER_VALUES = (
+    (
+        "Northwind Systems",
+        (("Principal Engineer", "2022–present"), ("Engineer", "2019–2022")),
+    ),
+    ("Contoso Labs", (("Developer", "2015–2019"),)),
+)
 _DENSE_FIELDS = tuple(
     ExpectedField(f"[{label.upper()}]")
     for labels in _DENSE_SECTIONS.values()
@@ -105,6 +139,29 @@ CASES = (
     TemplateCase("blank-tab", (ExpectedField("Candidate:", blank=True), *_CORE[1:])),
     TemplateCase("dense", (*_CORE, *_DENSE_FIELDS, *_CAREER), _GROUPS),
 )
+
+
+def expected_report_body(case: TemplateCase) -> list[str]:
+    lines = ["Candidate Report Template", NOTICE]
+    if case.case_id != "table-header":
+        separator = "\t" if case.case_id == "blank-tab" else " "
+        lines.extend(
+            (f"Candidate:{separator}Alex Example", "Assignment: Platform Lead")
+        )
+    lines.append("Hiring company: Example Hiring")
+    if case.case_id == "dense":
+        for heading, labels in _DENSE_SECTIONS.items():
+            lines.append(heading)
+            lines.extend(
+                f"{label}: {DENSE_VALUES[f'[{label.upper()}]']}" for label in labels
+            )
+    if case.groups:
+        lines.append("Career History")
+        for employer, roles in CAREER_VALUES:
+            lines.append(f"Employer\t{employer}")
+            for title, dates in roles:
+                lines.extend((f"Role title\t{title}", f"Role dates\t{dates}"))
+    return [*lines, "Comments", COMMENTS]
 
 
 def _add_core(doc: WordDocument, layout: Layout) -> None:

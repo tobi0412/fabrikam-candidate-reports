@@ -1,6 +1,11 @@
+import json
 from hashlib import sha256
+from pathlib import Path
 
 import pytest
+from fabrikam import docx
+from fabrikam.contracts.model import ModelRequest, ModelResponse
+from fabrikam.contracts.render import RenderedReport, RenderError
 from fabrikam.contracts.word import (
     BlockTarget,
     CVSource,
@@ -10,7 +15,10 @@ from fabrikam.contracts.word import (
     TemplateMapping,
 )
 from fabrikam.docx import validate_approved_mapping, validate_docx_upload
+from fabrikam.docx.slots import SlotField, SlotGroup, SlotProposal
 
+from evals import run_templates
+from evals.run_live import CallCounts
 from evals.run_templates import reference_control_mapping, score_review
 from evals.template_cases import CASES, TemplateCase, generate_template
 
@@ -102,3 +110,102 @@ def test_scoring_requires_nested_role_repeat() -> None:
         ]
         == 1
     )
+
+
+@pytest.mark.parametrize(
+    ("case", "render_failure"),
+    [
+        *((case, None) for case in CASES if case.case_id != "basic"),
+        (CASES[1], "error"),
+        (CASES[1], "unchanged"),
+    ],
+    ids=["table-header", "nested-career", "blank-tab", "dense", "error", "unchanged"],
+)
+async def test_nonbasic_only_run_checks_rendered_report(
+    case: TemplateCase,
+    render_failure: str | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    source = generate_template(case)
+    (tmp_path / f"{case.case_id}.docx").write_bytes(source)
+    monkeypatch.setattr(run_templates, "FIXTURES", tmp_path)
+    for key in (
+        "AZURE_OPENAI_ENDPOINT",
+        "AZURE_OPENAI_DEPLOYMENT",
+        "AZURE_OPENAI_API_KEY",
+    ):
+        monkeypatch.setenv(key, "unused-test-value")
+    monkeypatch.setattr(run_templates, "AzureOpenAIProvider", lambda **kwargs: None)
+    requests: list[str] = []
+
+    class StubExecutor:
+        def __init__(self, provider: object) -> None:
+            self.counts = CallCounts()
+
+        async def execute(self, request: ModelRequest) -> ModelResponse:
+            requests.append(request.purpose)
+            self.counts.attempted_calls += 1
+            slots = {
+                slot["marker"]: slot["id"]
+                for slot in json.loads(request.input_text)["slots"]
+            }
+            groups = ()
+            if case.groups:
+                groups = (
+                    SlotGroup(
+                        label="Employment",
+                        first_slot=slots["[EMPLOYER NAME]"],
+                        last_slot=slots["[ROLE DATES]"],
+                        groups=(
+                            SlotGroup(
+                                label="Roles",
+                                first_slot=slots["[ROLE TITLE]"],
+                                last_slot=slots["[ROLE DATES]"],
+                            ),
+                        ),
+                    ),
+                )
+            proposal = SlotProposal(
+                fields={
+                    slots["" if field.blank else field.marker]: SlotField(
+                        label=field.marker.strip("[]:"),
+                        description=field.marker,
+                        position=field.position_key,
+                    )
+                    for field in case.fields
+                },
+                groups=groups,
+                candidate_name_slot=slots[
+                    "" if case.case_id == "blank-tab" else "[FULL NAME]"
+                ],
+            )
+            return ModelResponse(output_json=proposal.model_dump_json())
+
+    monkeypatch.setattr(run_templates, "LiveExecutor", StubExecutor)
+
+    def broken_render(*args: object) -> RenderedReport:
+        if render_failure == "error":
+            raise RenderError("synthetic renderer failure")
+        return RenderedReport(docx_bytes=source, candidate_name="Alex Example")
+
+    if render_failure:
+        monkeypatch.setattr(docx, "render_report", broken_render)
+    passed = render_failure is None
+    assert await run_templates.run((case,)) == int(not passed)
+    assert requests == ["template_analysis"]
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert not any(event["event"] == "report" for event in events)
+    attempt = next(event for event in events if event["event"] == "template")
+    assert attempt["approval"] is True
+    assert attempt["passed"] is passed
+    assert attempt["render_input"] == "fixture"
+    assert attempt["render_passed"] is passed
+    if render_failure == "unchanged":
+        assert attempt["render_checks"]["table"] is False
+        assert attempt["render_checks"]["header"] is False
+    elif render_failure == "error":
+        assert attempt["render_code"] == "RenderError"
+    else:
+        assert all(attempt["render_checks"].values())

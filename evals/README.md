@@ -50,6 +50,8 @@ The files are generated under `evals/fixtures/synthetic-templates/`. The case de
 
 The runner records Azure's finish reason and actual input and output usage, plus whether the response produced a review and passed approval. Repeat a case by passing its `--case` argument multiple times. Run one live suite at a time with the local worker idle when they share a quota.
 
+For every selected nonbasic case, a passing mapping is rendered with deterministic synthetic extraction values. The checks reopen the DOCX and compare its content and relevant formatting with the fixture expectations, including table cells and header values, the blank-tab insertion, and separate employers with nested career entries. These checks add zero model calls. The template result records `render_input: fixture` and the case fails if rendering fails or the reopened document differs from the expectations.
+
 When the basic case is selected, the runner also sends a synthetic CV through the production extractor and checks the rendered Word document. If the model's basic mapping fails, this downstream control uses a reference mapping and labels the result `reference` in the output. Use `--reference-report` to run only that control.
 
 ### Live baseline on 2026-11-21
