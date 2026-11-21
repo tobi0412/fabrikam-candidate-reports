@@ -14,7 +14,10 @@ import {
 import { ErrorMessage, Loading } from "../../lib/ui";
 import { useSubmit } from "../../lib/use-submit";
 
-export type FieldEdit = { kind: "add" } | { kind: "edit"; field: ReviewField };
+export type FieldEdit =
+  | { kind: "add"; groupId: string | null }
+  | { kind: "edit" | "remove"; field: ReviewField }
+  | { kind: "move"; field: ReviewField; groupId?: string | null };
 
 const sources: { label: string; value: string; source: FieldSource }[] = [
   { label: "CV", value: "cv", source: { kind: "cv" } },
@@ -74,32 +77,31 @@ function FieldForm({
   save: (change: FieldChange, notice: string) => void;
   close: () => void;
 }) {
-  const field = edit.kind === "edit" ? edit.field : null;
-  const [groupId, setGroupId] = useState(
-    field
-      ? (options.current_group_id ?? "")
-      : (options.sections.find((section) => section.choices.length)?.group_id ??
-          "")
+  const field = edit.kind === "add" ? null : edit.field;
+  const initialGroup =
+    "groupId" in edit ? (edit.groupId ?? null) : options.current_group_id;
+  const initialChoice = options.sections.find(
+    (s) => s.group_id === initialGroup
+  )?.choices;
+  const [groupId, setGroupId] = useState(initialGroup ?? "");
+  const [choiceId, setChoiceId] = useState(
+    edit.kind === "move" && initialGroup !== options.current_group_id
+      ? initialChoice?.length === 1
+        ? initialChoice[0].id
+        : ""
+      : (options.current_choice_id ?? "")
   );
-  const [choiceId, setChoiceId] = useState(options.current_choice_id ?? "");
   const [label, setLabel] = useState(field?.label ?? "");
   const [description, setDescription] = useState(field?.description ?? "");
   const [sourceValue, setSourceValue] = useState(
     field?.source.kind === "position" ? field.source.key : "cv"
   );
-  const [confirmRemove, setConfirmRemove] = useState(false);
-  const removalHeading = useRef<HTMLHeadingElement>(null);
-  const removeButton = useRef<HTMLButtonElement>(null);
   const section = options.sections.find(
     ({ group_id }) => (group_id ?? "") === groupId
   );
   const location = section?.choices.find(({ id }) => id === choiceId);
   const source = sources.find(({ value }) => value === sourceValue)?.source;
   const removal = options.removal;
-
-  useEffect(() => {
-    if (confirmRemove) removalHeading.current?.focus();
-  }, [confirmRemove]);
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -123,16 +125,24 @@ function FieldForm({
       field
         ? { kind: "edit", field_id: field.field_id, ...details }
         : { kind: "add", ...details },
-      `${details.label} saved at ${location.context}.`
+      edit.kind === "move"
+        ? `${details.label} moved to ${section.group_id ? section.path.join(" › ") : "Once in the report"}.`
+        : `${details.label} saved at ${location.context}.`
     );
   }
 
-  if (field && confirmRemove && removal) {
+  if (edit.kind === "remove" && field) {
+    if (!removal || removal.blocked_reason)
+      return (
+        <div className="field-removal">
+          <p>{removal?.blocked_reason ?? "This field cannot be removed."}</p>
+          <button type="button" onClick={close}>
+            Close
+          </button>
+        </div>
+      );
     return (
       <div className="field-removal">
-        <h3 ref={removalHeading} tabIndex={-1}>
-          Remove {field.label}?
-        </h3>
         <WordExcerpt
           heading="What the report will show"
           context={removal.context}
@@ -159,14 +169,7 @@ function FieldForm({
             </>
           ) : (
             <>
-              <button
-                type="button"
-                disabled={disabled}
-                onClick={() => {
-                  setConfirmRemove(false);
-                  requestAnimationFrame(() => removeButton.current?.focus());
-                }}
-              >
+              <button type="button" disabled={disabled} onClick={close}>
                 Keep field
               </button>
               <button
@@ -207,12 +210,19 @@ function FieldForm({
             value={groupId}
             onChange={(event) => {
               setGroupId(event.currentTarget.value);
-              setChoiceId("");
+              const next = options.sections.find(
+                (s) => (s.group_id ?? "") === event.currentTarget.value
+              );
+              setChoiceId(
+                edit.kind === "move" && next?.choices.length === 1
+                  ? next.choices[0].id
+                  : ""
+              );
             }}
           >
             {options.sections.map(({ group_id, path }) => (
               <option key={group_id ?? ""} value={group_id ?? ""}>
-                {path.join(" › ")}
+                {group_id ? path.join(" › ") : "Once in the report"}
               </option>
             ))}
           </select>
@@ -238,55 +248,48 @@ function FieldForm({
             or add a placeholder in Word and upload a new copy.
           </p>
         )}
-        <label>
-          Field name
-          <input
-            value={label}
-            maxLength={2000}
-            required
-            onChange={(event) => setLabel(event.currentTarget.value)}
-          />
-        </label>
-        <label>
-          What to extract
-          <textarea
-            value={description}
-            maxLength={2000}
-            rows={3}
-            required
-            onChange={(event) => setDescription(event.currentTarget.value)}
-          />
-        </label>
-        <label>
-          Source
-          <select
-            value={sourceValue}
-            disabled={candidateName}
-            onChange={(event) => setSourceValue(event.currentTarget.value)}
-          >
-            {sources.map(({ label, value }) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </label>
+        {edit.kind !== "move" && (
+          <>
+            <label>
+              Field name
+              <input
+                value={label}
+                maxLength={2000}
+                required
+                onChange={(event) => setLabel(event.currentTarget.value)}
+              />
+            </label>
+            <label>
+              What to extract
+              <textarea
+                value={description}
+                maxLength={2000}
+                rows={3}
+                required
+                onChange={(event) => setDescription(event.currentTarget.value)}
+              />
+            </label>
+            <label>
+              Source
+              <select
+                value={sourceValue}
+                disabled={candidateName}
+                onChange={(event) => setSourceValue(event.currentTarget.value)}
+              >
+                {sources.map(({ label, value }) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </>
+        )}
       </fieldset>
       {removal?.blocked_reason && (
         <p className="muted field-removal-reason">{removal.blocked_reason}</p>
       )}
       <div className="field-edit-actions">
-        {removal && !removal.blocked_reason && !reloadDraft && (
-          <button
-            ref={removeButton}
-            type="button"
-            className="danger"
-            disabled={disabled}
-            onClick={() => setConfirmRemove(true)}
-          >
-            Remove field…
-          </button>
-        )}
         <button
           type="button"
           disabled={disabled && !reloadDraft}
@@ -305,7 +308,11 @@ function FieldForm({
               disabled || !location || !label.trim() || !description.trim()
             }
           >
-            {edit.kind === "edit" ? "Save field" : "Add field"}
+            {edit.kind === "move"
+              ? "Move field"
+              : edit.kind === "edit"
+                ? "Save field"
+                : "Add field"}
           </button>
         )}
       </div>
@@ -336,7 +343,7 @@ export function FieldEditorDialog({
   const [reloadCount, setReloadCount] = useState(0);
   const [stale, setStale] = useState(false);
   const transaction = useSubmit();
-  const fieldId = edit.kind === "edit" ? edit.field.field_id : undefined;
+  const fieldId = edit.kind !== "add" ? edit.field.field_id : undefined;
   const revision = review.revision;
 
   useEffect(() => {
@@ -428,7 +435,13 @@ export function FieldEditorDialog({
       }}
     >
       <h2 id={titleId} ref={heading} tabIndex={-1}>
-        {edit.kind === "edit" ? `Edit ${edit.field.label}` : "Add field"}
+        {edit.kind === "remove"
+          ? `Remove ${edit.field.label}?`
+          : edit.kind === "move"
+            ? `Move ${edit.field.label}`
+            : edit.kind === "edit"
+              ? `Edit ${edit.field.label}`
+              : "Add field"}
       </h2>
       <ErrorMessage>
         {error || (state.kind === "failed" ? state.error : "")}
@@ -446,7 +459,7 @@ export function FieldEditorDialog({
           reloadDraft={stale && !transaction.busy ? retry : undefined}
           candidateName={fieldId === review.mapping?.candidate_name_field_id}
           initialContext={
-            edit.kind === "edit"
+            edit.kind !== "add"
               ? (edit.field.target_context ??
                 review.issues.find(
                   (issue) => issue.field_id === fieldId && issue.location

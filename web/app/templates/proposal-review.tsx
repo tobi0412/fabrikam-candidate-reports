@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useId, useRef, useState, type FormEvent } from "react";
 import {
   downloadWordPreview,
   message,
@@ -9,6 +9,7 @@ import {
   remove,
 } from "../../lib/api";
 import {
+  fieldEditorOptions,
   proposal,
   version,
   type Proposal,
@@ -27,82 +28,7 @@ import {
 import { useSubmit } from "../../lib/use-submit";
 import { FieldEditorDialog, type FieldEdit } from "./field-editor";
 
-type FieldEditor = (fieldId: string) => ReactNode;
-
-function Fields({
-  fields,
-  editor,
-}: {
-  fields: ReviewField[];
-  editor: FieldEditor;
-}) {
-  return (
-    <dl className="review-fields">
-      {fields.map((field) => (
-        <div key={field.field_id}>
-          <dt>{field.label}</dt>
-          {field.source.kind === "position" && (
-            <dd className="source-key">
-              From{" "}
-              {field.source.key === "job_title"
-                ? "Position job title"
-                : "Position hiring company"}
-            </dd>
-          )}
-          <dd>{field.description}</dd>
-          {field.target_context && (
-            <dd className="word-context">{field.target_context}</dd>
-          )}
-          {editor(field.field_id)}
-        </div>
-      ))}
-    </dl>
-  );
-}
-
-function FieldSources({
-  fields,
-  editor,
-}: {
-  fields: ReviewField[];
-  editor: FieldEditor;
-}) {
-  if (!fields.length) return null;
-  const cv = fields.filter(({ source }) => source.kind === "cv");
-  const position = fields.filter(({ source }) => source.kind === "position");
-  return (
-    <div className="field-sources">
-      {!!cv.length && (
-        <div>
-          <h5>From the CV</h5>
-          <Fields fields={cv} editor={editor} />
-        </div>
-      )}
-      {!!position.length && (
-        <div>
-          <h5>From the Position</h5>
-          <Fields fields={position} editor={editor} />
-        </div>
-      )}
-    </div>
-  );
-}
-
-function Groups({
-  groups,
-  editor,
-}: {
-  groups: ReviewGroup[];
-  editor: FieldEditor;
-}) {
-  return groups.map((group) => (
-    <details className="review-group" key={group.group_id}>
-      <summary>{group.context}</summary>
-      <FieldSources fields={group.fields} editor={editor} />
-      <Groups groups={group.groups} editor={editor} />
-    </details>
-  ));
-}
+import { FieldOutline } from "./field-outline";
 
 function reviewLocations(review: Proposal) {
   const fields = new Map<string, { field: ReviewField; section: string[] }>();
@@ -214,6 +140,25 @@ export function ProposalReview({
   const [needsReload, setNeedsReload] = useState(false);
   const [fieldEdit, setFieldEdit] = useState<FieldEdit>();
   const heading = useRef<HTMLHeadingElement>(null);
+  const fieldTrigger = useRef<HTMLElement | null>(null);
+
+  function openField(edit: FieldEdit) {
+    fieldTrigger.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    setFieldEdit(edit);
+  }
+
+  function closeField() {
+    setFieldEdit(undefined);
+    requestAnimationFrame(() =>
+      (fieldTrigger.current?.isConnected
+        ? fieldTrigger.current
+        : heading.current
+      )?.focus()
+    );
+  }
   const path = `/templates/${encodeURIComponent(review.proposal_id)}`;
   const reviewable = review.review_state === "reviewable";
   const canRetry =
@@ -247,8 +192,8 @@ export function ProposalReview({
       setNotice("");
       setProgress(pendingLabel);
       try {
-        await operation();
-        setNotice(success);
+        const result = await operation();
+        setNotice(typeof result === "string" ? result : success);
       } catch (failure) {
         const actionError =
           failure instanceof PortalError && reviewErrors.get(failure.code);
@@ -276,11 +221,15 @@ export function ProposalReview({
 
   const locations = reviewLocations(review);
   const available = offeredLocations(review);
-  const editingField =
-    fieldEdit?.kind === "edit"
-      ? (locations.fields.get(fieldEdit.field.field_id)?.field ??
-        fieldEdit.field)
-      : null;
+  const currentEdit =
+    fieldEdit && fieldEdit.kind !== "add"
+      ? {
+          ...fieldEdit,
+          field:
+            locations.fields.get(fieldEdit.field.field_id)?.field ??
+            fieldEdit.field,
+        }
+      : fieldEdit;
   const issueEditors = new Map<string, number>();
   orderedIssues.forEach(({ field_id }, index) => {
     if (field_id && available.has(field_id) && !issueEditors.has(field_id)) {
@@ -321,18 +270,64 @@ export function ProposalReview({
 
   function inlineEditor(fieldId: string) {
     const field = locations.fields.get(fieldId)?.field;
-    if (!field || !reviewable) return null;
+    if (
+      !field ||
+      !reviewable ||
+      issueEditors.has(fieldId) ||
+      !available.has(fieldId)
+    )
+      return null;
     return (
-      <dd className="field-controls">
-        {editButton(field)}
-        {!issueEditors.has(fieldId) && available.has(fieldId) && (
-          <details className="field-correction">
-            <summary>Change location for {field.label}</summary>
-            {choiceEditor(fieldId)}
-          </details>
-        )}
+      <dd>
+        <details className="field-correction">
+          <summary>Change location for {field.label}</summary>
+          {choiceEditor(fieldId)}
+        </details>
       </dd>
     );
+  }
+
+  function moveField(
+    field: ReviewField,
+    groupId: string | null,
+    section: string
+  ) {
+    void act("Checking destination…", "", async () => {
+      const options = await mutate(path + "/field-editor", fieldEditorOptions, {
+        method: "POST",
+        body: { expected_revision: review.revision, field_id: field.field_id },
+      });
+      const choices = options.sections.find(
+        (s) => s.group_id === groupId
+      )?.choices;
+      if (!choices) {
+        setError(
+          `${field.label} cannot move to ${section}. Choose a section offered in the field editor.`
+        );
+        return;
+      }
+      if (choices.length !== 1) {
+        openField({ kind: "move", field, groupId });
+        return;
+      }
+      const updated = await mutate(path + "/fields", proposal, {
+        method: "PATCH",
+        body: {
+          expected_revision: review.revision,
+          change: {
+            kind: "edit",
+            field_id: field.field_id,
+            label: field.label,
+            description: field.description,
+            source: field.source,
+            group_id: groupId,
+            choice_id: choices[0].id,
+          },
+        },
+      });
+      updateProposal(updated);
+      return `${field.label} moved to ${section}.`;
+    });
   }
 
   function editButton(field: ReviewField) {
@@ -342,7 +337,7 @@ export function ProposalReview({
         className="field-edit-trigger"
         aria-label={`Edit field ${field.label}`}
         disabled={disabled}
-        onClick={() => setFieldEdit({ kind: "edit", field })}
+        onClick={() => openField({ kind: "edit", field })}
       >
         Edit field
       </button>
@@ -374,17 +369,13 @@ export function ProposalReview({
         </div>
       </div>
       <ErrorMessage>{error}</ErrorMessage>
-      {fieldEdit && reviewable && (
+      {currentEdit && reviewable && (
         <FieldEditorDialog
-          edit={
-            editingField
-              ? { kind: "edit", field: editingField }
-              : { kind: "add" }
-          }
+          edit={currentEdit}
           review={review}
           path={path}
           refresh={reload}
-          close={() => setFieldEdit(undefined)}
+          close={closeField}
           saved={(updated, confirmation) => {
             setFieldEdit(undefined);
             updateProposal(updated);
@@ -502,22 +493,14 @@ export function ProposalReview({
       {review.mapping && (
         <details open={reviewable} className="mapping">
           <summary>Word mapping</summary>
-          {reviewable && (
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={() => setFieldEdit({ kind: "add" })}
-            >
-              Add field
-            </button>
-          )}
-          <FieldSources fields={review.mapping.fields} editor={inlineEditor} />
-          {review.mapping.groups.length > 0 && (
-            <>
-              <h4>Repeated sections</h4>
-              <Groups groups={review.mapping.groups} editor={inlineEditor} />
-            </>
-          )}
+          <FieldOutline
+            mapping={review.mapping}
+            editable={reviewable}
+            disabled={disabled}
+            open={openField}
+            move={moveField}
+            correction={inlineEditor}
+          />
           {review.mapping.protected_regions.length > 0 && (
             <>
               <h4>Protected wording</h4>

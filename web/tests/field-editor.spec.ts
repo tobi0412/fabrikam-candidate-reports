@@ -41,19 +41,78 @@ test("a Manager moves, adds, edits and removes fields against saved Word", async
   await page.screenshot({
     path: testInfo.outputPath("field-editor-1440-wrong-scope.png"),
   });
-  await section.selectOption({ label: "Career history" });
-  await expect(location).toBeEnabled();
-  await location.selectOption({ index: 1 });
-  await expect(dialog.getByRole("blockquote")).toHaveText("[ROLE]");
-  await page.setViewportSize({ width: 390, height: 844 });
-  await location.focus();
-  await page.keyboard.press("Shift+Tab");
-  await expect(section).toBeFocused();
-  await page.screenshot({
-    path: testInfo.outputPath("field-editor-390-destination.png"),
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  const draftSection = card.locator('[data-field-section="career_history"]');
+  const grip = card.getByRole("button", {
+    name: "Move Job title",
+    exact: true,
   });
-  await save.click();
-  await expect(card.getByText(/Job title saved at .*Job title/)).toBeVisible();
+  await grip.focus();
+  await page.keyboard.press("Enter");
+  await expect(
+    dialog.getByRole("heading", { name: "Move Job title" })
+  ).toBeVisible();
+  await section.selectOption("career_history");
+  await expect(location).toBeEnabled();
+  await expect(dialog.getByRole("blockquote")).toHaveText("[ROLE]");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await card.locator(".field-outline").scrollIntoViewIfNeeded();
+  await page.screenshot({
+    path: testInfo.outputPath("field-outline-desktop.png"),
+  });
+  const dropHeader = draftSection.locator(":scope > header");
+  const protectedGrip = card.getByRole("button", {
+    name: "Move Candidate name",
+    exact: true,
+  });
+  await protectedGrip.dragTo(dropHeader);
+  await expect(card.getByRole("alert")).toContainText(
+    "Candidate name cannot move"
+  );
+  await expect(protectedGrip).toBeEnabled();
+
+  // Exercise an ambiguous drop without changing the persisted template fixture.
+  await page.route(
+    "**/templates/legacy-field-draft/field-editor",
+    async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      const group = body.sections.find(
+        (entry: { group_id: string | null }) =>
+          entry.group_id === "career_history"
+      );
+      group.choices.push({
+        ...group.choices[0],
+        id: "second-synthetic-location",
+        context: "Second Word row",
+      });
+      await route.fulfill({ response, json: body });
+    }
+  );
+  await grip.dragTo(dropHeader);
+  await expect(
+    dialog.getByRole("heading", { name: "Move Job title" })
+  ).toBeVisible();
+  await expect(section).toHaveValue("career_history");
+  await expect(location).toHaveValue("");
+  await expect(
+    dialog.getByRole("button", { name: "Move field" })
+  ).toBeDisabled();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(grip).toBeVisible();
+  await page.unroute("**/templates/legacy-field-draft/field-editor");
+  await grip.dragTo(draftSection.locator(":scope > header"));
+  await expect(
+    draftSection.getByRole("button", { name: "Move Job title", exact: true })
+  ).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await draftSection.scrollIntoViewIfNeeded();
+  await page.screenshot({
+    path: testInfo.outputPath("field-outline-mobile.png"),
+  });
+  await draftSection.getByRole("button", { name: /Add field to/ }).click();
+  await expect(section).toHaveValue("career_history");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
   await page.reload();
 
   const [preview] = await Promise.all([
@@ -61,7 +120,12 @@ test("a Manager moves, adds, edits and removes fields against saved Word", async
     card.getByRole("button", { name: "Preview sample Word report" }).click(),
   ]);
   await preview.saveAs(testInfo.outputPath("two-job-preview.docx"));
-  await card.getByRole("button", { name: "Add field", exact: true }).click();
+  await card
+    .getByRole("button", {
+      name: "Add field to Once in the report",
+      exact: true,
+    })
+    .click();
   await location.selectOption({ index: 1 });
   await expect(dialog.getByRole("blockquote")).toHaveText(
     "Recruiter note: [NOTE] (verified)"
@@ -124,8 +188,11 @@ test("a Manager moves, adds, edits and removes fields against saved Word", async
   await save.click();
   await expect(card.getByText("From Position hiring company")).toBeVisible();
 
-  await card.getByRole("button", { name: "Edit field Hiring diary" }).click();
-  await dialog.getByRole("button", { name: "Remove field…" }).click();
+  const remove = card.getByRole("button", {
+    name: "Remove Hiring diary",
+    exact: true,
+  });
+  await remove.click();
   await expect(
     dialog.getByRole("heading", { name: "Remove Hiring diary?" })
   ).toBeFocused();
@@ -140,10 +207,8 @@ test("a Manager moves, adds, edits and removes fields against saved Word", async
     path: testInfo.outputPath("field-editor-1440-removal.png"),
   });
   await dialog.getByRole("button", { name: "Keep field" }).click();
-  await expect(
-    dialog.getByRole("button", { name: "Remove field…" })
-  ).toBeFocused();
-  await dialog.getByRole("button", { name: "Remove field…" }).click();
+  await expect(remove).toBeFocused();
+  await remove.click();
   await dialog
     .getByRole("button", { name: "Remove field", exact: true })
     .click();
@@ -170,6 +235,9 @@ test("a Manager moves, adds, edits and removes fields against saved Word", async
   ).toBeVisible();
   await expect(history.getByText("Active", { exact: true })).toBeVisible();
   await expect(
-    card.getByRole("button", { name: "Add field", exact: true })
+    card.getByRole("button", {
+      name: "Add field to Once in the report",
+      exact: true,
+    })
   ).toHaveCount(1);
 });

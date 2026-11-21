@@ -67,6 +67,9 @@ export function DateLabel({
 const glyphs = {
   positions: "M3 7h18v13H3z M8 7V4h8v3 M3 12h18 M10 12v2h4v-2",
   templates: "M6 3h9l4 4v14H6z M14 3v5h5 M9 12h7 M9 16h7",
+  pencil: "M4 20l4.3-1 12-12-3.4-3.4-12 12L4 20Zm11-14 3.4 3.4",
+  grip: "M9 5h.5M14.5 5h.5M9 12h.5M14.5 12h.5M9 19h.5M14.5 19h.5",
+  cross: "M6 6l12 12M18 6 6 18",
   plus: "M12 5v14 M5 12h14",
   arrow: "M5 12h14 M13 6l6 6-6 6",
   back: "M19 12H5 M11 6l-6 6 6 6",

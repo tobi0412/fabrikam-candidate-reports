@@ -920,40 +920,6 @@ details > summary:hover {
 .mapping > h4 {
   margin-top: 0.75rem;
 }
-.review-group {
-  margin-block: 0.25rem;
-}
-.review-group .review-group {
-  margin-inline-start: 0.7rem;
-}
-.field-sources {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
-  gap: 0.75rem;
-  margin-block: 0.4rem 0.75rem;
-}
-.field-sources > div {
-  min-width: 0;
-}
-.field-sources h5 {
-  padding: 0.45rem 0.6rem;
-  background: var(--subtle);
-  color: var(--accent-hover);
-}
-.review-fields {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-.review-fields > div {
-  border-bottom: 1px solid var(--line);
-  padding: 0.45rem 0.6rem;
-}
-.review-fields dt {
-  font-weight: 650;
-}
-.review-fields dd {
-  margin: 0.25rem 0 0;
-}
 .source-key,
 .word-context {
   color: var(--muted);
@@ -1493,10 +1459,6 @@ button[aria-disabled="true"] {
   border-block-start: 1px solid var(--line);
 }
 
-.field-edit-actions button.danger {
-  margin-inline-end: auto;
-}
-
 .field-removal {
   display: grid;
   gap: 0.65rem;
@@ -1514,4 +1476,125 @@ button[aria-disabled="true"] {
   .field-edit-inputs :is(input, select, textarea) {
     font-size: 1rem;
   }
+}
+
+.field-outline {
+  margin-block: 0.75rem;
+  display: grid;
+  gap: 0.85rem;
+}
+.field-section {
+  min-width: 0;
+  border-inline-start: 3px solid var(--line);
+  padding-inline-start: 0.65rem;
+}
+.field-section .field-section {
+  margin-block: 0.5rem;
+}
+.field-section > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.15rem 0.4rem 0.15rem 0.65rem;
+  background: var(--subtle);
+  color: var(--nav);
+}
+.field-section[data-drop] {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 2px var(--accent);
+  background: var(--accent-tint);
+}
+.field-section[data-drop] > header {
+  background: var(--accent-tint);
+}
+.outline-fields {
+  margin: 0;
+}
+.outline-field {
+  padding: 0.4rem 0.35rem 0.5rem;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.outline-field[data-moving] {
+  background: var(--subtle);
+}
+.outline-field dt {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-weight: 650;
+}
+.outline-field dd {
+  margin: 0.12rem 0 0.12rem 2.55rem;
+}
+.outline-tools {
+  display: inline-flex;
+  margin-left: auto;
+  gap: 0.15rem;
+}
+button.outline-tool {
+  width: 34px;
+  min-width: 34px;
+  height: 34px;
+  min-height: 34px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+}
+button.outline-tool:hover {
+  background: var(--accent-tint);
+  color: var(--accent-hover);
+}
+button.remove-tool:hover {
+  background: var(--error-bg);
+  color: var(--error);
+}
+button.move-grip {
+  touch-action: none;
+  cursor: grab;
+}
+button.move-grip:active {
+  cursor: grabbing;
+}
+.move-grip svg {
+  stroke-width: 3;
+}
+.outline-empty,
+.outline-description {
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+.outline-empty {
+  padding: 0.65rem;
+}
+@media (max-width: 640px) {
+  button.outline-tool {
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+  }
+  .outline-field dd {
+    margin-inline-start: 0.4rem;
+  }
+}
+
+.dragged-field-label:not([hidden]) {
+  position: fixed;
+  inset: 0 auto auto 0;
+  pointer-events: none;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.4rem 0.65rem;
+  max-width: min(20rem, 85vw);
+  border-radius: 5px;
+  background: var(--nav);
+  color: var(--nav-text);
+  font-weight: 600;
+  overflow-wrap: anywhere;
 }

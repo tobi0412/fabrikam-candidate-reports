@@ -4,7 +4,7 @@ Give a Manager control over the fields in a mapping draft. Build on the existing
 
 ## Manager workflow
 
-- **Add field** starts from an eligible Word location in the saved document. Show its nearby label, the field name, what to extract, its source (CV, Position job title or hiring company), and **Belongs to section**. Offer “Once per candidate” and the existing named repeat sections with their nesting visible.
+- **Add field** starts from an eligible Word location in the saved document. Show its nearby label, the field name, what to extract, its source (CV, Position job title or hiring company), and **Belongs to section**. Offer “Once in the report” and the existing named repeat sections with their nesting visible.
 - **Edit field** lets the Manager change those details while keeping its internal ID stable. For a wrong-section blocker, offer locations in the intended destination section even if the current section has zero choices. Save the section and location together. Explain when no eligible location exists.
 - **Remove field** shows exactly what will appear at that location in the finished report. Preserve authored wording and formatting. Never silently release a required candidate-name or source-bound sample safeguard. Explain how to resolve a blocked removal.
 - Save edits to a revisioned draft and refresh its blockers. To edit a confirmed or active version, create a separate draft from its saved source and mapping. Confirmation and activation stay explicit. Queued jobs keep their version snapshot. Field edits and previews make zero model calls.
@@ -12,6 +12,8 @@ Give a Manager control over the fields in a mapping draft. Build on the existing
 ## Interface
 
 Use the supplied `frontend-design` skill. Design for a recruiting Manager comparing a Word label with its meaning and repeat section. Keep the field and its Word context visible together, reuse the portal typography and controls, and show exactly where a moved field landed. Before coding, compare two compact layouts against the existing page. Review the rendered editor at desktop and phone widths, including keyboard focus, error recovery and removal confirmation.
+
+The Word mapping is a section outline. Use the **+** beside a section to add a field there, the pencil to edit a field, and **×** to review its removal. Drag a field by its grip to move it between sections. Selecting the grip opens the same move action for keyboard and touch users. A drop saves immediately when the destination offers one eligible location. Multiple locations open a picker, and an unavailable location leaves the saved draft intact.
 
 ## Verification
 
