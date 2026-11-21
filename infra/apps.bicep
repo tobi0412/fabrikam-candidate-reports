@@ -2,6 +2,9 @@ targetScope = 'resourceGroup'
 
 param location string = resourceGroup().location
 param environmentName string
+param entraClientId string
+@secure()
+param entraClientSecret string
 param portalName string
 param workerName string
 param webImage string
@@ -20,8 +23,18 @@ param databaseUrl string
 @secure()
 param modelApiKey string
 
-resource environment 'Microsoft.App/managedEnvironments@2025-01-01' existing = {
+resource appEnvironment 'Microsoft.App/managedEnvironments@2025-01-01' existing = {
   name: environmentName
+}
+
+var issuer = uri(environment().authentication.loginEndpoint, '/${tenant().tenantId}/v2.0')
+module authCheck 'portal-auth-ready.bicep' = if (!bootstrap) {
+  name: 'verify-portal-auth'
+  params: {
+    portalName: portalName
+    clientId: entraClientId
+    issuer: issuer
+  }
 }
 
 var pullIdentity = {
@@ -42,6 +55,10 @@ var databaseEnv = {
   name: 'DATABASE_URL'
   secretRef: 'database-url'
 }
+var authMode = {
+  name: 'PORTAL_AUTH_MODE'
+  value: 'entra'
+}
 var idleCommand = ['sleep']
 var idleArgs = ['infinity']
 
@@ -50,16 +67,16 @@ resource portal 'Microsoft.App/containerApps@2025-01-01' = {
   location: location
   identity: pullIdentity
   properties: {
-    environmentId: environment.id
+    environmentId: appEnvironment.id
     workloadProfileName: 'Consumption'
     configuration: {
       activeRevisionsMode: 'Single'
-      ingress: bootstrap ? null : {
-        external: true
+      ingress: (bootstrap || authCheck!.outputs.ready) ? {
+        external: !bootstrap
         allowInsecure: false
         targetPort: 3000
         transport: 'auto'
-      }
+      } : null
       registries: [registry]
       identitySettings: [
         {
@@ -67,7 +84,13 @@ resource portal 'Microsoft.App/containerApps@2025-01-01' = {
           lifecycle: 'None'
         }
       ]
-      secrets: [databaseSecret]
+      secrets: [
+        databaseSecret
+        {
+          name: 'entra-login-secret'
+          value: entraClientSecret
+        }
+      ]
     }
     template: {
       scale: {
@@ -78,9 +101,8 @@ resource portal 'Microsoft.App/containerApps@2025-01-01' = {
         {
           name: 'web'
           image: webImage
-          command: bootstrap ? idleCommand : null
-          args: bootstrap ? idleArgs : null
           env: [
+            authMode
             {
               name: 'API_UPSTREAM'
               value: 'http://127.0.0.1:8000'
@@ -94,28 +116,22 @@ resource portal 'Microsoft.App/containerApps@2025-01-01' = {
         {
           name: 'api'
           image: backendImage
-          command: bootstrap ? idleCommand : null
-          args: bootstrap ? idleArgs : null
+          command: bootstrap ? idleCommand : ['uvicorn']
+          args: bootstrap ? idleArgs : ['fabrikam.api.app:app', '--host', '127.0.0.1', '--port', '8000', '--no-access-log']
           env: [
+            authMode
+            {
+              name: 'PORTAL_ENTRA_TENANT_ID'
+              value: tenant().tenantId
+            }
             databaseEnv
             {
               name: 'PORTAL_ORIGIN'
-              value: 'https://${portalName}.${environment.properties.defaultDomain}'
+              value: 'https://${portalName}.${appEnvironment.properties.defaultDomain}'
             }
             {
               name: 'PORTAL_SECURE_COOKIE'
               value: '1'
-            }
-          ]
-          probes: bootstrap ? [] : [
-            {
-              type: 'Readiness'
-              tcpSocket: {
-                port: 8000
-              }
-              periodSeconds: 5
-              timeoutSeconds: 2
-              failureThreshold: 24
             }
           ]
           resources: {
@@ -128,12 +144,38 @@ resource portal 'Microsoft.App/containerApps@2025-01-01' = {
   }
 }
 
+resource portalAuth 'Microsoft.App/containerApps/authConfigs@2025-01-01' = {
+  parent: portal
+  name: 'current'
+  properties: {
+    platform: {
+      enabled: true
+    }
+    globalValidation: {
+      unauthenticatedClientAction: 'RedirectToLoginPage'
+    }
+    identityProviders: {
+      azureActiveDirectory: {
+        enabled: true
+        registration: {
+          clientId: entraClientId
+          clientSecretSettingName: 'entra-login-secret'
+          openIdIssuer: issuer
+        }
+        validation: {
+          allowedAudiences: [entraClientId]
+        }
+      }
+    }
+  }
+}
+
 resource worker 'Microsoft.App/containerApps@2025-01-01' = {
   name: workerName
   location: location
   identity: pullIdentity
   properties: {
-    environmentId: environment.id
+    environmentId: appEnvironment.id
     workloadProfileName: 'Consumption'
     configuration: {
       activeRevisionsMode: 'Single'
@@ -162,10 +204,9 @@ resource worker 'Microsoft.App/containerApps@2025-01-01' = {
         {
           name: 'worker'
           image: backendImage
-          command: bootstrap ? idleCommand : ['python']
-          args: bootstrap ? idleArgs : [
-            '-m'
-            'fabrikam.worker'
+          command: ['/bin/sh', '-c']
+          args: [
+            bootstrap ? 'exec sleep infinity' : 'if [ "$AZURE_OPENAI_API_KEY" = pending-operator-configuration ]; then exec sleep infinity; fi; exec python -m fabrikam.worker'
           ]
           env: [
             databaseEnv
@@ -192,4 +233,4 @@ resource worker 'Microsoft.App/containerApps@2025-01-01' = {
   }
 }
 
-output portalOrigin string = bootstrap ? '' : 'https://${portalName}.${environment.properties.defaultDomain}'
+output portalOrigin string = bootstrap ? '' : 'https://${portalName}.${appEnvironment.properties.defaultDomain}'

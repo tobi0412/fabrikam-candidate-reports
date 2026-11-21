@@ -13,3 +13,6 @@ param modelDeployment = readEnvironmentVariable('AZURE_OPENAI_DEPLOYMENT')
 param bootstrap = bool(readEnvironmentVariable('BOOTSTRAP', 'false'))
 param databaseUrl = readEnvironmentVariable('DATABASE_URL')
 param modelApiKey = readEnvironmentVariable('AZURE_OPENAI_API_KEY')
+
+param entraClientId = readEnvironmentVariable('PORTAL_ENTRA_CLIENT_ID')
+param entraClientSecret = readEnvironmentVariable('PORTAL_ENTRA_CLIENT_SECRET')
