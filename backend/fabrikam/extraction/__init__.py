@@ -29,6 +29,8 @@ and other material. Use the original PDF page numbers. Mark text regions with ki
 inclusive one-based line ranges. Mark image
 regions with kind image and [left, top, right, bottom] fractions of the full page from its
 top-left origin. Use [0, 0, 1, 1] for a wholly CV image.
+For every region and citation, select an available original PDF page ID of the matching kind.
+Use the ID on each image's label even when it is the only attachment.
 Check every requested field description at its scope against the entire CV. Look for explicit
 facts in running text and standalone lines as well as under section headings. Include each
 supported field even if most other fields are absent. Copy just the requested value verbatim,
@@ -124,10 +126,13 @@ async def extract_cv(
     async def extract(
         input_text: str, images: tuple[ModelImage, ...] = ()
     ) -> ExtractionResult:
+        text_ids = dumps(list(pages.text), separators=(",", ":"))
+        image_ids = dumps([image.page for image in images], separators=(",", ":"))
+        source_ids = f"Available original PDF page IDs by kind: text={text_ids} image={image_ids}"
         response = await executor.execute(
             ModelRequest(
                 purpose="cv_extraction",
-                system_prompt=prompt,
+                system_prompt=f"{prompt}\n{source_ids}",
                 input_text=input_text,
                 images=images,
                 response_schema=schema,

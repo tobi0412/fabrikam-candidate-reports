@@ -196,7 +196,11 @@ async def test_mapping_keys_are_listed_by_scope_on_both_mixed_document_calls() -
     assert result.is_cv is True
     assert result.root.fields["person"] is not None
     text_call, image_call = provider.requests
-    assert text_call.system_prompt == image_call.system_prompt
+    text_prompt, text_pages = text_call.system_prompt.rsplit("\n", 1)
+    image_prompt, image_pages = image_call.system_prompt.rsplit("\n", 1)
+    assert text_prompt == image_prompt
+    assert text_pages == "Available original PDF page IDs by kind: text=[1] image=[]"
+    assert image_pages == "Available original PDF page IDs by kind: text=[1] image=[2]"
     assert (
         '$.root {"fields":{"person":null},"groups":{"engagements":[]}}'
         in image_call.system_prompt
