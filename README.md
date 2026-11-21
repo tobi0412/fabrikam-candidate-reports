@@ -8,7 +8,7 @@ The application runs locally. The hosted demo is planned. The product specificat
 
 ## Reporting workflow
 
-1. A Manager uploads Fabrikam’s Word template, reviews how the system interpreted it, and resolves supported field ambiguities in the portal before confirming and activating the version.
+1. A Manager uploads Fabrikam’s Word template. On the Templates page they can retry eligible failed analyses using the saved upload, correct field locations, and preview a Word report with sample values. Confirmation and activation are separate actions.
 2. A Consultant creates a Position with its job title and hiring company, then uploads the candidate PDFs.
 3. Each accepted PDF has its own progress. The worker prepares a report from a CV or asks for a replacement if the document cannot be verified as a CV. The Consultant downloads the editable report and finishes it in Word.
 4. The Consultant can upload a revised CV on the same Candidate, then select **Generate again**. The most recent successful report remains downloadable through a pending or failed rerun.

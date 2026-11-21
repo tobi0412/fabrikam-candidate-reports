@@ -78,6 +78,7 @@ class Field(ContractModel):
 	source: Annotated[CVSource | PositionSource, PydanticField(discriminator="kind")]
 	target: FieldTarget | None
 	removable_block: BlockTarget | None
+	required_target: FieldTarget | None = None
 
 class RepeatGroup(ContractModel):
 	id: str
@@ -116,6 +117,8 @@ class MappingReview(ContractModel):
 	issues: tuple[MappingIssue, ...]
 
 async def analyze_template(docx_bytes: bytes, *, executor: ModelExecutor) -> MappingReview: ...
+def editable_targets(docx_bytes: bytes, review: MappingReview) -> tuple[EditableFieldTargets, ...]: ...
+def render_mapping_preview(docx_bytes: bytes, review: MappingReview) -> bytes: ...
 def select_mapping_target(
 	docx_bytes: bytes, review: MappingReview, *, field_id: str, choice_id: str
 ) -> MappingReview: ...
@@ -155,9 +158,12 @@ Quoted literals and IDs are case-sensitive.
   label. That sample requires a unique root CV name target. The model
   classifies other samples as fields or fixed wording. Unclassified or
   unsupported samples block approval.
-  The review tells the Manager where to add an explicit placeholder before
-  uploading the template again. Templates without explicit slots use the
-  Word inventory to resolve model-proposed spans.
+  The Manager can correct a field using eligible locations in the saved
+  document. A field tied to an exact source location retains its
+  `required_target` through correction and final validation. When the
+  document has no supported location, the review directs the Manager to
+  edit the source in Word. Templates without explicit slots use the Word
+  inventory to resolve model-proposed spans.
 - A field target sits within the nearest owning item and outside its child
   groups. Sibling group blocks are disjoint. A nested group belongs entirely
   to its parent prototype. An optional removable block contains the field's
@@ -186,8 +192,9 @@ Quoted literals and IDs are case-sensitive.
   report the blocking issue and its location when known. A CV field with
   no removable block has a `no_removable_block` warning. Its missing-value
   rule clears a text target or leaves an insertion target empty. The line
-  stays in place. Issues other than `ambiguous_target` have empty choice
-  arrays. Include choices in document order.
+  stays in place. A review can offer choices for unresolved field
+  blockers, including duplicate assignments. Return eligible locations
+  in document order and exclude protected regions.
 - Selection is pure with respect to persistence and uses the current
   review. A choice ID is opaque and belongs to one field in that review.
   The engine raises `InvalidMappingChoice` for an unoffered choice. It
@@ -545,28 +552,30 @@ activation route identifies a version. Other template item routes
 identify a proposal. The last column lists route-specific errors in
 addition to the common status rules below.
 
-| Method and path                      | Access      | Request                    | Success                                | Route-specific errors                                                                          |
-| ------------------------------------ | ----------- | -------------------------- | -------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `POST /session`                      | Credentials | JSON `SignIn`              | `200 Session` and cookie               | `401 invalid_credentials`                                                                      |
-| `GET /session`                       | Both        | Empty                      | `200 Session`                          |                                                                                                |
-| `DELETE /session`                    | Both        | Empty                      | `204` and cleared cookie               |                                                                                                |
-| `GET /positions`                     | Both        | Empty                      | `200 {"positions": PositionSummary[]}` |                                                                                                |
-| `POST /positions`                    | Both        | JSON `PositionValues`, key | `201 PositionSummary`                  |                                                                                                |
-| `GET /positions/{id}`                | Both        | Empty                      | `200 PositionDetail`                   |                                                                                                |
-| `POST /positions/{id}/candidates`    | Both        | Multipart `files`, key     | `201 BatchResult`                      | `409 no_active_template`, `422 invalid_batch`                                                  |
-| `GET /candidates/{id}`               | Both        | Empty                      | `200 CandidateStatus`                  |                                                                                                |
-| `POST /candidates/{id}/cv-revisions` | Both        | Multipart `file`, key      | `201 RevisionCreated`                  | `413 file_too_large`, `422 invalid_pdf`                                                        |
-| `POST /candidates/{id}/generations`  | Both        | Empty, key                 | `202 GenerationQueued`                 | `409 no_active_template` if an effective version is unavailable                                |
-| `GET /candidates/{id}/report`        | Both        | Empty                      | `200` DOCX attachment                  | `404 report_not_available`                                                                     |
-| `GET /templates`                     | Manager     | Empty                      | `200 TemplateList`                     |                                                                                                |
-| `POST /templates`                    | Manager     | Multipart `file`, key      | `202 TemplateProposal`                 | `413 file_too_large`, `422 invalid_docx`                                                       |
-| `GET /templates/{id}`                | Manager     | Empty                      | `200 TemplateProposal`                 |                                                                                                |
-| `PATCH /templates/{id}/mapping`      | Manager     | JSON `MappingSelection`    | `200 TemplateProposal`                 | `409 template_not_reviewable`, `409 template_proposal_changed`, `422 invalid_mapping_choice`   |
-| `POST /templates/{id}/confirm`       | Manager     | JSON `ConfirmTemplate`     | `200 TemplateVersion`                  | `409 template_not_reviewable`, `409 template_proposal_changed`, `409 template_mapping_blocked` |
-| `POST /templates/{id}/activate`      | Manager     | Empty                      | `200 TemplateVersion`                  |                                                                                                |
-| `POST /templates/{id}/cancel`        | Manager     | Empty                      | `204`                                  | `409 template_already_confirmed`                                                               |
-| `DELETE /positions/{id}`             | Manager     | Empty                      | `204`                                  |                                                                                                |
-| `DELETE /candidates/{id}`            | Manager     | Empty                      | `204`                                  |                                                                                                |
+| Method and path                       | Access      | Request                    | Success                                | Route-specific errors                                                                          |
+| ------------------------------------- | ----------- | -------------------------- | -------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `POST /session`                       | Credentials | JSON `SignIn`              | `200 Session` and cookie               | `401 invalid_credentials`                                                                      |
+| `GET /session`                        | Both        | Empty                      | `200 Session`                          |                                                                                                |
+| `DELETE /session`                     | Both        | Empty                      | `204` and cleared cookie               |                                                                                                |
+| `GET /positions`                      | Both        | Empty                      | `200 {"positions": PositionSummary[]}` |                                                                                                |
+| `POST /positions`                     | Both        | JSON `PositionValues`, key | `201 PositionSummary`                  |                                                                                                |
+| `GET /positions/{id}`                 | Both        | Empty                      | `200 PositionDetail`                   |                                                                                                |
+| `POST /positions/{id}/candidates`     | Both        | Multipart `files`, key     | `201 BatchResult`                      | `409 no_active_template`, `422 invalid_batch`                                                  |
+| `GET /candidates/{id}`                | Both        | Empty                      | `200 CandidateStatus`                  |                                                                                                |
+| `POST /candidates/{id}/cv-revisions`  | Both        | Multipart `file`, key      | `201 RevisionCreated`                  | `413 file_too_large`, `422 invalid_pdf`                                                        |
+| `POST /candidates/{id}/generations`   | Both        | Empty, key                 | `202 GenerationQueued`                 | `409 no_active_template` if an effective version is unavailable                                |
+| `GET /candidates/{id}/report`         | Both        | Empty                      | `200` DOCX attachment                  | `404 report_not_available`                                                                     |
+| `GET /templates`                      | Manager     | Empty                      | `200 TemplateList`                     |                                                                                                |
+| `POST /templates`                     | Manager     | Multipart `file`, key      | `202 TemplateProposal`                 | `413 file_too_large`, `422 invalid_docx`                                                       |
+| `GET /templates/{id}`                 | Manager     | Empty                      | `200 TemplateProposal`                 |                                                                                                |
+| `POST /templates/{id}/retry-analysis` | Manager     | JSON `TemplateRevision`    | `202 TemplateProposal`                 | `409 template_proposal_changed`, `409 template_analysis_not_retryable`                         |
+| `POST /templates/{id}/preview`        | Manager     | JSON `TemplateRevision`    | `200` DOCX attachment                  | `409 template_not_reviewable`, `409 template_proposal_changed`, `409 template_mapping_blocked` |
+| `PATCH /templates/{id}/mapping`       | Manager     | JSON `MappingSelection`    | `200 TemplateProposal`                 | `409 template_not_reviewable`, `409 template_proposal_changed`, `422 invalid_mapping_choice`   |
+| `POST /templates/{id}/confirm`        | Manager     | JSON `ConfirmTemplate`     | `200 TemplateVersion`                  | `409 template_not_reviewable`, `409 template_proposal_changed`, `409 template_mapping_blocked` |
+| `POST /templates/{id}/activate`       | Manager     | Empty                      | `200 TemplateVersion`                  |                                                                                                |
+| `POST /templates/{id}/cancel`         | Manager     | Empty                      | `204`                                  | `409 template_already_confirmed`                                                               |
+| `DELETE /positions/{id}`              | Manager     | Empty                      | `204`                                  |                                                                                                |
+| `DELETE /candidates/{id}`             | Manager     | Empty                      | `204`                                  |                                                                                                |
 
 ### Common HTTP rules
 
@@ -806,7 +815,7 @@ or cancellation.
 | Field                           | Type and meaning                                                                                          |
 | ------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `proposal_id`, `filename`       | Strings. ID and normalized upload name.                                                                   |
-| `revision`                      | Integer. Starts at 0. Increments on initial review publication and each saved selection.                  |
+| `revision`                      | Integer. Starts at 0. Increments on recovery enqueue, review publication and each saved selection.        |
 | `analysis_job_id`               | String. The original analysis job.                                                                        |
 | `analysis_state`                | `JobState \| null`. Null when cancellation stopped it before a terminal outcome.                          |
 | `next_attempt_at`, `error_code` | `timestamp \| null` and `AnalysisErrorCode \| null`. Set only in `retry_wait` and `failed`, respectively. |
@@ -814,6 +823,8 @@ or cancellation.
 | `confirmed_version_id`          | String or null. Set on confirmation.                                                                      |
 | `mapping`                       | `MappingSummary \| null`. Present for reviewable and confirmed proposals.                                 |
 | `issues`                        | `ReviewIssue[]`. Empty if there is no mapping.                                                            |
+| `editable_targets`              | Array of field IDs with eligible `ReviewChoice[]` entries for the current draft.                          |
+| `can_retry_analysis`            | Boolean. An eligible failed analysis can retry using the stored source.                                   |
 
 The Word engine supplies a display projection from the saved package.
 `MappingSummary` has `fields: ReviewField[]`, `groups: ReviewGroup[]`,
@@ -832,14 +843,25 @@ A `ReviewIssue` has `code: MappingIssueCode`, `message: string`,
 `severity: "warning" | "blocking"`, nullable string
 `field_id`, `group_id`, and `location`, and
 `choices: ReviewChoice[]`. Each `ReviewChoice` has
-`id: string` and `context: string`. Only `ambiguous_target` has
-choices. Use the word engine's validated IDs and plain-text descriptions.
+`id: string` and `context: string`. A blocking issue for an editable
+field can include the same eligible choices shown in `editable_targets`.
+Use the Word engine's validated IDs and plain-text descriptions.
 
 - **Upload and poll.** Upload creates a pending proposal and queued
   analysis job. It returns revision 0, `mapping: null`, and
-  `issues: []`. Publishing a current analysis result sets revision 1
-  and `reviewable` even if issues remain. Failed analysis stays pending
-  with a failed job and can be canceled.
+  `issues: []`. Publishing the initial review advances revision 0 to 1
+  and sets `reviewable` even if issues remain. An invalid model assignment
+  can receive one semantic repair. A genuine ambiguity can go directly to
+  review. Manual corrections run the Word validator without a model call.
+- **Retry.** Submit `{expected_revision}` for an eligible failed proposal.
+  Requeue its existing job with the saved Word source and increment the
+  proposal revision. Repeating the request while this recovery is in
+  flight returns its current status. Publishing the new draft advances
+  the revision again.
+- **Preview.** Submit `{expected_revision}` for a reviewable draft with
+  zero blockers. Render synthetic values through the production Word engine
+  and return `Fabrikam_Template_Preview.docx`. The preview creates no
+  Candidate, report artifact or template version.
 - **Select.** `MappingSelection` has `expected_revision: int`,
   `field_id: string`, and `choice_id: string`. Require a nonnegative
   revision. Require a reviewable proposal, then check the revision and
