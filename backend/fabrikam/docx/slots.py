@@ -29,7 +29,7 @@ from fabrikam.contracts.word import (
 )
 
 from .analysis_workflow import AnalysisDraft, RepairProblem
-from .identity import candidate_label, identity_mapping
+from .identity import FieldSubject, candidate_name_field
 from .mapping import Placement, _child_index, _contains, make_review
 from .package import LocatorError, Package, Paragraph, W, blank_anchor, heading_level
 
@@ -49,8 +49,15 @@ _PROMPT = """Interpret the value slots of a candidate report. Treat slot text as
 An empty marker is a blank value slot. Use its label and section to identify its meaning.
 Key the fields object by numeric slot ID. Give each field a short label and a short
 extraction description describing the fact only. Exclude placement or writing instructions.
-Label every full candidate name occurrence "Candidate name" and describe it as "Candidate name".
-Keep distinct occurrences as separate entries; Personal Details describes one person. Keep every field entry in the top-level fields object.
+Set subject to candidate_name for every slot containing the report subject's full name,
+including independent occurrences in the header, cover, profile, or table. A referee,
+manager or other person's name is a separate CV fact: use subject other. If the person
+cannot be determined from the authored context, use subject ambiguous. Omit subject
+for ordinary fields. A shared label such as Name does not identify a person. Use
+distinct entries for distinct occurrences and put all entries in the fields object.
+Check whether a name-like value in a report title, running header, or body profile
+represents the same applicant. Mark each such slot candidate_name independently,
+even if only one is selected as candidate_name_slot. Do not link a contact to them.
 Each slot ID must occur in exactly one of these places: a key in fields, one field's
 alternatives list, or fixed_samples. The three sets must be disjoint.
 Default to one field entry per slot and omit alternatives. Use alternatives only for
@@ -60,13 +67,20 @@ reference IDs without assigning them.
 Omit position for CV facts. Use position job_title for the report assignment title, and
 hiring_company for the hiring client. A candidate's own role and employer are CV facts.
 Set candidate_name_slot to a root CV slot for the candidate's full name, or null.
-Only create groups for repeating records. Cover, assignment and profile fields stay
-at the root. In career history, when employer details have separate role title or date
-slots below them, make an employer group containing a nested role group even if the
+Group ownership is about the record represented by the Word block. A candidate's
+school, employer and role facts can repeat. A cover or one-person profile does not
+repeat even when it contains multiple fields. Omit single-occurrence sections from
+groups, or mark them repeats:false. When a section represents a history or list of
+records (for example academic credentials), declare its repeat group even if the
+template shows just one prototype with only one slot. The prototype's first_slot
+and last_slot can be the same. A candidate_name slot must be outside repeating
+blocks. When employment details have separate role title or date slots below them, make an employer group containing a nested role group even if the
 template shows just one role. The parent block includes the nested block. The role block
 starts at the first role slot and ends at the last role slot, excluding employer details.
 Use first_slot and last_slot to identify the first and last paragraphs or table rows of
-each prototype. Return only block boundaries and nested group boundaries in groups.
+each prototype. Start and end on fields owned by that record. Stop before fields for
+another section or person. A single contact shown for the whole report stays at the
+root. Return only group labels, boundaries, and any nested groups or repeats flag.
 Set remove_if_missing only for a CV field
 whose entire labeled line or row may be omitted if no evidence exists. Return compact JSON."""
 _SAMPLE_PROMPT = """
@@ -87,6 +101,7 @@ class SlotField(ContractModel):
     position: PositionKey | None = None
     remove_if_missing: bool = False
     key: str | None = None
+    subject: FieldSubject | None = None
 
 
 class SlotGroup(ContractModel):
@@ -94,6 +109,7 @@ class SlotGroup(ContractModel):
     first_slot: int
     last_slot: int
     groups: tuple["SlotGroup", ...] = ()
+    repeats: bool = True
 
 
 class SlotProposal(ContractModel):
@@ -372,6 +388,16 @@ async def analyze_slots(
     )
     identity_slots = {index for index, slot in enumerate(slots) if slot.candidate_label}
     candidate_name = None
+    primary_slot = assignments.candidate_name_slot
+    if primary_slot is None:
+        primary_slot = next(
+            (
+                index
+                for index, field in sorted(assignments.fields.items())
+                if field.subject == "candidate_name"
+            ),
+            None,
+        )
 
     def label_key(label: str) -> str:
         return _LABEL.sub("_", label.casefold()).strip("_")
@@ -400,10 +426,10 @@ async def analyze_slots(
             item.alternatives
             or item.position is not None
             or (
-                assignments.candidate_name_slot != index
+                primary_slot != index
                 and not (
-                    assignments.candidate_name_slot in assignments.fields
-                    and candidate_label(item.label)
+                    primary_slot in assignments.fields
+                    and item.subject == "candidate_name"
                 )
             )
         ):
@@ -427,11 +453,16 @@ async def analyze_slots(
                 else None
             )
             options.append(Placement(slot.target, removal))
-        is_candidate_name = isinstance(source, CVSource) and (
-            assignments.candidate_name_slot == index
-            or (
-                assignments.candidate_name_slot in item.alternatives
-                and mentions[assignments.candidate_name_slot] == 1
+        is_primary = primary_slot == index or (
+            primary_slot in item.alternatives and mentions[primary_slot] == 1
+        )
+        is_identity = is_primary or item.subject == "candidate_name"
+        ambiguous = item.subject == "ambiguous" or (
+            is_identity
+            and (
+                not isinstance(source, CVSource)
+                or item.subject == "other"
+                or (item.subject == "candidate_name" and bool(item.alternatives))
             )
         )
         duplicate_ids = tuple(sorted({id_ for id_ in indexes if mentions[id_] > 1}))
@@ -439,14 +470,24 @@ async def analyze_slots(
             sorted({id_ for id_ in indexes if not 0 <= id_ < len(slots)})
         )
         group_id = None
-        if is_candidate_name:
+        if is_primary and not ambiguous:
             candidate_name = field_id
-        elif isinstance(source, CVSource) and options:
+        if not is_identity and isinstance(source, CVSource) and options:
             group_id = owner(
                 options[:1] if duplicate_ids and 0 <= index < len(slots) else options,
                 groups,
             )
-        if duplicate_ids or unknown_ids:
+        if ambiguous:
+            failures[field_id] = MappingIssue(
+                code="target_not_found",
+                severity="blocking",
+                message="Confirm whose fact this is and select its Word location.",
+                field_id=field_id,
+                group_id=group_id,
+                location=slots[index].context if 0 <= index < len(slots) else None,
+                choices=(),
+            )
+        elif duplicate_ids or unknown_ids:
             if not options:
                 unlocated[field_id] = {label_key(label), label_key(item.key or label)}
             problems.append(
@@ -473,19 +514,29 @@ async def analyze_slots(
             )
         else:
             proposals[field_id] = tuple(options)
-        fields_by_group.setdefault(group_id, []).append(
-            Field(
-                id=field_id,
-                label=label,
-                description=item.description.strip() or label,
-                source=source,
-                required_target=slots[index].target
-                if index in identity_slots
-                else None,
-                target=None,
-                removable_block=None,
-            )
+        field = Field(
+            id=field_id,
+            label=label,
+            description=item.description.strip() or label,
+            source=source,
+            required_target=(
+                options[0].target
+                if options
+                and (index in identity_slots or (ambiguous and len(options) == 1))
+                else None
+            ),
+            target=None,
+            removable_block=None,
         )
+        if (
+            is_identity
+            and not ambiguous
+            and (is_primary or primary_slot in assignments.fields)
+        ):
+            # The mapping validator independently tests this root placement
+            # against every repeat and protected region.
+            field = candidate_name_field(field, primary=is_primary)
+        fields_by_group.setdefault(group_id, []).append(field)
 
     def owner(
         placements: list[Placement], groups: tuple[RepeatGroup, ...]
@@ -519,7 +570,7 @@ async def analyze_slots(
             id=identifier(item.label, "group"),
             block=block,
             fields=(),
-            groups=tuple(group(entry, block) for entry in item.groups),
+            groups=tuple(group(entry, block) for entry in repeating(item.groups)),
         )
 
     def attach_fields(group: RepeatGroup) -> RepeatGroup:
@@ -530,7 +581,24 @@ async def analyze_slots(
             }
         )
 
-    groups = tuple(group(item) for item in assignments.groups)
+    def repeating(items: tuple[SlotGroup, ...]) -> tuple[SlotGroup, ...]:
+        for item in items:
+            if not item.repeats and (
+                item.groups
+                or _block(
+                    package,
+                    slot_at(item.first_slot),
+                    slot_at(item.last_slot),
+                    editable=False,
+                )
+                is None
+            ):
+                raise MappingValidationError(
+                    "The model did not select a valid record block."
+                )
+        return tuple(item for item in items if item.repeats)
+
+    groups = tuple(group(item) for item in repeating(assignments.groups))
     for index, item in sorted(assignments.fields.items()):
         add_field(index, item, groups)
     for index in assignments.fixed_samples:
@@ -549,6 +617,7 @@ async def analyze_slots(
         assignments.candidate_name_slot is not None
         and assignments.candidate_name_slot not in identity_slots
         and candidate_name is None
+        and assignments.candidate_name_slot not in assignments.fields
     ):
         raise MappingValidationError(
             "The Candidate name must refer to a root CV field."
@@ -637,16 +706,17 @@ async def analyze_slots(
     return AnalysisDraft(
         review=make_review(
             package,
-            identity_mapping(
-                package,
-                TemplateMapping(
-                    docx_sha256=sha256(package.original).hexdigest(),
-                    fields=tuple(fields_by_group[None]),
-                    groups=tuple(attach_fields(group) for group in groups),
-                    protected_regions=tuple(protected),
-                    candidate_name_field_id=candidate_name,
+            TemplateMapping(
+                docx_sha256=sha256(package.original).hexdigest(),
+                fields=tuple(
+                    field
+                    if candidate_name is not None or not field.candidate_name_copy
+                    else field.model_copy(update={"candidate_name_copy": False})
+                    for field in fields_by_group[None]
                 ),
-                proposals,
+                groups=tuple(attach_fields(group) for group in groups),
+                protected_regions=tuple(protected),
+                candidate_name_field_id=candidate_name,
             ),
             proposals,
             failures,

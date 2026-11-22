@@ -1,6 +1,7 @@
 """Map independently located candidate names to one CV fact."""
 
 import re
+from typing import Literal
 
 from fabrikam.contracts.word import CVSource, Field, RepeatGroup, TemplateMapping
 
@@ -26,6 +27,20 @@ def candidate_label(label: str) -> bool:
     return _NAME.fullmatch(_words(label)) is not None
 
 
+type FieldSubject = Literal["candidate_name", "other", "ambiguous"]
+
+
+def candidate_name_field(field: Field, *, primary: bool) -> Field:
+    return field.model_copy(
+        update={
+            "label": field.label if primary else "Candidate name",
+            "description": "Candidate name",
+            "candidate_name_copy": not primary,
+        }
+    )
+
+
+# Used by migration 006 for drafts from the older analysis contract.
 def identity_mapping(
     package: Package,
     mapping: TemplateMapping,

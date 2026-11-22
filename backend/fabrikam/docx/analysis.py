@@ -27,7 +27,7 @@ from fabrikam.contracts.word import (
 )
 
 from .analysis_workflow import AnalysisDraft, RepairProblem, run_analysis
-from .identity import identity_mapping
+from .identity import FieldSubject, candidate_name_field
 from .mapping import MappingCheck, Placement, _contains, make_review
 from .package import Element, Package, W, children
 from .slots import analyze_slots
@@ -46,8 +46,11 @@ are not fields. For repeated sample entries, describe one complete prototype per
 distinct repeat structure, including any nested roles. Give fields short descriptions.
 Use distinct stable lowercase snake_case field and group IDs. Set the Candidate name ID
 only to a root CV field for the Candidate's full name. Describe only the CV fact, without Word placement instructions.
-Map distinct required name locations separately with label and description "Candidate name".
-Personal Details describes one candidate even when the name also appears on the cover or header.
+Map distinct full-name occurrences separately. Set subject to candidate_name for a full
+name of the report subject, other for someone else's name, or ambiguous if the person
+cannot be determined. Omit subject for ordinary fields. A shared label such as Name is
+not evidence that the fields describe the same person. Group membership is about which
+record repeats. Keep singleton sections at the root regardless of their label.
 Identify fixed wording and protect the authored Comments section, including any prompt or
 blank paragraph. Fixed text spans can cover content before or after a target in the same
 paragraph. Keep Comments outside repeat blocks. Group career entries by employer with
@@ -74,6 +77,7 @@ class ProposedField(ContractModel):
     description: str
     source: CVSource | PositionSource = CVSource(kind="cv")
     candidates: tuple[ProposedTarget, ...] = ()
+    subject: FieldSubject | None = None
 
 
 class ProposedGroup(ContractModel):
@@ -199,6 +203,25 @@ async def _analyze_inventory(
     proposals: dict[str, tuple[Placement, ...]] = {}
     unknown_ids: dict[str, set[int]] = {}
     proposed_ids: dict[str, set[int]] = {}
+    ambiguous: set[str] = set()
+    primary = proposal.candidate_name_field_id
+    if primary is None:
+        primary = next(
+            (
+                field.id
+                for field in proposal.fields
+                if field.subject == "candidate_name"
+            ),
+            None,
+        )
+    blocked_primary = any(
+        field.id == primary
+        and (
+            field.subject in ("other", "ambiguous")
+            or not isinstance(field.source, CVSource)
+        )
+        for field in proposal.fields
+    )
 
     def path(location: int) -> ElementPath:
         if location not in paths:
@@ -213,7 +236,7 @@ async def _analyze_inventory(
         location, start, end = span
         return BlockTarget(kind="block", container=path(location), start=start, end=end)
 
-    def declare(field: ProposedField) -> Field:
+    def declare(field: ProposedField, *, repeated: bool = False) -> Field:
         placements = []
         for option in field.candidates:
             ids = {option.target[0]}
@@ -231,21 +254,44 @@ async def _analyze_inventory(
                     else None,
                 )
             )
-        proposals[field.id] = tuple(placements)
-        return Field(
+        identity = field.id == primary or field.subject == "candidate_name"
+        needs_review = field.subject == "ambiguous" or (
+            identity
+            and (
+                repeated
+                or field.subject == "other"
+                or not isinstance(field.source, CVSource)
+            )
+        )
+        if needs_review:
+            ambiguous.add(field.id)
+        else:
+            proposals[field.id] = tuple(placements)
+        declared = Field(
             id=field.id,
             label=field.label,
             description=field.description,
             source=field.source,
             target=None,
             removable_block=None,
+            required_target=placements[0].target
+            if needs_review and len(placements) == 1
+            else None,
         )
+        if (
+            identity
+            and primary is not None
+            and not needs_review
+            and not blocked_primary
+        ):
+            return candidate_name_field(declared, primary=field.id == primary)
+        return declared
 
     def declare_group(group: ProposedGroup) -> RepeatGroup:
         return RepeatGroup(
             id=group.id,
             block=block(group.block),
-            fields=tuple(declare(field) for field in group.fields),
+            fields=tuple(declare(field, repeated=True) for field in group.fields),
             groups=tuple(declare_group(child) for child in group.groups),
         )
 
@@ -269,9 +315,8 @@ async def _analyze_inventory(
         fields=tuple(declare(field) for field in proposal.fields),
         groups=tuple(declare_group(group) for group in proposal.groups),
         protected_regions=tuple(protected),
-        candidate_name_field_id=proposal.candidate_name_field_id,
+        candidate_name_field_id=None if blocked_primary else primary,
     )
-    mapping = identity_mapping(package, mapping, proposals)
     check = MappingCheck(package, mapping)
     failures = {
         field_id: MappingIssue(
@@ -284,13 +329,26 @@ async def _analyze_inventory(
             choices=(),
         )
         for field_id in unknown_ids
-        if not proposals[field_id]
+        if not proposals.get(field_id) and field_id not in ambiguous
     }
+    for field_id in ambiguous:
+        field, owner = check.fields[field_id]
+        failures[field_id] = MappingIssue(
+            code="target_not_found",
+            severity="blocking",
+            message="Confirm whose fact this is and select its Word location.",
+            field_id=field_id,
+            group_id=owner.id if owner else None,
+            location=check.context(field.required_target)
+            if field.required_target
+            else None,
+            choices=(),
+        )
     review = make_review(package, mapping, proposals, failures)
     problems = []
     for issue in review.issues:
         field_id = issue.field_id
-        if field_id is None or field_id not in proposed_ids:
+        if field_id is None or field_id not in proposed_ids or field_id in ambiguous:
             continue
         if issue.code == "target_not_found":
             code = (

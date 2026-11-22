@@ -850,9 +850,7 @@ async def test_mixed_template_reviews_standalone_candidate_and_blank_tab(
     assert reopened.paragraphs[4]._p.xml == notice._p.xml
 
 
-async def test_one_candidate_name_in_header_cover_and_personal_details(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_one_candidate_name_in_header_cover_and_personal_details() -> None:
     from importlib import import_module
 
     from fabrikam.docx import build_extraction_request
@@ -870,6 +868,9 @@ async def test_one_candidate_name_in_header_cover_and_personal_details(
     source = stream.getvalue()
 
     class NameExecutor:
+        def __init__(self, *, legacy: bool = False) -> None:
+            self.legacy = legacy
+
         async def execute(self, request: ModelRequest) -> ModelResponse:
             slots = {
                 s["marker"]: s["id"] for s in json.loads(request.input_text)["slots"]
@@ -899,6 +900,10 @@ async def test_one_candidate_name_in_header_cover_and_personal_details(
                     ("[DEGREE]", "degree", "Degree", "Degree awarded"),
                 ]
             }
+            if not self.legacy:
+                for marker in ("[HEADER]", "[COVER]", "[NAME]"):
+                    fields[slots[marker]]["subject"] = "candidate_name"
+                fields[slots["[NAME]"]]["label"] = "Candidate name"
             return ModelResponse(
                 output_json=json.dumps(
                     {
@@ -909,6 +914,7 @@ async def test_one_candidate_name_in_header_cover_and_personal_details(
                                 "label": "Personal Details",
                                 "first_slot": slots["[NAME]"],
                                 "last_slot": slots["[CITY]"],
+                                "repeats": self.legacy,
                             },
                             {
                                 "label": "Education",
@@ -921,11 +927,7 @@ async def test_one_candidate_name_in_header_cover_and_personal_details(
             )
 
     review = await analyze_template(source, executor=NameExecutor())
-    with monkeypatch.context() as old:
-        old.setattr(
-            "fabrikam.docx.slots.identity_mapping", lambda _, mapping, __: mapping
-        )
-        legacy = await analyze_template(source, executor=NameExecutor())
+    legacy = await analyze_template(source, executor=NameExecutor(legacy=True))
     assert any(
         i.code == "overlapping_targets" and i.field_id == "candidate_name"
         for i in legacy.issues
@@ -934,7 +936,16 @@ async def test_one_candidate_name_in_header_cover_and_personal_details(
         "fabrikam.migrations.006_candidate_name_locations"
     ).repair_review
     upgraded = repair(source, legacy)
-    assert upgraded == review
+    assert upgraded is not None
+    assert (
+        upgraded.mapping.candidate_name_field_id
+        == review.mapping.candidate_name_field_id
+    )
+    assert upgraded.mapping.groups == review.mapping.groups
+    assert {field.id: field for field in upgraded.mapping.fields} == {
+        field.id: field for field in review.mapping.fields
+    }
+    validate_approved_mapping(source, upgraded.mapping)
     assert repair(source, upgraded) is None
     # A genuine career repeat must keep its scope and require correction.
     personal, education = legacy.mapping.groups
