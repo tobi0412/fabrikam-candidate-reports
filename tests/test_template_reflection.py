@@ -27,8 +27,14 @@ def _source(*extra_paragraphs: str) -> bytes:
 
 
 class Reflector:
-    def __init__(self, *omissions: str, resolve: bool = False) -> None:
+    def __init__(
+        self,
+        *omissions: str,
+        resolve: bool = False,
+        span: tuple[int, int] | None = None,
+    ) -> None:
         self.omissions = iter(omissions)
+        self.span = span
         self.resolve = resolve
         self.calls: list[str] = []
 
@@ -50,15 +56,17 @@ class Reflector:
         self.calls.append("reflect")
         assert "omissions" in request.response_schema["properties"]
         records = json.loads(request.input_text)
+        assert all(record["length"] == len(record["text"]) for record in records)
         assert any(record["covered"] for record in records)
         omissions = []
         if (omission := next(self.omissions, None)) is not None:
             line = next(record for record in records if record["text"] == omission)
+            start, end = self.span or (0, len(omission))
             omissions.append(
                 {
                     "paragraph": line["id"],
-                    "start": 0,
-                    "end": len(omission),
+                    "start": start,
+                    "end": end,
                     "label": omission,
                     "description": "Hiring company",
                     "position": "hiring_company",
@@ -168,3 +176,23 @@ async def test_model_cannot_replace_fabrikam_branding() -> None:
     )
     with pytest.raises(MappingValidationError, match="protected Word content"):
         validate_approved_mapping(source, unsafe)
+
+
+async def test_reflection_trims_one_past_excerpt_end() -> None:
+    text = "Hiring café"
+    model = Reflector(text, resolve=True, span=(7, len(text) + 1))
+    source = _source(text)
+    review = await analyze_template(source, executor=model)
+    target = next(
+        field.target for field in review.mapping.fields if field.label == text
+    )
+    assert isinstance(target, TextTarget)
+    assert (target.start, target.end) == (7, len(text))
+    validate_approved_mapping(source, review.mapping)
+
+
+@pytest.mark.parametrize("span", [(0, 13), (11, 12), (-1, 12)])
+async def test_reflection_rejects_invalid_excerpt_spans(span: tuple[int, int]) -> None:
+    text = "Hiring café"
+    with pytest.raises(MappingValidationError, match="invalid Word span"):
+        await analyze_template(_source(text), executor=Reflector(text, span=span))
