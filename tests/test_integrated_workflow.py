@@ -1,13 +1,16 @@
 """Use the public routes and durable queue with only the model transport stubbed."""
 
 import json
+import re
 from typing import Literal
 
 import pymupdf
+import pytest
 from fabrikam.accounts import seed_account
 from fabrikam.api.app import create_app
 from fabrikam.contracts.model import ModelRequest, ModelResponse
 from fabrikam.database import connect, fetch
+from fabrikam.docx import slots
 from fabrikam.engines import default_pdf, default_word
 from fabrikam.worker.pipeline import Worker
 from fabrikam.worker.queue import Queue, worker_lease
@@ -21,6 +24,7 @@ from tests.fixtures.model_responses import (
 )
 from tests.fixtures.portal import Clock
 from tests.fixtures.template_analysis import template_analysis_response
+from tests.fixtures.x_columns import XColumnProvider, x_column_template
 from tests.test_portal import (
     AUTH,
     ORIGIN,
@@ -254,3 +258,109 @@ async def test_revised_template_download_traces_to_revision(database: str) -> No
         assert rendered_reports[0] == rendered_reports[1]
         lines = [line.strip() for line in rendered_reports[0].splitlines()]
         assert "Membership:" in lines and all("Location:" not in line for line in lines)
+
+
+async def test_legacy_x_column_recovers_in_new_draft_with_version_snapshots(
+    database: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for username, role in (("manager", "Manager"), ("consultant", "Consultant")):
+        await seed_account(database, username, USER_PASSWORD, role)
+    clock = Clock()
+    api = create_app(url=database, origin=ORIGIN, secure_cookie=True, clock=clock)
+    source = x_column_template()
+    async with (
+        api.router.lifespan_context(api),
+        AsyncClient(
+            transport=ASGITransport(app=api), base_url=ORIGIN + "/api/v1", headers=AUTH
+        ) as client,
+        worker_lease(database) as connection,
+    ):
+        assert connection is not None
+        worker = Worker(
+            Queue(connection, clock, clock.sleep, lambda: 0),
+            default_word(),
+            default_pdf(),
+            XColumnProvider(),
+        )
+        await sign_in(client, "manager")
+        # Reproduce the former scanner and confirmation behavior on the same source.
+        with monkeypatch.context() as legacy:
+            legacy.setattr(slots, "_X_COLUMN", re.compile(r"(?!)"))
+            original = await upload_template(client, "original-x", source)
+            assert await worker.run_once()
+            confirmed = await confirm(client, original, 1)
+        assert confirmed.status_code == 200
+        old = confirmed.json()["template_version_id"]
+        assert (await client.post(f"/templates/{old}/activate")).status_code == 200
+
+        await sign_in(client, "consultant")
+        pos = (await position(client))["position_id"]
+        uploaded = await batch(
+            client, pos, [file_part("files", "example.pdf", pdf_bytes())], "cv-x"
+        )
+        assert uploaded.status_code == 201
+        candidate_id = uploaded.json()["accepted"][0]["candidate_id"]
+        assert await worker.run_once()
+        initial = await download(client, candidate_id)
+        assert "XXXX\tLead Engineer" in report_text(initial)
+        assert (await client.post(f"/templates/{old}/draft")).status_code == 403
+
+        await sign_in(client, "manager")
+        response = await client.post(f"/templates/{old}/draft")
+        assert response.status_code == 201
+        draft = response.json()["proposal_id"]
+        assert response.json()["review_state"] == "pending"
+        assert await worker.run_once()
+        review = (await client.get(f"/templates/{draft}")).json()
+        preview = await client.post(
+            f"/templates/{draft}/preview",
+            json={"expected_revision": review["revision"]},
+        )
+        assert "Sample Role period\tSample Role" in report_text(preview)
+        confirmed = await confirm(client, draft, review["revision"])
+        assert confirmed.status_code == 200
+        new = confirmed.json()["template_version_id"]
+        assert new != old
+        assert (await client.get("/templates")).json()["active_version_id"] == old
+
+        await sign_in(client, "consultant")
+
+        async def queue_report(request_key: str) -> str:
+            queued = await client.post(
+                f"/candidates/{candidate_id}/generations",
+                headers={"idempotency-key": request_key},
+            )
+            assert queued.status_code == 202
+            return queued.json()["job_id"]
+
+        queued_old = await queue_report("old-x")
+        await sign_in(client, "manager")
+        assert (await client.post(f"/templates/{new}/activate")).status_code == 200
+        await sign_in(client, "consultant")
+        assert await worker.run_once()
+        assert "XXXX\tLead Engineer" in report_text(
+            await download(client, candidate_id)
+        )
+        queued_new = await queue_report("new-x")
+        assert await worker.run_once()
+        corrected = report_text(await download(client, candidate_id))
+        assert "Mar 2023–Present\tLead Engineer" in corrected
+        assert "[Retain this prompt]" in corrected
+        assert "XXXX" not in corrected
+
+        async with connect(database) as db:
+            records = await (
+                await db.execute(
+                    """SELECT j.id, j.version_id, a.docx FROM jobs j
+                       JOIN report_artifacts a ON a.job_id=j.id
+                       WHERE j.candidate_id=%s ORDER BY j.generation_number""",
+                    (candidate_id,),
+                )
+            ).fetchall()
+            assert [r["version_id"] for r in records] == [old, old, new]
+            assert records[0]["docx"] == initial.content
+            assert [r["id"] for r in records[1:]] == [queued_old, queued_new]
+            kept_source = await fetch(
+                db, "SELECT docx FROM template_proposals WHERE id=%s", (draft,)
+            )
+            assert kept_source is not None and kept_source["docx"] == source

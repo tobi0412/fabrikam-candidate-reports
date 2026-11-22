@@ -51,6 +51,7 @@ from fabrikam.docx.document_view import (
     DocumentViewError,
     render_document_view,
 )
+from fabrikam.docx.slots import has_unmapped_x_columns
 
 router = APIRouter()
 
@@ -531,17 +532,31 @@ async def draft_from_version(
             )
         draft_id = new_id()
         now = config.clock()
+        reanalyze = await run_in_threadpool(
+            has_unmapped_x_columns,
+            await source(connection, original["id"]),
+            mapping_review(original).mapping,
+        )
         await connection.execute(
             """
             INSERT INTO template_proposals (id, filename, docx, created_at, state, review, summary, editable_targets)
-            SELECT %s, filename, docx, %s, 'reviewable', review, summary, editable_targets
-            FROM template_proposals WHERE id = %s
+            SELECT %(id)s, filename, docx, %(now)s, %(state)s,
+                CASE WHEN NOT %(reanalyze)s THEN review END,
+                CASE WHEN NOT %(reanalyze)s THEN summary END,
+                CASE WHEN NOT %(reanalyze)s THEN editable_targets END
+            FROM template_proposals WHERE id = %(original)s
             """,
-            (draft_id, now, original["id"]),
+            {
+                "id": draft_id,
+                "now": now,
+                "state": "pending" if reanalyze else "reviewable",
+                "reanalyze": reanalyze,
+                "original": original["id"],
+            },
         )
         await connection.execute(
-            "INSERT INTO jobs (id, proposal_id, created_at, state) VALUES (%s, %s, %s, 'succeeded')",
-            (new_id(), draft_id, now),
+            "INSERT INTO jobs (id, proposal_id, created_at, state) VALUES (%s, %s, %s, %s)",
+            (new_id(), draft_id, now, "queued" if reanalyze else "succeeded"),
         )
         record = await proposal(connection, draft_id)
     await cache_legacy_review(config, connection, record)
@@ -612,6 +627,12 @@ async def confirm_template(
             raise mapping_blocked()
         docx = await source(connection, id)
         try:
+            if await run_in_threadpool(has_unmapped_x_columns, docx, review.mapping):
+                raise ApiError(
+                    409,
+                    "template_mapping_blocked",
+                    "Map or clear each tab-separated placeholder before confirming.",
+                )
             await run_in_threadpool(
                 config.word.validate_approved_mapping, docx, review.mapping
             )

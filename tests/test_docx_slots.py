@@ -991,3 +991,147 @@ async def test_one_candidate_name_in_header_cover_and_personal_details() -> None
     assert saved.sections[0].header.paragraphs[0].text == "Jo Example"
     assert {"Jo Example", "Name: Jo Example"} <= {p.text for p in saved.paragraphs}
     assert report.candidate_name == "Jo Example"
+
+
+async def test_recognizes_and_renders_the_x_tab_column_in_repeated_records() -> None:
+    doc = Document()
+    doc.add_heading("Courses", level=1)
+    course = doc.add_paragraph()
+    course.add_run("XX").bold = True
+    course.add_run("XX").italic = True
+    course.add_run("\t")
+    doc.add_heading("Projects", level=1)
+    project = doc.add_table(rows=1, cols=1).cell(0, 0).paragraphs[0]
+    project.add_run("XXXX\tExample title, (draft).")
+    doc.add_heading("Notes", level=1)
+    for literal in ("AXXXXZ", "XXXXAdjacent", "XX/XX/XXXX", "XXXX, followed by text"):
+        doc.add_paragraph(literal)
+    doc.add_heading("Comments", level=1)
+    doc.add_paragraph("XXXX\t[Retain this prompt]")
+    saved = BytesIO()
+    doc.save(saved)
+    source = saved.getvalue()
+
+    class TabExecutor:
+        async def execute(self, request: ModelRequest) -> ModelResponse:
+            slots = json.loads(request.input_text)["slots"]
+            assert [s["marker"] for s in slots] == [
+                "XXXX",
+                "",
+                "XXXX",
+                "Example title, (draft).",
+            ]
+            assert all(s["context"].startswith("Courses") for s in slots[:2])
+            assert "Example title, (draft)." in slots[2]["context"]
+            assert slots[3]["sample"]
+            return ModelResponse(
+                output_json=json.dumps(
+                    {
+                        "fields": {
+                            0: {"label": "Course year", "description": "Course year"},
+                            1: {"label": "Course title", "description": "Course title"},
+                            2: {
+                                "label": "Project dates",
+                                "description": "Project dates",
+                            },
+                            3: {
+                                "label": "Project title",
+                                "description": "Project title",
+                            },
+                        },
+                        "groups": [
+                            {"label": "Courses", "first_slot": 0, "last_slot": 1},
+                            {"label": "Projects", "first_slot": 2, "last_slot": 3},
+                        ],
+                    }
+                )
+            )
+
+    review = await analyze_template(source, executor=TabExecutor())
+    validate_approved_mapping(source, review.mapping)
+
+    def record(**values: str) -> ResultItem:
+        return ResultItem(
+            fields={
+                key: SupportedValue(
+                    value=value,
+                    evidence=(TextEvidence(kind="text", quote=value, page=1),),
+                )
+                for key, value in values.items()
+            },
+            groups={},
+        )
+
+    report = render_report(
+        source,
+        review.mapping,
+        PositionValues(job_title="Tester", hiring_company="Test"),
+        ExtractionResult(
+            is_cv=True,
+            root=ResultItem(
+                fields={},
+                groups={
+                    "courses": (
+                        record(course_year="2018", course_title="Drafting"),
+                        record(course_title="Site safety"),
+                    ),
+                    "projects": (
+                        record(project_dates="2020–2022", project_title="Civic works"),
+                        record(project_title="Station renewal"),
+                    ),
+                },
+            ),
+        ),
+    )
+    rendered = Document(BytesIO(report.docx_bytes))
+    assert [p.text for p in rendered.paragraphs] == [
+        "Courses",
+        "2018\tDrafting",
+        "\tSite safety",
+        "Projects",
+        "Notes",
+        "AXXXXZ",
+        "XXXXAdjacent",
+        "XX/XX/XXXX",
+        "XXXX, followed by text",
+        "Comments",
+        "XXXX\t[Retain this prompt]",
+    ]
+    assert rendered.paragraphs[1].runs[0].bold
+    assert [row.cells[0].text for row in rendered.tables[0].rows] == [
+        "2020–2022\tCivic works",
+        "\tStation renewal",
+    ]
+
+
+async def test_x_tab_column_is_not_covered_by_a_right_hand_alternative() -> None:
+    doc = Document()
+    doc.add_heading("Qualifications", level=1)
+    doc.add_paragraph("XXXX\tExample course")
+    saved = BytesIO()
+    doc.save(saved)
+
+    class MergedSlotExecutor:
+        async def execute(self, request: ModelRequest) -> ModelResponse:
+            slots = json.loads(request.input_text)["slots"]
+            date, course = (slot["id"] for slot in slots)
+            return ModelResponse(
+                output_json=json.dumps(
+                    {
+                        "fields": {
+                            course: {
+                                "label": "Course",
+                                "description": "Course title",
+                                "alternatives": [date],
+                            }
+                        }
+                    }
+                )
+            )
+
+    review = await analyze_template(saved.getvalue(), executor=MergedSlotExecutor())
+    assert any(issue.severity == "blocking" for issue in review.issues)
+    assert isinstance(review.mapping.fields[0].target, TextTarget)
+    assert review.mapping.fields[0].target.start == 4
+    with pytest.raises(MappingValidationError):
+        validate_approved_mapping(saved.getvalue(), review.mapping)

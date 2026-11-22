@@ -30,16 +30,26 @@ from fabrikam.contracts.word import (
 
 from .analysis_workflow import AnalysisDraft, RepairProblem
 from .identity import FieldSubject, candidate_name_field
-from .mapping import Placement, _child_index, _contains, make_review
+from .mapping import Placement, _child_index, _contains, _fields, make_review
 from .package import LocatorError, Package, Paragraph, W, blank_anchor, heading_level
 
 _MARKER = re.compile(r"\[[^\[\]\r\n]+\]|\{\{[^{}\r\n]+\}\}|_{3,}")
+_X_COLUMN = re.compile(r"^ *(XXXX) *\t")
 _LABEL = re.compile(r"[^a-z0-9]+")
 _LABELED_VALUE = re.compile(r"[^:\t\n]+[:\t][ \t]*(?P<value>\S[^\n]*)$")
 
 
+def _x_column(paragraph: Paragraph) -> TextTarget | None:
+    # Word tabs are absent from the text used for replacement offsets.
+    match = _X_COLUMN.match(paragraph.visible)
+    if match is None:
+        return None
+    start, end = match.span(1)
+    return TextTarget(kind="text", paragraph=paragraph.path, start=start, end=end)
+
+
 def is_marker(paragraph: Paragraph, target: TextTarget) -> bool:
-    return any(
+    return target == _x_column(paragraph) or any(
         match.span() == (target.start, target.end)
         for match in _MARKER.finditer(paragraph.text)
     )
@@ -92,6 +102,13 @@ and fixed_samples. Omit fixed_samples if there is no permanent boilerplate.
 Map each example name beneath a standalone Candidate label as a separate candidate name location
 with no alternatives. Designate one as candidate_name_slot.
 The review blocks approval for any slot left unclassified."""
+_X_COLUMN_PROMPT = """
+A leading XXXX followed by a Word tab is an independent value in the first column.
+Use the section and the neighboring value to infer the fact for that column, such as
+a year or period when the context supports it. Do not request the value to the right
+of the tab as part of the first field. Interpret the right-hand slot separately.
+Never use either slot as an alternative location. Leave an unclear slot unassigned
+so a Manager can interpret it. Never infer dates or other candidate facts from XXXX."""
 
 
 class SlotField(ContractModel):
@@ -128,7 +145,17 @@ class Slot:
     candidate_label: str | None = None
 
     @property
+    def x_column_line(self) -> bool:
+        return _X_COLUMN.match(self.paragraph.visible) is not None
+
+    @property
     def context(self) -> str:
+        if self.x_column_line:
+            return " / ".join(
+                text
+                for text in (self.paragraph.section, self.paragraph.visible)
+                if text
+            )
         return self.candidate_label or self.paragraph.context
 
     @property
@@ -202,34 +229,57 @@ def _scan(
     include_standalone_samples: bool = False,
 ) -> list[Slot]:
     slots: list[Slot] = []
-    samples: list[tuple[Paragraph, TextTarget, str | None]] = []
-    comments = [
+    samples: list[Slot] = []
+    protected_blocks = [
         item.region for item in protected if isinstance(item.region, BlockTarget)
     ]
+
+    def located(
+        paragraph: Paragraph,
+        target: FieldTarget,
+        *,
+        sample: bool = False,
+        candidate_label: str | None = None,
+    ) -> Slot:
+        try:
+            if isinstance(target, TextTarget):
+                package.text_target(target)
+            else:
+                package.insertion_target(target)
+        except LocatorError:
+            valid = False
+        else:
+            valid = True
+        return Slot(paragraph, target, valid, sample, candidate_label)
+
     for paragraph in package.paragraphs.values():
         if any(
             (index := _child_index(block.container, paragraph.path)) is not None
             and block.start <= index < block.end
-            for block in comments
+            for block in protected_blocks
         ):
             continue
+        if (x_column := _x_column(paragraph)) is not None:
+            slots.append(located(paragraph, x_column))
         if (anchor := blank_anchor(paragraph)) is not None:
-            blank = InsertionTarget(
-                kind="insert", paragraph=paragraph.path, anchor=anchor
+            slots.append(
+                located(
+                    paragraph,
+                    InsertionTarget(
+                        kind="insert", paragraph=paragraph.path, anchor=anchor
+                    ),
+                )
             )
-            try:
-                package.insertion_target(blank)
-            except LocatorError:
-                slots.append(Slot(paragraph, blank, False))
-            else:
-                slots.append(Slot(paragraph, blank, True))
         markers = list(_MARKER.finditer(paragraph.text))
         if (
             anchor is None
             and not markers
             and (sample := _sample_target(package, paragraph)) is not None
         ):
-            samples.append((paragraph, *sample))
+            target, candidate_label = sample
+            samples.append(
+                located(paragraph, target, sample=True, candidate_label=candidate_label)
+            )
         for match in markers:
             target = TextTarget(
                 kind="text",
@@ -237,30 +287,9 @@ def _scan(
                 start=match.start(),
                 end=match.end(),
             )
-            try:
-                package.text_target(target)
-            except LocatorError:
-                valid = False
-            else:
-                valid = True
-            slots.append(Slot(paragraph, target, valid))
+            slots.append(located(paragraph, target))
     if slots or include_standalone_samples:
-        for paragraph, target, candidate_label in samples:
-            try:
-                package.text_target(target)
-            except LocatorError:
-                valid = False
-            else:
-                valid = True
-            slots.append(
-                Slot(
-                    paragraph,
-                    target,
-                    valid,
-                    sample=True,
-                    candidate_label=candidate_label,
-                )
-            )
+        slots.extend(samples)
         # The model uses the displayed order to select repeat-block boundaries.
         slots.sort(
             key=lambda slot: (
@@ -269,6 +298,32 @@ def _scan(
             )
         )
     return slots
+
+
+def has_unmapped_x_columns(docx_bytes: bytes, mapping: TemplateMapping) -> bool:
+    """Check actual text targets. An optional whole-line removal covers no value."""
+    package = Package(docx_bytes)
+    coverage = (
+        *mapping.cleared_markers,
+        *(field.target for field, _ in _fields(mapping) if field.target is not None),
+        *(
+            item.region
+            for item in (*mapping.protected_regions, *package.comments_regions())
+        ),
+    )
+    return any(
+        not any(
+            _contains(region, marker)
+            if isinstance(region, BlockTarget)
+            else isinstance(region, TextTarget)
+            and region.paragraph == marker.paragraph
+            and region.start <= marker.start
+            and marker.end <= region.end
+            for region in coverage
+        )
+        for paragraph in package.paragraphs.values()
+        if (marker := _x_column(paragraph)) is not None
+    )
 
 
 def _block(
@@ -356,7 +411,12 @@ async def analyze_slots(
             ModelRequest(
                 purpose="template_analysis",
                 system_prompt=_PROMPT
-                + (_SAMPLE_PROMPT if any(slot.sample for slot in slots) else ""),
+                + (_SAMPLE_PROMPT if any(slot.sample for slot in slots) else "")
+                + (
+                    _X_COLUMN_PROMPT
+                    if any(slot.x_column_line for slot in slots)
+                    else ""
+                ),
                 input_text=json.dumps(
                     {"slots": source}, ensure_ascii=False, separators=(",", ":")
                 ),
@@ -381,10 +441,17 @@ async def analyze_slots(
     fields_by_group: dict[str | None, list[Field]] = {None: []}
     used_slots: set[int] = set()
     used_ids: set[str] = set()
+    independent = {i for i, slot in enumerate(slots) if slot.x_column_line}
+
+    def indexes_for(index: int, item: SlotField) -> tuple[int, ...]:
+        if index in independent:
+            return (index,)
+        return (index, *(i for i in item.alternatives if i not in independent))
+
     mentions = Counter(
         slot_id
         for index, item in assignments.fields.items()
-        for slot_id in (index, *item.alternatives)
+        for slot_id in indexes_for(index, item)
     )
     identity_slots = {index for index, slot in enumerate(slots) if slot.candidate_label}
     candidate_name = None
@@ -421,7 +488,7 @@ async def analyze_slots(
 
     def add_field(index: int, item: SlotField, groups: tuple[RepeatGroup, ...]) -> None:
         nonlocal candidate_name
-        indexes = (index, *item.alternatives)
+        indexes = indexes_for(index, item)
         if identity_slots.intersection(indexes) and (
             item.alternatives
             or item.position is not None
@@ -454,7 +521,7 @@ async def analyze_slots(
             )
             options.append(Placement(slot.target, removal))
         is_primary = primary_slot == index or (
-            primary_slot in item.alternatives and mentions[primary_slot] == 1
+            primary_slot in indexes[1:] and mentions[primary_slot] == 1
         )
         is_identity = is_primary or item.subject == "candidate_name"
         ambiguous = item.subject == "ambiguous" or (
@@ -611,7 +678,12 @@ async def analyze_slots(
             continue
         used_slots.add(index)
         protected.append(
-            ProtectedRegion(kind="fixed_text", region=_line(slot.paragraph))
+            ProtectedRegion(
+                kind="fixed_text",
+                region=slot.target
+                if slot.x_column_line and isinstance(slot.target, TextTarget)
+                else _line(slot.paragraph),
+            )
         )
     if (
         assignments.candidate_name_slot is not None
