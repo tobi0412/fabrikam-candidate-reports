@@ -73,6 +73,10 @@ class LiveExecutor:
         self._reservations: deque[tuple[float, int]] = deque()
         self._retry_at = 0.0
 
+    @property
+    def supports_tool_calls(self) -> bool:
+        return getattr(self.provider, "supports_tool_calls", False) is True
+
     async def _reserve(self, tokens: int) -> None:
         while True:
             now = self._clock()

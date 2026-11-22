@@ -561,3 +561,9 @@ Treat Fabrikam as the search firm preparing the report. Its name and branding, i
 During template reflection, trim an exclusive end offset exactly one Unicode character beyond the supplied excerpt to the excerpt boundary. The resulting selection must be nonempty and pass the usual Word target checks. Reject larger overruns.
 
 Give the reflection model the Unicode length of each excerpt and worked examples of selecting a value within a record, including when a caption and its value are in different records. Treat authored headings, labels and instructions as fixed wording.
+
+### Reflect on Word drafts with native tools
+
+On the tool-reflection branch, Azure template analysis uses native function calls after the initial mapping and its targeted repair. The worker owns the editable draft and the Word document used to validate it. Each call receives the current draft status and the results of its preceding actions. The model can inspect source excerpts, select offered field locations, locate a missed value by a unique exact quote, expand a repeat to include its child, or preserve a line shared by two fields. The Manager still reviews and confirms the resulting mapping. Edits apply to the draft used to generate reports. The uploaded Word file remains the source of truth for its text and layout.
+
+Use the existing worker token reservations and retry queue for every tool turn. Save the draft and tool cursor together after each completed turn so a rate-limited request can resume with its preceding edits. Finish already checkpointed legacy reflection batches through their existing workflow. Keep the structured-response workflow available for providers that only support JSON.

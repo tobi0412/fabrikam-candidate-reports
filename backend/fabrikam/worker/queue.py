@@ -352,6 +352,10 @@ class Executor:
     claim: Claim
     provider: ModelProvider
 
+    @property
+    def supports_tool_calls(self) -> bool:
+        return getattr(self.provider, "supports_tool_calls", False) is True
+
     async def load_template_progress(self) -> AnalysisProgress | None:
         row = await self.queue.current(self.claim)
         saved = row["template_analysis_progress"]
