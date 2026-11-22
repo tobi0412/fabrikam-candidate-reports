@@ -3,7 +3,7 @@
 import json
 from collections.abc import Iterator
 from hashlib import sha256
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field as Constraint
 from pydantic import JsonValue, ValidationError
@@ -54,6 +54,18 @@ class Choose(ContractModel):
     choice_id: Identifier
 
 
+type Disposition = Literal["fill_this_sample", "keep_fixed"]
+
+
+class SampleSelection(ContractModel):
+    field_id: Identifier
+    disposition: Disposition
+
+
+class ResolveSamples(ContractModel):
+    selections: Annotated[list[SampleSelection], Constraint(min_length=1, max_length=8)]
+
+
 class Expand(ContractModel):
     parent_id: Identifier
     child_id: Identifier
@@ -85,6 +97,11 @@ TOOLS = (
         "choose_field",
         "Apply an offered choice for a blocked field. A choice remains valid while its field, scope, action and Word placement are unchanged.",
         Choose,
+    ),
+    _tool(
+        "resolve_samples",
+        "Apply up to eight offered field dispositions from draft status together. Each applies only to the exact pinned sample. The batch is atomic.",
+        ResolveSamples,
     ),
     _tool(
         "expand_repeat",
@@ -127,6 +144,24 @@ def _choice_handle(
     return ("keep-" if keep else "fill-") + digest
 
 
+def _pinned_choices(
+    field: Field, choices: tuple[TargetChoice, ...]
+) -> dict[Disposition, TargetChoice]:
+    if not isinstance(field.required_target, TextTarget):
+        return {}
+    result: dict[Disposition, TargetChoice] = {}
+    for disposition in ("fill_this_sample", "keep_fixed"):
+        matches = [
+            choice
+            for choice in choices
+            if choice.target == field.required_target
+            and (choice.id == KEEP_FIXED_CHOICE) == (disposition == "keep_fixed")
+        ]
+        if len(matches) == 1:
+            result[disposition] = matches[0]
+    return result
+
+
 class DraftTools:
     def __init__(self, docx: bytes, review: MappingReview) -> None:
         self.docx = docx
@@ -141,23 +176,116 @@ class DraftTools:
         parents = {
             child.id: parent for parent, child in _nested(self.review.mapping.groups)
         }
-        items: list[JsonValue] = []
-        for issue in blockers[offset : offset + 8]:
-            item: dict[str, JsonValue] = {
-                "code": issue.code,
-                "field_id": issue.field_id,
-                "group_id": issue.group_id,
-                "reason": issue.message[:160],
+        check = MappingCheck(self.package, self.review.mapping)
+        for issue in blockers:
+            if issue.field_id is not None or issue.group_id not in parents:
+                continue
+            repair = Expand(
+                parent_id=parents[issue.group_id].id, child_id=issue.group_id
+            )
+            try:
+                self._expand(repair, check)
+            except (InvalidMappingChoice, MappingValidationError):
+                continue
+            return {
+                "ok": True,
+                "blocker_count": len(blockers),
+                "next_action": {
+                    "name": "expand_repeat",
+                    "arguments": repair.model_dump(mode="json"),
+                },
+                "guidance": "Field choices are unavailable until the repeat structure is repaired. Call this verified next_action first, then review the unlocked fields.",
+                "blockers": [
+                    {
+                        "code": issue.code,
+                        "group_id": issue.group_id,
+                        "reason": issue.message[:160],
+                    }
+                ],
+                "next_offset": None,
             }
-            if issue.field_id is None and issue.group_id in parents:
-                item["parent_id"] = parents[issue.group_id].id
-            items.append(item)
-        return {
+        items: list[JsonValue] = []
+        status: dict[str, JsonValue] = {
             "ok": True,
             "blocker_count": len(blockers),
             "blockers": items,
             "next_offset": offset + 8 if offset + 8 < len(blockers) else None,
         }
+        page = blockers[offset : offset + 8]
+        choices = (
+            {e.field_id: e.choices for e in _editable_targets(check, self.review)}
+            if page
+            else {}
+        )
+        for issue in page:
+            item: dict[str, JsonValue] = {
+                "code": issue.code,
+                "field_id": issue.field_id,
+                "group_id": issue.group_id,
+            }
+            items.append(item)
+            if issue.field_id not in check.fields:
+                item["reason"] = issue.message[:160]
+                continue
+            field, _ = check.fields[issue.field_id]
+            exact = _pinned_choices(field, choices.get(field.id, ()))
+            target = field.required_target
+            if exact and isinstance(target, TextTarget):
+                paragraph = self.package.text_target(target)
+                item.update(
+                    sample=paragraph.text[target.start : target.end][:100],
+                    dispositions=list(exact),
+                )
+                continue
+            item["reason"] = issue.message[:160]
+            if "next_action" not in status:
+                for other in self._removal_conflicts(field.id, check):
+                    retain = Retain(field_id=other, blocked_field_id=field.id)
+                    try:
+                        self._retain(retain, check)
+                    except (InvalidMappingChoice, MappingValidationError):
+                        continue
+                    status["next_action"] = {
+                        "name": "retain_shared_line",
+                        "arguments": retain.model_dump(mode="json"),
+                    }
+                    status["guidance"] = (
+                        "This verified repair preserves both values on a shared line. Call it to unlock the blocked field."
+                    )
+                    break
+        return status
+
+    def _resolve_samples(self, args: ResolveSamples) -> MappingReview:
+        updated = self.review
+        for selection in args.selections:
+            fid = selection.field_id
+            if not any(
+                i.field_id == fid and i.severity == "blocking" for i in updated.issues
+            ):
+                raise InvalidMappingChoice(
+                    f"Field {fid} is not blocked. Get the current draft status."
+                )
+            check = MappingCheck(self.package, updated.mapping)
+            if fid not in check.fields:
+                raise InvalidMappingChoice("Field is unavailable.")
+            field, _ = check.fields[fid]
+            choices = next(
+                (
+                    e.choices
+                    for e in _editable_targets(check, updated)
+                    if e.field_id == fid
+                ),
+                (),
+            )
+            choice = _pinned_choices(field, choices).get(selection.disposition)
+            if choice is None:
+                raise InvalidMappingChoice(
+                    f"Disposition unavailable for {fid}. Inspect this blocker."
+                )
+            updated = select_mapping_target(
+                self.docx, updated, field_id=fid, choice_id=choice.id
+            )
+        return updated
 
     def _removal_conflicts(self, field_id: str, check: MappingCheck) -> list[str]:
         field, _ = check.fields[field_id]
@@ -353,6 +481,8 @@ class DraftTools:
                     field_id=choice.field_id,
                     choice_id=selected.id,
                 )
+            elif name == "resolve_samples":
+                updated = self._resolve_samples(ResolveSamples.model_validate(args))
             elif name == "expand_repeat":
                 updated = self._expand(Expand.model_validate(args), check)
             elif name == "retain_shared_line":

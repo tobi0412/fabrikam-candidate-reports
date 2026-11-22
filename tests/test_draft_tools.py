@@ -103,7 +103,12 @@ def test_expand_repeat_restores_choices_and_preserves_accepted_values() -> None:
     m = mapping(doc, (assigned, f), (parent,))
     issues = MappingCheck(Package(doc), m).structure_issues()
     tools = DraftTools(doc, MappingReview(mapping=m, issues=(*issues, unresolved(f))))
-    assert tools.status()["blocker_count"] == 2
+    status = tools.status()
+    assert status["blocker_count"] == 2
+    assert status["next_action"] == {
+        "name": "expand_repeat",
+        "arguments": {"parent_id": "employers", "child_id": "roles"},
+    }
     assert tools.apply("inspect_blocker", {"field_id": "note"})["choices"] == []
 
     result = tools.apply(
@@ -139,6 +144,7 @@ def test_reject_expansion_over_sibling_without_mutation() -> None:
         is False
     )
     assert tools.review == review
+    assert "next_action" not in tools.status()
 
 
 def test_retain_shared_line_makes_year_editable_without_moving_employer() -> None:
@@ -152,6 +158,10 @@ def test_retain_shared_line_makes_year_editable_without_moving_employer() -> Non
     info = tools.apply("inspect_blocker", {"field_id": "year"})
     assert info["choices"] == []
     assert info["conflicting_removal_fields"] == ["employer"]
+    assert tools.status()["next_action"] == {
+        "name": "retain_shared_line",
+        "arguments": {"field_id": "employer", "blocked_field_id": "year"},
+    }
     assert tools.apply(
         "retain_shared_line", {"field_id": "employer", "blocked_field_id": "year"}
     )["ok"]
@@ -223,3 +233,33 @@ def test_inspect_excludes_protected_comments_in_an_unresolved_draft() -> None:
         "error": "protected_location",
     }
     assert tools.review == review
+
+
+def test_resolve_samples_applies_only_currently_offered_dispositions_atomically() -> (
+    None
+):
+    doc, (a, b) = document("Education", "Acme")
+    heading, employer = field("heading", a), field("employer", b)
+    review = MappingReview(
+        mapping=mapping(doc, (heading, employer)),
+        issues=(unresolved(heading), unresolved(employer)),
+    )
+    tools = DraftTools(doc, review)
+    status = tools.status()
+    assert [
+        (i["field_id"], i["sample"], i["dispositions"]) for i in status["blockers"]
+    ] == [
+        ("heading", "Education", ["fill_this_sample", "keep_fixed"]),
+        ("employer", "Acme", ["fill_this_sample", "keep_fixed"]),
+    ]
+    keep = {"field_id": "heading", "disposition": "keep_fixed"}
+    fill = {"field_id": "employer", "disposition": "fill_this_sample"}
+    assert not tools.apply("resolve_samples", {"selections": [keep, keep]})["ok"]
+    assert tools.review == review
+    assert (
+        tools.apply("resolve_samples", {"selections": [keep, fill]})["blocker_count"]
+        == 0
+    )
+    assert tools.review.mapping.fields[0].target == employer.required_target
+    assert tools.review.mapping.protected_regions[0].region == heading.required_target
+    validate_approved_mapping(doc, tools.review.mapping)
