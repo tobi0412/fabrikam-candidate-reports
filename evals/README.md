@@ -93,3 +93,59 @@ The basic report passed all eight downstream checks using the live model's mappi
 A focused live rerun of the blank-tab case matched all three field targets, protected the Comments, and passed the approval validator. Azure used 758 input tokens and 102 output tokens. Regression tests cover inserting a value after a tab with the original tab stop and selecting an empty table cell from the Manager's offered targets.
 
 The live results above predate the mixed-template and nested Comments fixes. Offline regression tests cover those two changes.
+
+## Word layout generalization
+
+The [frozen manifest](generalization-manifest.jsonl) records the split, generated DOCX hashes, expected outcomes, and the two cases selected for Azure. Commit `f9d92e2` froze the fixtures, scorer, and split. It uses the production code from `281c3b5`. Commit `d638300` froze the candidate before the first holdout run. The fixture author also implemented the change, so the holdout isolates evaluation feedback, while the written layout definitions were visible.
+
+### Rerun
+
+Select a revision in a separate checkout and run these commands from its repository root.
+
+```sh
+uv run python -m evals.run_generalization --manifest --split all | diff - evals/generalization-manifest.jsonl
+uv run python -m evals.run_generalization --scripted --split all
+uv run pytest -q tests/test_template_generalization.py
+```
+
+Use `--split development` or `--split holdout` for one split. The runner exits with 1 when any selected case fails, including the documented holdout failure. For the opt-in live comparison, use the same deployment at both revisions. Run one evaluation at a time if the deployment shares the app's quota.
+
+```sh
+uv run --env-file .env python -m evals.run_generalization --live --split all
+```
+
+Live mode selects the two cases marked for Azure in the manifest. It uses the existing sequential executor with a 9,000-token rolling reservation budget, bounded timeouts, and retries for HTTP 429. The score rows report counts and status codes. The runner uses synthetic Word sources and synthetic extraction results.
+
+### Case results
+
+A renderable case requires the exact candidate identity targets and field count, approval, and a passing DOCX at zero, one, and three records. Python reopens each production report and checks the exact candidate and referee values at their authored locations, the order and number of records, paragraph and table structure, formatting, and fixed content. An ambiguity case passes when its unresolved location blocks approval, the Manager can review it, and the known identity stays correctly linked. It has no expected report. The scorer rejects approved mappings that link the referee to the candidate or swap their locations, and rejects a report with the wrong record count.
+
+| Split       | Layout                     | Scripted baseline | Scripted candidate | Azure baseline | Azure candidate |
+| ----------- | -------------------------- | ----------------- | ------------------ | -------------- | --------------- |
+| Development | Renamed profile            | Fail              | Pass               | Fail           | Pass            |
+| Development | Unattributed name          | Fail              | Pass               |                |                 |
+| Holdout     | Heading-free tables        | Fail              | Fail               |                |                 |
+| Holdout     | Multilingual career ledger | Pass              | Pass               |                |                 |
+| Holdout     | Mixed sample packet        | Fail              | Pass               | Fail           | Fail            |
+| Holdout     | Unattributed table name    | Fail              | Pass               |                |                 |
+
+| Comparison           | Baseline cases | Candidate cases | Baseline DOCX files reopened | Candidate DOCX files reopened | Model calls per revision |
+| -------------------- | -------------: | --------------: | ---------------------------: | ----------------------------: | -----------------------: |
+| Scripted development |            0/2 |             2/2 |                          3/3 |                           3/3 |               2 scripted |
+| Scripted holdout     |            1/4 |             3/4 |                          6/9 |                           6/9 |               4 scripted |
+| Scripted total       |            1/6 |             5/6 |                         9/12 |                          9/12 |               6 scripted |
+| Azure comparison     |            0/2 |             1/2 |                          6/6 |                           6/6 |                   2 live |
+
+All four scored Azure calls returned HTTP 200 with finish reason `stop`. The baseline consumed 2,086 input and 379 output tokens. The candidate consumed 2,694 input and 586 output tokens. Three additional Azure calls on the development layout informed prompt work before the candidate freeze. The comparison made zero CV extraction calls.
+
+The scripted results measure how production analysis and rendering handle declarations supplied for each layout. The executor supplies authored subject and repeat intent in the protocol supported by each revision. Azure makes those decisions itself during live runs. Because the render fixtures provide known values for Word locations, neither comparison measures whether CV extraction correctly distinguishes a referee from the candidate. Two live cases also leave model variability and other layout families unmeasured.
+
+The heading-free tables have three static cells that the mapper offered as sample values. Both revisions blocked the scripted proposal. The candidate matched all candidate identity locations. On the Azure mixed sample packet, the candidate matched all identity locations and passed the zero-record report. The body differed from the expected layout with one or three records despite approval. The candidate mapper and scorecard stayed frozen after these results.
+
+### Manager review options
+
+For an unresolved name, use the original Word view to identify whose name belongs at that location. Set the field label and extraction description, choose its offered Word target, and check the draft before confirmation. If Word provides no supported location, use an explicit placeholder in the source and upload the revised document. Existing field edits can move a field between approved scopes. A wrong repeat boundary requires a new analysis of a clearer Word source. [Field editor and section scope](../docs/template-field-editor.md)
+
+### Verification
+
+All 278 Python tests passed with local PostgreSQL and scripted or stubbed model calls. The packaged backend passed a synthetic upload, queued analysis with a stub provider, DOCX preview, original and draft page rendering, and confirmation on a separate Docker network, ports, and PostgreSQL volume. The manifest regenerated byte for byte and Ruff and Git whitespace checks passed.
