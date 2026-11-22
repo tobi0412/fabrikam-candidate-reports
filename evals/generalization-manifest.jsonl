@@ -1,0 +1,6 @@
+{"case_id": "renamed-profile", "split": "development", "sha256": "79978623d50f445091d6fa2fca7439aabffff3abf03cd5be57195c2e0227c1e6", "expected": [0, 1, 3], "live": true}
+{"case_id": "unattributed-name", "split": "development", "sha256": "b9442f08c482e1e487ef7f745dfa6d428e049e1ed0e507f27af484b4f77d59fb", "expected": "blocked", "live": false}
+{"case_id": "heading-free-tables", "split": "holdout", "sha256": "a64eff109f636363f26fdab54647ad3ede9a1abd1f72c5757c4c01c03db63b56", "expected": [0, 1, 3], "live": false}
+{"case_id": "multilingual-career-ledger", "split": "holdout", "sha256": "9fb7e7570ebb0f4cfa20be854f3e6c95e7960a10be43e1ccdafc5e55fb629746", "expected": [0, 1, 3], "live": false}
+{"case_id": "mixed-sample-packet", "split": "holdout", "sha256": "5d3130a784b5d85c2aff1519927cd9ef9f1f7b21a91b4cc262be737be0b0d753", "expected": [0, 1, 3], "live": true}
+{"case_id": "unattributed-table-name", "split": "holdout", "sha256": "e72058281d6df7727ab7109fdc1bbd47a257ffc7f3d598c12e274ef0618c5983", "expected": "blocked", "live": false}
