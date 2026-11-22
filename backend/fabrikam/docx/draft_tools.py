@@ -228,7 +228,9 @@ class DraftTools:
                 item["reason"] = issue.message[:160]
                 continue
             field, _ = check.fields[issue.field_id]
-            exact = _pinned_choices(field, choices.get(field.id, ()))
+            offered = choices.get(field.id, ())
+            item["choice_count"] = len(offered)
+            exact = _pinned_choices(field, offered)
             target = field.required_target
             if exact and isinstance(target, TextTarget):
                 paragraph = self.package.text_target(target)

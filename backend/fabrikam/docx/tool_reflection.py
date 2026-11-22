@@ -103,7 +103,9 @@ inside a repeat are editable when their placement shows that they are placeholde
 Use draft_status only to page beyond the blockers already shown. A rejected call
 must change its arguments or use another tool. Advance through the pages.
 Finish on the last page when no further safe edit is available. Uncertain choices
-belong to the Manager. Use compact tool arguments. Never emit free-form findings."""
+belong to the Manager. If choice_count is zero and no next_action is offered,
+leave that field for review. Move on after an inspection unless you can make an edit.
+Use compact tool arguments. Never emit free-form findings."""
 
 
 @dataclass(frozen=True)
@@ -376,6 +378,9 @@ async def run_tool_reflection(
     max_turns = min(32, max(10, 3 * len(pages) + 8))
     while state.turns < max_turns:
         page = pages[state.page]
+        unavailable = {"next_page" if state.page + 1 == len(pages) else "finish_review"}
+        if not any(issue.severity == "blocking" for issue in draft.review.issues):
+            unavailable.update(tool.name for tool in TOOLS)
         response = await executor.execute(
             ModelRequest(
                 purpose="template_analysis",
@@ -384,7 +389,7 @@ async def run_tool_reflection(
                     page, len(pages), max_turns - state.turns, draft, state
                 ),
                 response_schema={},
-                tools=_REFLECTION_TOOLS,
+                tools=tuple(t for t in _REFLECTION_TOOLS if t.name not in unavailable),
                 images=(),
                 max_output_tokens=1200,
             )

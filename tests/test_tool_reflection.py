@@ -91,7 +91,9 @@ async def test_model_edits_exact_quote_after_receiving_rejection() -> None:
     assert (field.target.start, field.target.end) == (8, 15)
     validate_approved_mapping(docx, result.mapping)
     assert not review.mapping.fields
-    assert all(request.tools and not request.images for request in script.requests)
+    for request in script.requests:
+        assert {tool.name for tool in request.tools} == {"add_fields", "finish_review"}
+        assert not request.images
 
 
 @pytest.mark.parametrize(
@@ -226,6 +228,7 @@ async def test_finish_requires_every_page_and_turn_limit_leaves_warning() -> Non
     def finish(request: ModelRequest) -> ModelResponse:
         p = json.loads(request.input_text)
         assert p["pages"] > 1 and p["page"] == 1
+        assert "finish_review" not in {tool.name for tool in request.tools}
         if p["last_results"]:
             assert p["last_results"][0]["result"]["error"] == "inspect_remaining_pages"
         return call("finish_review")
