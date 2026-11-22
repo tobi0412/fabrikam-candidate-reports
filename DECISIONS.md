@@ -464,7 +464,7 @@ Use in-app confirmations for deleting candidates or positions and canceling prop
 
 Keep the saved proposal as the unit of Manager review. Reuse its Word source and analysis job for manual recovery. Increment the proposal revision when accepting a recovery and again when publishing the new draft so an old browser cannot overwrite it. A repeated request for the same in-flight recovery returns its current status.
 
-Use LangGraph for a single semantic repair attempt during template analysis. PostgreSQL owns durable job progress, claims and review revisions. Checkpoint the validated partial draft and identifiers needed to resume. An uncertain dispatch after a crash can return the partial draft to the Manager. A genuine ambiguity goes directly to review. The Word engine supplies eligible locations and applies every manual choice with local validation.
+Use LangGraph for a single repair attempt on problems found by initial template validation. PostgreSQL owns durable job progress, claims and review revisions. Checkpoint the validated partial draft and identifiers needed to resume. An uncertain dispatch after a crash stays spent. The Word engine supplies eligible locations and applies every manual choice with local validation.
 
 Cache public target choices with the corresponding review revision so polling the template list can avoid parsing each Word file. Render previews from that revision with synthetic values. Previewing, confirming a version and activating it are separate Manager actions.
 
@@ -545,3 +545,11 @@ Send the job's saved hiring company and target position as labeled data in the e
 Use the generation job’s creation date in UTC so retries send the same report date. Include that date and the pinned template version ID with that assignment metadata. Use the generation date only when a mapped field explicitly needs date context; CV-sourced values still require CV evidence.
 
 Treat the standalone Client paragraph immediately after the authored cover position line as a hiring-company slot. Fill it from the job's saved Position value, just as for a mapped client slot in the confidentiality notice. A draft created from a confirmed version that missed the cover slot runs fresh template analysis. The Manager confirms and activates the new version before it is used for new generations. Existing reports and queued template snapshots are immutable.
+
+### Reflect on every template analysis
+
+Run reflection after the initial Word mapping and after every repair, including when validation found no issues. The reflection model sees ordered Word text and mapped spans, including paragraphs that the initial scanner missed. Keep protected Comments out of the reflection input. Route new findings with valid editable locations back to repair. The repair model can select the offered Word span, keep the text as written, or leave the finding open for the Manager. Apply the selections through the Word validator and reflect again on the resulting draft. Allow up to two reflection-driven repair rounds. Stop when reflection finds no new repairable issues or the limit is reached, and publish the latest validated draft with any unresolved issues. Template confirmation remains a Manager action.
+
+Checkpoint the draft and repair round before dispatch. The worker retries a rate-limited reflection or repair from the saved stage without repeating earlier stages or consuming another round. An interrupted repair that was already dispatched remains spent. Reflection uses the same shared model budget as template analysis.
+
+Treat Fabrikam as the search firm preparing the report. Its name and branding, including standalone `FABRIKAM`, are permanent boilerplate and are not candidate or hiring-company values.

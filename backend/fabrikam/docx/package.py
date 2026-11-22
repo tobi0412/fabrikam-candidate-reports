@@ -342,6 +342,19 @@ class Package:
 
         visit(root, ())
 
+    def branding_regions(self) -> Iterator[ProtectedRegion]:
+        for paragraph in self.paragraphs.values():
+            for match in re.finditer(r"\bFabrikam\b", paragraph.text, re.IGNORECASE):
+                yield ProtectedRegion(
+                    kind="fixed_text",
+                    region=TextTarget(
+                        kind="text",
+                        paragraph=paragraph.path,
+                        start=match.start(),
+                        end=match.end(),
+                    ),
+                )
+
     def comments_regions(self) -> tuple[ProtectedRegion, ...]:
         regions: list[ProtectedRegion] = []
         for paragraph in self.paragraphs.values():

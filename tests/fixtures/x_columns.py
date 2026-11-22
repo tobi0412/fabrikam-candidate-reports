@@ -37,6 +37,8 @@ class XColumnProvider:
 
     async def send(self, request: ModelRequest) -> ModelResponse:
         if request.purpose == "template_analysis":
+            if "omissions" in request.response_schema["properties"]:
+                return ModelResponse(output_json='{"omissions":[]}')
             slots = {
                 slot["marker"]: slot["id"]
                 for slot in json.loads(request.input_text)["slots"]

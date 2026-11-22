@@ -39,6 +39,8 @@ from fabrikam.docx.slots import _DISPUTED_SAMPLE_MESSAGE, unmapped_placeholder_m
 
 from evals.template_cases import CASES, Layout, generate_template
 
+pytestmark = pytest.mark.usefixtures("stub_template_reflection")
+
 
 async def test_cover_selects_the_name_and_replaces_only_the_position_placeholder() -> (
     None
