@@ -552,4 +552,4 @@ Run reflection after the initial Word mapping and after every repair, including 
 
 Checkpoint the draft and repair round before dispatch. The worker retries a rate-limited reflection or repair from the saved stage without repeating earlier stages or consuming another round. An interrupted repair that was already dispatched remains spent. On a multi-batch reflection, checkpoint each completed batch’s findings before dispatching the next batch. Reflection uses the same shared model budget as template analysis.
 
-Treat Fabrikam as the search firm preparing the report. Its name and branding, including standalone `FABRIKAM`, are permanent boilerplate and are not candidate or hiring-company values.
+Treat Fabrikam as the search firm preparing the report. Its name and branding, including standalone `FABRIKAM`, are permanent boilerplate and are not candidate or hiring-company values. When template analysis flags an ambiguous sample as fixed or editable, show the Manager the validated choices inline: fill the value from its mapped source or retain the authored Word text. Do not route this ambiguity through the generic field editor.

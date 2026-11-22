@@ -715,12 +715,20 @@ export function ProposalReview({
                           <a href="#new-template">upload a new copy</a>.
                         </p>
                       )}
-                    {item.field_id && editorHere && choiceEditor(item.field_id)}
-                    {reviewable && field && (
-                      <div className="field-controls">
-                        {editButton(field.field)}
-                      </div>
-                    )}
+                    {item.field_id &&
+                      item.code === "fixed_or_editable" &&
+                      choiceEditor(item.field_id)}
+                    {item.field_id &&
+                      item.code !== "fixed_or_editable" &&
+                      editorHere &&
+                      choiceEditor(item.field_id)}
+                    {reviewable &&
+                      field &&
+                      item.code !== "fixed_or_editable" && (
+                        <div className="field-controls">
+                          {editButton(field.field)}
+                        </div>
+                      )}
                   </div>
                 );
               })}
