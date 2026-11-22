@@ -1,13 +1,27 @@
 from __future__ import annotations
+
 from datetime import datetime
 from typing import Literal, Protocol
+
 from pydantic import JsonValue
+
 from .base import ContractModel
 
 
 class ModelImage(ContractModel):
     page: int
     png_bytes: bytes
+
+
+class ModelTool(ContractModel):
+    name: str
+    description: str
+    parameters: dict[str, JsonValue]
+
+
+class ModelToolCall(ContractModel):
+    name: str
+    arguments: str
 
 
 class ModelRequest(ContractModel):
@@ -17,10 +31,12 @@ class ModelRequest(ContractModel):
     images: tuple[ModelImage, ...]
     response_schema: dict[str, JsonValue]
     max_output_tokens: int
+    tools: tuple[ModelTool, ...] = ()
 
 
 class ModelResponse(ContractModel):
-    output_json: str
+    output_json: str = ""
+    tool_calls: tuple[ModelToolCall, ...] = ()
 
 
 class ModelRateLimited(Exception):
