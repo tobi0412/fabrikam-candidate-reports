@@ -55,7 +55,7 @@ from fabrikam.docx.document_view import (
     DocumentViewError,
     render_document_view,
 )
-from fabrikam.docx.slots import has_unmapped_x_columns
+from fabrikam.docx.slots import unmapped_placeholder_message
 
 router = APIRouter()
 
@@ -615,11 +615,12 @@ async def draft_from_version(
             )
         draft_id = new_id()
         now = config.clock()
-        reanalyze = await run_in_threadpool(
-            has_unmapped_x_columns,
+        unmapped = await run_in_threadpool(
+            unmapped_placeholder_message,
             await source(connection, original["id"]),
             mapping_review(original).mapping,
         )
+        reanalyze = unmapped is not None
         await connection.execute(
             """
             INSERT INTO template_proposals (id, filename, docx, created_at, state, review, summary, editable_targets)
@@ -710,12 +711,10 @@ async def confirm_template(
             raise mapping_blocked()
         docx = await source(connection, id)
         try:
-            if await run_in_threadpool(has_unmapped_x_columns, docx, review.mapping):
-                raise ApiError(
-                    409,
-                    "template_mapping_blocked",
-                    "Map or clear each tab-separated placeholder before confirming.",
-                )
+            if message := await run_in_threadpool(
+                unmapped_placeholder_message, docx, review.mapping
+            ):
+                raise ApiError(409, "template_mapping_blocked", message)
             await run_in_threadpool(
                 config.word.validate_approved_mapping, docx, review.mapping
             )

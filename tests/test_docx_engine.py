@@ -49,6 +49,9 @@ from tests.fixtures.template_analysis import (
     template_target,
 )
 
+pytestmark = pytest.mark.usefixtures("stub_template_reflection")
+
+
 POSITION = PositionValues(job_title="Platform Lead", hiring_company="Example Hiring")
 
 
@@ -129,8 +132,9 @@ async def test_v2_formats_split_runs_and_protects_comments() -> None:
     assert summary.candidate_name_field_id == "candidate_name"
     assert summary.fields[-1].can_remove_line
     assert summary.groups[0].groups[0].group_id == "roles"
-    assert summary.protected_regions[-1].context.endswith(
-        "Comments / [Add your assessment in Word]"
+    assert any(
+        region.context.endswith("Comments / [Add your assessment in Word]")
+        for region in summary.protected_regions
     )
 
     result = _result()

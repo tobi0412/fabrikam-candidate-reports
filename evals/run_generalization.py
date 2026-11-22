@@ -67,6 +67,8 @@ class ScriptedExecutor:
         self.calls += 1
         if request.purpose != "template_analysis":
             raise AssertionError("Unexpected model request")
+        if "omissions" in request.response_schema["properties"]:
+            return ModelResponse(output_json='{"omissions":[]}')
         slots = {
             slot["marker"]: slot["id"]
             for slot in json.loads(request.input_text)["slots"]

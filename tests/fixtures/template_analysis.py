@@ -317,6 +317,8 @@ def _slot_response(request: ModelRequest) -> ModelResponse:
 
 def template_analysis_response(request: ModelRequest) -> ModelResponse:
     """Return a response suitable for the template-analysis branch of a stub provider."""
+    if "omissions" in request.response_schema.get("properties", {}):
+        return ModelResponse(output_json='{"omissions":[]}')
     if "slots" in json.loads(request.input_text):
         return _slot_response(request)
     return ModelResponse(

@@ -19,6 +19,7 @@ async def test_development_layouts(case: Case) -> None:
     assert result["passed"], result
 
 
+@pytest.mark.usefixtures("stub_template_reflection")
 async def test_candidate_claim_does_not_flatten_a_repeat() -> None:
     case = DEVELOPMENT[0]
     source = generate(case)
@@ -44,6 +45,7 @@ async def test_candidate_claim_does_not_flatten_a_repeat() -> None:
         word.validate_approved_mapping(source, review.mapping)
 
 
+@pytest.mark.usefixtures("stub_template_reflection")
 async def test_inventory_uses_explicit_subjects_for_authored_samples() -> None:
     doc = Document()
     doc.add_paragraph("Applicant: Jamie Example")

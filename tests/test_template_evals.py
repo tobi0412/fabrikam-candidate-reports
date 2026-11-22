@@ -121,6 +121,7 @@ def test_scoring_requires_nested_role_repeat() -> None:
     ],
     ids=["table-header", "nested-career", "blank-tab", "dense", "error", "unchanged"],
 )
+@pytest.mark.usefixtures("stub_template_reflection")
 async def test_nonbasic_only_run_checks_rendered_report(
     case: TemplateCase,
     render_failure: str | None,

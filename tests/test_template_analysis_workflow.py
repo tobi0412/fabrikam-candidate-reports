@@ -27,7 +27,12 @@ from psycopg.conninfo import make_conninfo
 from tests.fixtures.portal import Clock
 
 
-def _source(*, extra_slot: bool = False, inventory: bool = False) -> bytes:
+def _source(
+    *,
+    extra_slot: bool = False,
+    inventory: bool = False,
+    missed_value: str | None = None,
+) -> bytes:
     document = Document()
     document.add_paragraph(
         "Candidate: Sample Person" if inventory else "Candidate: [NAME]"
@@ -40,6 +45,8 @@ def _source(*, extra_slot: bool = False, inventory: bool = False) -> bytes:
     )
     if extra_slot:
         document.add_paragraph("Membership: [AFFILIATION]")
+    if missed_value is not None:
+        document.add_paragraph(missed_value)
     document.add_heading("Comments", level=1)
     document.add_paragraph("Keep this authored prompt: [PRIVATE]")
     output = BytesIO()
@@ -128,15 +135,21 @@ def _blockers(review: MappingReview) -> set[tuple[str | None, str]]:
     }
 
 
+def _approve_reflection(request: ModelRequest) -> ModelResponse:
+    assert "omissions" in request.response_schema["properties"]
+    assert "authored prompt" not in request.input_text
+    return ModelResponse(output_json='{"omissions":[]}')
+
+
 @pytest.mark.parametrize("mode", ["valid", "ambiguous"])
-async def test_first_pass_stops_on_valid_assignments_or_genuine_ambiguity(
+async def test_reflection_runs_for_valid_assignments_and_genuine_ambiguity(
     mode: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("LANGSMITH_TRACING", "true")
     source = _source()
-    model = Script(lambda request: _initial(request, mode=mode))
+    model = Script(lambda request: _initial(request, mode=mode), _approve_reflection)
     review = await analyze_template(source, executor=model)
-    assert len(model.calls) == 1
+    assert len(model.calls) == 2
     assert _blockers(review) == (
         {("candidate", "ambiguous_target")} if mode == "ambiguous" else set()
     )
@@ -144,11 +157,11 @@ async def test_first_pass_stops_on_valid_assignments_or_genuine_ambiguity(
         validate_approved_mapping(source, review.mapping)
 
 
-async def test_repairs_duplicate_using_only_the_affected_fields() -> None:
+async def test_reflects_after_repairing_duplicates_using_only_affected_fields() -> None:
     source = _source()
-    model = Script(_duplicate, _repair)
+    model = Script(_duplicate, _repair, _approve_reflection)
     review = await analyze_template(source, executor=model)
-    assert len(model.calls) == 2
+    assert len(model.calls) == 3
     assert _blockers(review) == set()
     validate_approved_mapping(source, review.mapping)
     assert review.mapping.candidate_name_field_id == "candidate"
@@ -227,6 +240,7 @@ def _choose_roles(request: ModelRequest) -> ModelResponse:
 
 
 @pytest.mark.parametrize("table", [False, True])
+@pytest.mark.usefixtures("stub_template_reflection")
 async def test_repairs_child_repeat_with_same_word_block_as_parent(table: bool) -> None:
     source = _repeat_source(table=table)
     model = Script(_colliding_repeat, _choose_roles)
@@ -242,6 +256,7 @@ async def test_repairs_child_repeat_with_same_word_block_as_parent(table: bool) 
 
 
 @pytest.mark.parametrize("single_paragraph", [False, True])
+@pytest.mark.usefixtures("stub_template_reflection")
 async def test_unrepaired_repeat_is_a_named_blocker(single_paragraph: bool) -> None:
     source = _repeat_source(single_paragraph=single_paragraph)
     steps = [_colliding_repeat]
@@ -262,6 +277,7 @@ async def test_unrepaired_repeat_is_a_named_blocker(single_paragraph: bool) -> N
         validate_approved_mapping(source, review.mapping)
 
 
+@pytest.mark.usefixtures("stub_template_reflection")
 async def test_repeat_repair_rejects_a_choice_overlapping_a_sibling() -> None:
     def colliding_siblings(request: ModelRequest) -> ModelResponse:
         proposal = json.loads(_colliding_repeat(request).output_json)
@@ -284,6 +300,7 @@ async def test_repeat_repair_rejects_a_choice_overlapping_a_sibling() -> None:
         validate_approved_mapping(source, review.mapping)
 
 
+@pytest.mark.usefixtures("stub_template_reflection")
 async def test_recovers_unknown_primary_slot_without_creating_an_extra_field() -> None:
     def unknown(request: ModelRequest) -> ModelResponse:
         proposal = json.loads(_initial(request, mode="valid").output_json)
@@ -314,6 +331,7 @@ async def test_recovers_unknown_primary_slot_without_creating_an_extra_field() -
     validate_approved_mapping(source, review.mapping)
 
 
+@pytest.mark.usefixtures("stub_template_reflection")
 async def test_exhausted_repair_retains_draft_with_manual_corrections_and_pins() -> (
     None
 ):
@@ -355,6 +373,7 @@ async def test_exhausted_repair_retains_draft_with_manual_corrections_and_pins()
     assert len(model.calls) == 2
 
 
+@pytest.mark.usefixtures("stub_template_reflection")
 async def test_repairs_inventory_span_collision() -> None:
     def collide(request: ModelRequest) -> ModelResponse:
         paragraphs = json.loads(request.input_text)["paragraphs"]
@@ -443,7 +462,12 @@ async def test_durable_repair_across_worker_takeover(
     def invalid_repair(_: ModelRequest) -> ModelResponse:
         return ModelResponse(output_json='{"INVALID-PAYLOAD-SENTINEL":true}')
 
-    model = Script(_duplicate, interrupt, invalid_repair)
+    model = Script(
+        _duplicate,
+        interrupt,
+        *((invalid_repair,) if interruption == "rate_limit" else ()),
+        _approve_reflection,
+    )
     async with worker_lease(url) as connection:
         assert connection is not None
         worker = Worker(
@@ -484,7 +508,8 @@ async def test_durable_repair_across_worker_takeover(
         )
         saved = (await queue.current(claim))["template_analysis_progress"]
         assert "INVALID-PAYLOAD-SENTINEL" not in json.dumps(saved)
-        assert len(model.calls) == (3 if interruption == "rate_limit" else 2)
+        assert len(model.calls) == (4 if interruption == "rate_limit" else 3)
+        assert saved["status"] == "reflected"
         assert saved["draft"]["review"] == outcome.review.model_dump(mode="json")
         assert len(_blockers(outcome.review)) == 3
         assert (
@@ -506,6 +531,7 @@ async def test_durable_repair_across_worker_takeover(
         ] is None
 
 
+@pytest.mark.usefixtures("stub_template_reflection")
 async def test_repeat_repair_resumes_after_rate_limit(
     analysis_db: tuple[str, Clock, bytes],
 ) -> None:
@@ -545,3 +571,211 @@ async def test_repeat_repair_resumes_after_rate_limit(
         validate_approved_mapping(source, review.mapping)
     assert len(model.calls) == 3
     assert model.calls[1] == model.calls[2]
+
+
+async def test_reflection_retry_keeps_the_repaired_mapping(
+    analysis_db: tuple[str, Clock, bytes],
+) -> None:
+    url, clock, _ = analysis_db
+    source = _source()
+
+    def rate_limited(request: ModelRequest) -> ModelResponse:
+        _approve_reflection(request)
+        raise ModelRateLimited(clock())
+
+    model = Script(_duplicate, _repair, rate_limited, _approve_reflection)
+    async with worker_lease(url) as connection:
+        assert connection is not None
+        await connection.execute("UPDATE template_proposals SET docx = %s", (source,))
+        worker = Worker(
+            Queue(connection, clock, clock.sleep), default_word(), default_pdf(), model
+        )
+        assert await worker.run_once()
+        job = await fetch(connection, "SELECT * FROM jobs")
+        assert job["state"] == "retry_wait"
+        assert job["template_analysis_progress"]["status"] == "reflection_ready"
+        assert (await fetch(connection, "SELECT state FROM template_proposals"))[
+            "state"
+        ] == "pending"
+
+    clock.advance(10)
+    async with worker_lease(url) as connection:
+        assert connection is not None
+        worker = Worker(
+            Queue(connection, clock, clock.sleep), default_word(), default_pdf(), model
+        )
+        assert await worker.run_once()
+        proposal = await fetch(
+            connection, "SELECT state, review FROM template_proposals"
+        )
+        assert proposal["state"] == "reviewable"
+        review = MappingReview.model_validate_json(json.dumps(proposal["review"]))
+        assert not _blockers(review)
+        validate_approved_mapping(source, review.mapping)
+    assert len(model.calls) == 4
+    assert model.calls[2] == model.calls[3]
+
+
+async def test_reflection_driven_repair_retries_the_same_round(
+    analysis_db: tuple[str, Clock, bytes],
+) -> None:
+    url, clock, _ = analysis_db
+    missed = "Commissioning Organization"
+    source = _source(missed_value=missed)
+
+    def find_omission(request: ModelRequest) -> ModelResponse:
+        line = next(
+            record
+            for record in json.loads(request.input_text)
+            if record["text"] == missed
+        )
+        return ModelResponse(
+            output_json=json.dumps(
+                {
+                    "omissions": [
+                        {
+                            "paragraph": line["id"],
+                            "start": 0,
+                            "end": len(missed),
+                            "label": missed,
+                            "description": "Hiring company",
+                            "position": "hiring_company",
+                        }
+                    ]
+                }
+            )
+        )
+
+    def rate_limited(request: ModelRequest) -> ModelResponse:
+        fix_omission(request)
+        raise ModelRateLimited(clock())
+
+    def fix_omission(request: ModelRequest) -> ModelResponse:
+        (issue,) = json.loads(request.input_text)["issues"]
+        assert issue["sample"] == missed
+        assert issue["previous"] == "Company: [CLIENT]"
+        assert "authored prompt" not in request.input_text
+        choice = next(
+            choice for choice in issue["choices"] if choice["id"] != "keep-fixed"
+        )
+        return ModelResponse(
+            output_json=json.dumps({"assignments": {issue["field_id"]: choice["id"]}})
+        )
+
+    model = Script(
+        lambda request: _initial(request, mode="valid"),
+        find_omission,
+        rate_limited,
+        fix_omission,
+        _approve_reflection,
+    )
+    async with worker_lease(url) as connection:
+        assert connection is not None
+        await connection.execute("UPDATE template_proposals SET docx = %s", (source,))
+        worker = Worker(
+            Queue(connection, clock, clock.sleep), default_word(), default_pdf(), model
+        )
+        assert await worker.run_once()
+        job = await fetch(connection, "SELECT * FROM jobs")
+        assert job["state"] == "retry_wait"
+        assert job["template_analysis_progress"]["status"] == "repair_ready"
+        assert job["template_analysis_progress"]["reflection_repairs"] == 1
+
+    clock.advance(10)
+    async with worker_lease(url) as connection:
+        assert connection is not None
+        worker = Worker(
+            Queue(connection, clock, clock.sleep), default_word(), default_pdf(), model
+        )
+        assert await worker.run_once()
+        proposal = await fetch(
+            connection, "SELECT state, review FROM template_proposals"
+        )
+        assert proposal["state"] == "reviewable"
+        review = MappingReview.model_validate_json(json.dumps(proposal["review"]))
+        assert not _blockers(review)
+        assert any(
+            field.label == missed and field.target is not None
+            for field in review.mapping.fields
+        )
+    assert len(model.calls) == 5
+    assert model.calls[2] == model.calls[3]
+
+
+async def test_late_reflection_rate_limit_preserves_first_batch_findings(
+    analysis_db: tuple[str, Clock, bytes],
+) -> None:
+    url, clock, _ = analysis_db
+    missed = "Commissioning Organization"
+    doc = Document(BytesIO(_source(missed_value=missed)))
+    comments = next(p for p in doc.paragraphs if p.text == "Comments")
+    for i in range(10):
+        comments.insert_paragraph_before(f"{i} " + "ordinary text " * 38)
+    stream = BytesIO()
+    doc.save(stream)
+
+    def first_batch(request: ModelRequest) -> ModelResponse:
+        record = next(r for r in json.loads(request.input_text) if r["text"] == missed)
+        return ModelResponse(
+            output_json=json.dumps(
+                {
+                    "omissions": [
+                        {
+                            "paragraph": record["id"],
+                            "start": 0,
+                            "end": len(missed),
+                            "label": "Client",
+                            "description": "Hiring company",
+                            "position": "hiring_company",
+                        }
+                    ]
+                }
+            )
+        )
+
+    def limit_second_batch(request: ModelRequest) -> ModelResponse:
+        assert all(r["text"] != missed for r in json.loads(request.input_text))
+        raise ModelRateLimited(clock())
+
+    def defer_to_manager(request: ModelRequest) -> ModelResponse:
+        (issue,) = json.loads(request.input_text)["issues"]
+        assert issue["sample"] == missed
+        return ModelResponse(output_json='{"assignments":{}}')
+
+    model = Script(
+        lambda request: _initial(request, mode="valid"),
+        first_batch,
+        limit_second_batch,
+        _approve_reflection,
+        defer_to_manager,
+        _approve_reflection,
+        _approve_reflection,
+    )
+    async with worker_lease(url) as connection:
+        assert connection is not None
+        await connection.execute(
+            "UPDATE template_proposals SET docx = %s", (stream.getvalue(),)
+        )
+        worker = Worker(
+            Queue(connection, clock, clock.sleep), default_word(), default_pdf(), model
+        )
+        assert await worker.run_once()
+        job = await fetch(connection, "SELECT state FROM jobs")
+        assert job["state"] == "retry_wait"
+
+    clock.advance(10)
+    async with worker_lease(url) as connection:
+        assert connection is not None
+        worker = Worker(
+            Queue(connection, clock, clock.sleep), default_word(), default_pdf(), model
+        )
+        assert await worker.run_once()
+        proposal = await fetch(
+            connection, "SELECT state, review FROM template_proposals"
+        )
+        assert proposal["state"] == "reviewable"
+        review = MappingReview.model_validate_json(json.dumps(proposal["review"]))
+        (field,) = (f for f in review.mapping.fields if f.label == "Client")
+        assert (field.id, "fixed_or_editable") in _blockers(review)
+    assert model.calls[2] == model.calls[3]
+    assert not model.steps

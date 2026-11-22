@@ -159,7 +159,7 @@ class MappingCheck:
             *mapping.protected_regions,
             *(
                 region
-                for region in package.comments_regions()
+                for region in (*package.comments_regions(), *package.branding_regions())
                 if region not in mapping.protected_regions
             ),
         )
@@ -761,12 +761,18 @@ def _editable_targets(
             and field_id != review.mapping.candidate_name_field_id
             and isinstance(target := field.required_target, TextTarget)
             and any(choice.target == target for choice in candidates)
-            and any(
-                slot.target == target
-                and slot.valid
-                and slot.sample
-                and not _known_editable_sample(slot)
-                for slot in slots
+            and (
+                any(
+                    choice.id == KEEP_FIXED_CHOICE and choice.target == target
+                    for choice in stored
+                )
+                or any(
+                    slot.target == target
+                    and slot.valid
+                    and slot.sample
+                    and not _known_editable_sample(slot)
+                    for slot in slots
+                )
             )
         ):
             candidates.append(
