@@ -30,7 +30,7 @@ def repair_cover(docx: bytes, review: MappingReview) -> MappingReview | None:
     cover = [
         slot
         for slot in _scan(package, list(mapping.protected_regions))
-        if slot.valid and slot.cover_field is not None
+        if slot.valid and slot.cover_field in {"candidate_name", "job_title"}
     ]
     if len(cover) != 2 or [slot.cover_field for slot in cover] != [
         "candidate_name",

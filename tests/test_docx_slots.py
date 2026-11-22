@@ -27,6 +27,7 @@ from fabrikam.contracts.word import (
 )
 from fabrikam.docx import (
     analyze_template,
+    build_extraction_request,
     editable_targets,
     render_mapping_preview,
     render_report,
@@ -34,7 +35,7 @@ from fabrikam.docx import (
     validate_approved_mapping,
 )
 from fabrikam.docx.package import Package
-from fabrikam.docx.slots import _DISPUTED_SAMPLE_MESSAGE
+from fabrikam.docx.slots import _DISPUTED_SAMPLE_MESSAGE, unmapped_placeholder_message
 
 from evals.template_cases import CASES, Layout, generate_template
 
@@ -105,6 +106,65 @@ async def test_cover_selects_the_name_and_replaces_only_the_position_placeholder
         ]
         assert output.paragraphs[0].style.name == "Heading 1"
         assert output.paragraphs[1].runs[1].italic
+
+
+async def test_cover_client_uses_the_hiring_company_and_preserves_the_client_heading() -> (
+    None
+):
+    doc = Document()
+    doc.add_heading("Candidate Name", level=1)
+    doc.add_paragraph("For the position of Job Title")
+    client = doc.add_paragraph()
+    client.add_run("Cli").bold = True
+    client.add_run("ent").bold = True
+    doc.add_paragraph("Private & Confidential")
+    doc.add_paragraph("Prepared for [Client Name].")
+    doc.add_heading("Client", level=1)
+    stream = BytesIO()
+    doc.save(stream)
+    source = stream.getvalue()
+
+    class Model:
+        async def execute(self, request: ModelRequest) -> ModelResponse:
+            (notice,) = json.loads(request.input_text)["slots"]
+            assert notice["marker"] == "[Client Name]"
+            return ModelResponse(
+                output_json=json.dumps(
+                    {
+                        "fields": {
+                            notice["id"]: {
+                                "label": "Client",
+                                "description": "Hiring company in the notice",
+                                "position": "hiring_company",
+                            }
+                        }
+                    }
+                )
+            )
+
+    review = await analyze_template(source, executor=Model())
+    request = build_extraction_request("version", review.mapping)
+    assert [field.id for field in request.fields] == ["candidate_name"]
+    assert unmapped_placeholder_message(source, review.mapping) is None
+    legacy = review.mapping.model_copy(
+        update={
+            "fields": tuple(
+                f for f in review.mapping.fields if f.id != "hiring_company"
+            )
+        }
+    )
+    assert "cover Client" in (unmapped_placeholder_message(source, legacy) or "")
+    preview = render_mapping_preview(source, review)
+    paragraphs = Document(BytesIO(preview)).paragraphs
+    assert [paragraph.text for paragraph in paragraphs] == [
+        "Sample Candidate",
+        "For the position of Sample Job Title",
+        "Sample Hiring Company",
+        "Private & Confidential",
+        "Prepared for Sample Hiring Company.",
+        "Client",
+    ]
+    assert paragraphs[2].runs[0].bold
 
 
 async def test_invalid_fixed_claims_yield_a_review_with_only_safe_fixed_text() -> None:
@@ -1115,8 +1175,6 @@ async def test_mixed_template_reviews_standalone_candidate_and_blank_tab(
 
 async def test_one_candidate_name_in_header_cover_and_personal_details() -> None:
     from importlib import import_module
-
-    from fabrikam.docx import build_extraction_request
 
     document = Document()
     document.sections[0].header.paragraphs[0].text = "[HEADER]"

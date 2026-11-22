@@ -154,6 +154,9 @@ headings and adjacent details, leave the unclear slot unassigned for Manager rev
 A missing CV fact stays blank. Template examples are never evidence of a CV fact."""
 
 
+type CoverField = Literal["candidate_name", "job_title", "hiring_company"]
+
+
 @dataclass(frozen=True)
 class Slot:
     paragraph: Paragraph
@@ -161,7 +164,7 @@ class Slot:
     valid: bool
     sample: bool = False
     candidate_label: str | None = None
-    cover_field: Literal["candidate_name", "job_title"] | None = None
+    cover_field: CoverField | None = None
 
     @property
     def x_column_line(self) -> bool:
@@ -259,26 +262,30 @@ def _sample_target(
 
 def _cover_slots(
     package: Package, paragraph: Paragraph
-) -> tuple[TextTarget, Literal["candidate_name", "job_title"]] | None:
+) -> tuple[TextTarget, CoverField] | None:
     if (
         paragraph.path.part != "word/document.xml"
         or paragraph.visible != paragraph.text
     ):
         return None
-    field: Literal["candidate_name", "job_title"]
+    field: CoverField
+    path = paragraph.path.children
+    placeholder = paragraph.text.strip().casefold()
     if title := _COVER_TITLE.fullmatch(paragraph.text):
         start, end = title.span("title")
         field = "job_title"
-    elif paragraph.text.strip().casefold() == "candidate name":
-        path = paragraph.path.children
-        following = package.paragraphs.get(
-            (paragraph.path.part, (*path[:-1], path[-1] + 1))
+    elif placeholder in {"candidate name", "client"}:
+        field = (
+            "candidate_name" if placeholder == "candidate name" else "hiring_company"
         )
-        if following is None or not _COVER_TITLE.fullmatch(following.visible):
+        offset = 1 if field == "candidate_name" else -1
+        adjacent = package.paragraphs.get(
+            (paragraph.path.part, (*path[:-1], path[-1] + offset))
+        )
+        if adjacent is None or not _COVER_TITLE.fullmatch(adjacent.visible):
             return None
         start = len(paragraph.text) - len(paragraph.text.lstrip())
         end = len(paragraph.text.rstrip())
-        field = "candidate_name"
     else:
         return None
     return TextTarget(
@@ -304,7 +311,7 @@ def _scan(
         *,
         sample: bool = False,
         candidate_label: str | None = None,
-        cover_field: Literal["candidate_name", "job_title"] | None = None,
+        cover_field: CoverField | None = None,
     ) -> Slot:
         try:
             if isinstance(target, TextTarget):
@@ -411,30 +418,53 @@ def _paired_rows(package: Package, slots: list[Slot]) -> list[dict[str, JsonValu
     return rows
 
 
-def has_unmapped_x_columns(docx_bytes: bytes, mapping: TemplateMapping) -> bool:
-    """Check actual text targets. An optional whole-line removal covers no value."""
+def _covers_text(region: FieldTarget | BlockTarget, marker: TextTarget) -> bool:
+    if isinstance(region, BlockTarget):
+        return _contains(region, marker)
+    return (
+        isinstance(region, TextTarget)
+        and region.paragraph == marker.paragraph
+        and region.start <= marker.start
+        and marker.end <= region.end
+    )
+
+
+def unmapped_placeholder_message(
+    docx_bytes: bytes, mapping: TemplateMapping
+) -> str | None:
     package = Package(docx_bytes)
+    comments = package.comments_regions()
     coverage = (
         *mapping.cleared_markers,
         *(field.target for field, _ in _fields(mapping) if field.target is not None),
-        *(
-            item.region
-            for item in (*mapping.protected_regions, *package.comments_regions())
-        ),
+        *(item.region for item in (*mapping.protected_regions, *comments)),
     )
-    return any(
-        not any(
-            _contains(region, marker)
-            if isinstance(region, BlockTarget)
-            else isinstance(region, TextTarget)
-            and region.paragraph == marker.paragraph
-            and region.start <= marker.start
-            and marker.end <= region.end
-            for region in coverage
-        )
+    if any(
+        not any(_covers_text(region, marker) for region in coverage)
         for paragraph in package.paragraphs.values()
         if (marker := _x_column(paragraph)) is not None
+    ):
+        return "Map or clear each tab-separated placeholder before confirming."
+    company_coverage = (
+        *(item.region for item in comments),
+        *(
+            field.target
+            for field in mapping.fields
+            if isinstance(field.source, PositionSource)
+            and field.source.key == "hiring_company"
+            and field.target is not None
+        ),
     )
+    if any(
+        not any(_covers_text(region, cover[0]) for region in company_coverage)
+        for paragraph in package.paragraphs.values()
+        if (cover := _cover_slots(package, paragraph)) is not None
+        and cover[1] == "hiring_company"
+    ):
+        return (
+            "Map the cover Client placeholder to the hiring company before confirming."
+        )
+    return None
 
 
 def _block(
@@ -613,17 +643,23 @@ async def analyze_slots(
             raise MappingValidationError(
                 "The model returned an invalid Word mapping."
             ) from None
+    cover_definitions = {
+        "candidate_name": SlotField(
+            label="Candidate name",
+            description="Candidate name",
+            subject="candidate_name",
+        ),
+        "job_title": SlotField(
+            label="Job title", description="Position job title", position="job_title"
+        ),
+        "hiring_company": SlotField(
+            label="Hiring company",
+            description="Position hiring company",
+            position="hiring_company",
+        ),
+    }
     cover_fields = {
-        index: SlotField(
-            label="Candidate name"
-            if slot.cover_field == "candidate_name"
-            else "Job title",
-            description="Candidate name"
-            if slot.cover_field == "candidate_name"
-            else "Position job title",
-            subject="candidate_name" if slot.cover_field == "candidate_name" else None,
-            position="job_title" if slot.cover_field == "job_title" else None,
-        )
+        index: cover_definitions[slot.cover_field]
         for index, slot in enumerate(slots)
         if slot.valid and slot.cover_field is not None
     }
