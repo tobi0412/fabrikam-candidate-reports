@@ -411,3 +411,51 @@ def test_scope_edit_does_not_guess_between_two_matching_word_locations() -> None
         "flatten_repeat", {"group_id": group.id, "blocked_field_id": candidate.id}
     )["ok"]
     assert tools.review == review
+
+
+def test_bound_current_role_discovery_preserves_cover_and_exact_placements() -> None:
+    doc = Document()
+    doc.add_heading("Current Assignment Role", 1)
+    doc.add_paragraph("Position:\t")
+    doc.add_heading("Current Employment", 1)
+    doc.add_paragraph("Position:\t")
+    data = BytesIO()
+    doc.save(data)
+    package = Package(data.getvalue())
+    slots = _scan(package, [], include_standalone_samples=True)
+    roles = [
+        Field(
+            id=name,
+            label=name,
+            description=name,
+            target=next(s.target for s in slots if s.context == location),
+            source=PositionSource(kind="position", key="job_title"),
+            removable_block=None,
+        )
+        for name, location in (
+            ("assignment", "Current Assignment Role / Position"),
+            ("candidate_role", "Current Employment / Position"),
+        )
+    ]
+    review = MappingReview(mapping=mapping(data.getvalue(), tuple(roles)), issues=())
+    tools = DraftTools(data.getvalue(), review)
+    assert not tools.apply("use_cv_role", {"field_id": "assignment"})["ok"]
+    before = tools.review
+    status = tools.status()
+    assert status["blocker_count"] == 0 and tools.review == before
+    assert status["source_finding"]["word_location"] == "Current Employment / Position"
+    action = status["next_action"]
+    assert action == {
+        "name": "use_cv_role",
+        "arguments": {"field_id": "candidate_role"},
+    }
+    assert tools.apply(action["name"], action["arguments"]) == {
+        "ok": True,
+        "blocker_count": 0,
+    }
+    assert tools.review.mapping.fields == (
+        roles[0],
+        roles[1].model_copy(update={"source": CVSource(kind="cv")}),
+    )
+    assert "source_finding" not in tools.status()
+    validate_approved_mapping(data.getvalue(), tools.review.mapping)

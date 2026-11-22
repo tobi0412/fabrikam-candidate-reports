@@ -300,6 +300,29 @@ class DraftTools:
                         "This verified repair preserves both values on a shared line. Call it to unlock the blocked field."
                     )
                     break
+        if "next_action" not in status:
+            for field, _ in check.fields.values():
+                if field.target is None or not self._candidate_role(check, field):
+                    continue
+                args = CandidateRole(field_id=field.id)
+                try:
+                    self._use_cv_role(args, check)
+                except (FieldEditError, InvalidMappingChoice, MappingValidationError):
+                    continue
+                status["source_finding"] = {
+                    "field_id": field.id,
+                    "word_location": (check.context(field.target) or "")[:120],
+                    "current_source": field.source.model_dump(mode="json"),
+                    "expected_source": "candidate CV",
+                }
+                status["next_action"] = {
+                    "name": "use_cv_role",
+                    "arguments": args.model_dump(mode="json"),
+                }
+                status["guidance"] = (
+                    "This bound field has the wrong source for its labeled Word location. Use the verified source correction before finishing."
+                )
+                break
         return status
 
     def _resolve_samples(self, args: ResolveSamples) -> MappingReview:
@@ -499,10 +522,9 @@ class DraftTools:
     def _candidate_role(self, check: MappingCheck, field: Field) -> bool:
         # Require source-document evidence. Model-authored labels and descriptions
         # alone cannot override assignment data or candidate identity.
-        target = field.required_target
+        target = field.target or field.required_target
         if (
             target is None
-            or field.target is not None
             or field.candidate_name_copy
             or field.id == check.mapping.candidate_name_field_id
             or not isinstance(field.source, PositionSource)
@@ -554,11 +576,13 @@ class DraftTools:
         )
 
     def _use_cv_role(self, args: CandidateRole, check: MappingCheck) -> MappingReview:
-        if args.field_id not in check.fields or not any(
-            i.field_id == args.field_id for i in self._blocked()
+        if args.field_id not in check.fields:
+            raise InvalidMappingChoice("field_unavailable")
+        field, owner = check.fields[args.field_id]
+        if field.target is None and not any(
+            i.field_id == field.id for i in self._blocked()
         ):
             raise InvalidMappingChoice("field_not_blocked")
-        field, owner = check.fields[args.field_id]
         if not self._candidate_role(check, field):
             raise InvalidMappingChoice(
                 "Word source does not identify this slot as the candidate’s current employment role."
@@ -566,12 +590,22 @@ class DraftTools:
         entries = _editable_targets(
             check, self.review, scopes_requested=((field, owner),)
         )
-        exact = _pinned_choices(field, entries[0].choices).get("fill_this_sample")
+        # An already-bound field can have other legal targets in the editor.
+        # A source correction may use only its original placement/removal policy.
+        target = field.target or field.required_target
+        eligible = [
+            c
+            for c in entries[0].choices
+            if c.target == target
+            and c.id != KEEP_FIXED_CHOICE
+            and (field.target is None or c.removable_block == field.removable_block)
+        ]
+        exact = eligible[0] if len(eligible) == 1 else None
         if exact is None:
             raise InvalidMappingChoice(
                 "No exact legal location for this source correction."
             )
-        return change_mapping_field(
+        updated = change_mapping_field(
             self.docx,
             self.review,
             EditField(
@@ -584,6 +618,13 @@ class DraftTools:
                 choice_id=exact.id,
             ),
         )
+
+        changed, _ = MappingCheck(self.package, updated.mapping).fields[field.id]
+        if changed.candidate_name_copy != field.candidate_name_copy:
+            raise InvalidMappingChoice(
+                "Source correction would change candidate identity."
+            )
+        return updated
 
     def _scope_conflict(
         self, check: MappingCheck, issue: MappingIssue
