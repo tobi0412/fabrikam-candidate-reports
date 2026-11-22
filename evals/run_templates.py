@@ -323,7 +323,7 @@ async def _render_control(
     word = default_word()
     request = word.build_extraction_request("synthetic-basic", mapping)
     extraction = await default_pdf().extract_cv(
-        pdf_bytes("cv"), request, executor=executor
+        pdf_bytes("cv"), request, executor=executor, position=POSITION
     )
     control = next(
         field for field in mapping.fields if field.id == mapping.candidate_name_field_id

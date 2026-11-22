@@ -1,3 +1,4 @@
+from datetime import date
 from typing import Protocol
 
 from fabrikam import docx
@@ -76,6 +77,8 @@ class PdfEngine(Protocol):
         request: ExtractionRequest,
         *,
         executor: ModelExecutor,
+        position: PositionValues | None = None,
+        report_date: date | None = None,
         selection: CvSelection | None = None,
         save_selection: SaveCvSelection | None = None,
     ) -> ExtractionResult: ...

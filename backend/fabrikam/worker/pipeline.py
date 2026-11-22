@@ -1,5 +1,6 @@
 import json
 from dataclasses import dataclass
+from datetime import UTC
 from time import monotonic
 
 from psycopg import Error as DatabaseError
@@ -94,6 +95,9 @@ class Worker:
         docx = row["source_docx"]
         mapping = MappingReview.model_validate_json(json.dumps(row["review"])).mapping
         request = self.word.build_extraction_request(row["version_id"], mapping)
+        position = PositionValues(
+            job_title=row["job_title"], hiring_company=row["hiring_company"]
+        )
         saved = row["cv_selection"]
         try:
             selection = (
@@ -111,14 +115,13 @@ class Worker:
             row["pdf"],
             request,
             executor=executor,
+            position=position,
+            report_date=row["created_at"].astimezone(UTC).date(),
             selection=selection,
             save_selection=save_selection,
         )
         if not extraction.is_cv:
             raise NotACv()
-        position = PositionValues(
-            job_title=row["job_title"], hiring_company=row["hiring_company"]
-        )
         rendered = await run_in_threadpool(
             self.word.render_report,
             docx,
