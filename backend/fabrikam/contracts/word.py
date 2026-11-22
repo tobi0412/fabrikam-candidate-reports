@@ -64,6 +64,7 @@ class Field(ContractModel):
     target: FieldTarget | None
     removable_block: BlockTarget | None
     required_target: FieldTarget | None = None
+    candidate_name_copy: bool = False
 
 
 class RepeatGroup(ContractModel):

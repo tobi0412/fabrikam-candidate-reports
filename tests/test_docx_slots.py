@@ -848,3 +848,135 @@ async def test_mixed_template_reviews_standalone_candidate_and_blank_tab(
     assert membership.runs[1].italic
     assert membership.paragraph_format.tab_stops[0].position == 1143000
     assert reopened.paragraphs[4]._p.xml == notice._p.xml
+
+
+async def test_one_candidate_name_in_header_cover_and_personal_details(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from importlib import import_module
+
+    from fabrikam.docx import build_extraction_request
+
+    document = Document()
+    document.sections[0].header.paragraphs[0].text = "[HEADER]"
+    document.add_paragraph("[COVER]")
+    document.add_heading("Personal Details", level=1)
+    document.add_paragraph("Name: [NAME]")
+    document.add_paragraph("City: [CITY]")
+    document.add_heading("Education", level=1)
+    document.add_paragraph("Degree: [DEGREE]")
+    stream = BytesIO()
+    document.save(stream)
+    source = stream.getvalue()
+
+    class NameExecutor:
+        async def execute(self, request: ModelRequest) -> ModelResponse:
+            slots = {
+                s["marker"]: s["id"] for s in json.loads(request.input_text)["slots"]
+            }
+            fields = {
+                slots[marker]: {"key": key, "label": label, "description": desc}
+                for marker, key, label, desc in [
+                    (
+                        "[HEADER]",
+                        "header_name",
+                        "Header Candidate Name",
+                        "Put the candidate name in the header",
+                    ),
+                    (
+                        "[COVER]",
+                        "cover_name",
+                        "Candidate Name",
+                        "Candidate name on the cover",
+                    ),
+                    (
+                        "[NAME]",
+                        "candidate_name",
+                        "Candidate Name",
+                        "Name of the candidate",
+                    ),
+                    ("[CITY]", "city", "City", "Home city"),
+                    ("[DEGREE]", "degree", "Degree", "Degree awarded"),
+                ]
+            }
+            return ModelResponse(
+                output_json=json.dumps(
+                    {
+                        "candidate_name_slot": slots["[NAME]"],
+                        "fields": fields,
+                        "groups": [
+                            {
+                                "label": "Personal Details",
+                                "first_slot": slots["[NAME]"],
+                                "last_slot": slots["[CITY]"],
+                            },
+                            {
+                                "label": "Education",
+                                "first_slot": slots["[DEGREE]"],
+                                "last_slot": slots["[DEGREE]"],
+                            },
+                        ],
+                    }
+                )
+            )
+
+    review = await analyze_template(source, executor=NameExecutor())
+    with monkeypatch.context() as old:
+        old.setattr(
+            "fabrikam.docx.slots.identity_mapping", lambda _, mapping, __: mapping
+        )
+        legacy = await analyze_template(source, executor=NameExecutor())
+    assert any(
+        i.code == "overlapping_targets" and i.field_id == "candidate_name"
+        for i in legacy.issues
+    )
+    repair = import_module(
+        "fabrikam.migrations.006_candidate_name_locations"
+    ).repair_review
+    upgraded = repair(source, legacy)
+    assert upgraded == review
+    assert repair(source, upgraded) is None
+    # A genuine career repeat must keep its scope and require correction.
+    personal, education = legacy.mapping.groups
+    conflicting = legacy.model_copy(
+        update={
+            "mapping": legacy.mapping.model_copy(
+                update={
+                    "groups": (
+                        personal.model_copy(update={"id": "employment"}),
+                        education,
+                    )
+                }
+            )
+        }
+    )
+    assert repair(source, conflicting) is None
+    assert all(
+        i.field_id not in {"candidate_name", "cover_name", "header_name"}
+        for i in review.issues
+    )
+    validate_approved_mapping(source, review.mapping)
+    request = build_extraction_request("version", review.mapping)
+    assert {f.id for f in request.fields} == {"candidate_name", "city"}
+    assert [g.id for g in request.groups] == ["education"]
+    assert all(
+        f.description == "Candidate name" and f.label == "Candidate name"
+        for f in review.mapping.fields
+        if f.id.endswith("name")
+    )
+    name = SupportedValue(
+        value="Jo Example",
+        evidence=(TextEvidence(kind="text", page=1, quote="Jo Example"),),
+    )
+    report = render_report(
+        source,
+        review.mapping,
+        PositionValues(job_title="Tester", hiring_company="Test"),
+        ExtractionResult(
+            is_cv=True, root=ResultItem(fields={"candidate_name": name}, groups={})
+        ),
+    )
+    saved = Document(BytesIO(report.docx_bytes))
+    assert saved.sections[0].header.paragraphs[0].text == "Jo Example"
+    assert {"Jo Example", "Name: Jo Example"} <= {p.text for p in saved.paragraphs}
+    assert report.candidate_name == "Jo Example"

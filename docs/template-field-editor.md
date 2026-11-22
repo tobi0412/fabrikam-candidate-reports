@@ -40,3 +40,5 @@ Run the browser workflow against the packaged service. Playwright writes synthet
 cd web
 PLAYWRIGHT_EXTERNAL=1 FIELD_EDITOR_E2E=1 npm test -- --workers=1
 ```
+
+A candidate name may have several Word locations. The cover, header and Personal Details entries can each show **Candidate name** with their own Word context. Generation extracts the name once and fills all linked locations. Personal Details describes the individual candidate. Education and employment can independently repeat for each record.

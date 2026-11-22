@@ -415,6 +415,10 @@ def render_report(
   its label and surrounding content. The same rule applies inside
   each repeated item. Remove empty repeat prototypes independently of
   the field rules.
+- A root CV field marked `candidate_name_copy` has its own Word target
+  and takes its value from `candidate_name_field_id`. Extraction requests
+  the primary name once. A missing primary name follows each placement's
+  local blank-or-remove rule. Other fields cannot claim the same Word span.
 - Persist supported values and evidence under the successful
   generation's job and CV revision. Save the report and metadata in
   the same transaction. Download names use that artifact's metadata.

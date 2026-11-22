@@ -170,6 +170,19 @@ class MappingCheck:
                 "The Candidate name must refer to a root CV field."
             )
 
+        if any(
+            field.candidate_name_copy
+            and (
+                group is not None
+                or not isinstance(field.source, CVSource)
+                or mapping.candidate_name_field_id in (None, field.id)
+            )
+            for field, group in owners
+        ):
+            raise MappingValidationError(
+                "A candidate name copy requires a primary CV name and its own report location."
+            )
+
     def structure_issues(self) -> list[MappingIssue]:
         issues: list[MappingIssue] = []
 
@@ -475,6 +488,7 @@ def make_review(
                 failures[id_] = check.overlap_issue(id_, candidates[0])
                 del remaining[id_]
 
+    has_name_copies = any(field.candidate_name_copy for field in mapping.fields)
     choice_number = 0
     for id_, (field, group) in check.fields.items():
         if id_ in remaining:
@@ -509,7 +523,10 @@ def make_review(
         elif id_ not in selected:
             issues.append(failures[id_])
         elif (
-            isinstance(field.source, CVSource) and selected[id_].removable_block is None
+            isinstance(field.source, CVSource)
+            and selected[id_].removable_block is None
+            and not field.candidate_name_copy
+            and not (has_name_copies and field.id == mapping.candidate_name_field_id)
         ):
             issues.append(
                 _issue(

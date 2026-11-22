@@ -18,6 +18,7 @@ from fabrikam.contracts.word import (
 )
 
 from .document_view import paragraph_anchor
+from .identity import candidate_label
 from .mapping import (
     MappingCheck,
     Placement,
@@ -231,6 +232,13 @@ def change_mapping_field(
                 "label": change.label,
                 "description": change.description,
                 "source": change.source,
+                "candidate_name_copy": bool(
+                    mapping.candidate_name_field_id
+                    and field_id != mapping.candidate_name_field_id
+                    and group is None
+                    and isinstance(change.source, CVSource)
+                    and candidate_label(change.label)
+                ),
                 "target": choice.target,
                 "removable_block": removal,
             }

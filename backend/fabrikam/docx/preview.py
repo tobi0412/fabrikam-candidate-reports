@@ -57,7 +57,7 @@ def render_mapping_preview(docx_bytes: bytes, review: MappingReview) -> bytes:
             fields={
                 field.id: sample_value(field, record)
                 for field in fields
-                if isinstance(field.source, CVSource)
+                if isinstance(field.source, CVSource) and not field.candidate_name_copy
             },
             groups=samples,
         )

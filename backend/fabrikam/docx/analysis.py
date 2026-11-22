@@ -27,6 +27,7 @@ from fabrikam.contracts.word import (
 )
 
 from .analysis_workflow import AnalysisDraft, RepairProblem, run_analysis
+from .identity import identity_mapping
 from .mapping import MappingCheck, Placement, _contains, make_review
 from .package import Element, Package, W, children
 from .slots import analyze_slots
@@ -44,7 +45,9 @@ A field is a distinct fillable value. Headings, labels, bullets, separators, and
 are not fields. For repeated sample entries, describe one complete prototype per
 distinct repeat structure, including any nested roles. Give fields short descriptions.
 Use distinct stable lowercase snake_case field and group IDs. Set the Candidate name ID
-only to a root CV field for the Candidate's full name. Describe what to extract for each field.
+only to a root CV field for the Candidate's full name. Describe only the CV fact, without Word placement instructions.
+Map distinct required name locations separately with label and description "Candidate name".
+Personal Details describes one candidate even when the name also appears on the cover or header.
 Identify fixed wording and protect the authored Comments section, including any prompt or
 blank paragraph. Fixed text spans can cover content before or after a target in the same
 paragraph. Keep Comments outside repeat blocks. Group career entries by employer with
@@ -268,6 +271,7 @@ async def _analyze_inventory(
         protected_regions=tuple(protected),
         candidate_name_field_id=proposal.candidate_name_field_id,
     )
+    mapping = identity_mapping(package, mapping, proposals)
     check = MappingCheck(package, mapping)
     failures = {
         field_id: MappingIssue(

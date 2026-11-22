@@ -60,7 +60,7 @@ def build_extraction_request(
         return tuple(
             RequestedField(id=field.id, description=field.description)
             for field in fields
-            if isinstance(field.source, CVSource)
+            if isinstance(field.source, CVSource) and not field.candidate_name_copy
         )
 
     def request_group(group: RepeatGroup) -> RequestedGroup:
@@ -82,7 +82,11 @@ def _check_result(
     fields: tuple[Field, ...],
     groups: tuple[RepeatGroup, ...],
 ) -> bool:
-    cv_ids = {field.id for field in fields if isinstance(field.source, CVSource)}
+    cv_ids = {
+        field.id
+        for field in fields
+        if isinstance(field.source, CVSource) and not field.candidate_name_copy
+    }
     groups_by_id = {group.id: group for group in groups}
     if result.fields.keys() - cv_ids or result.groups.keys() - groups_by_id.keys():
         raise RenderError(
@@ -146,6 +150,7 @@ class Renderer:
     package: Package
     position: PositionValues
     changed_parts: set[str]
+    candidate_name_field_id: str | None
 
     def _block(self, block: BlockTarget) -> tuple[Element, ...]:
         # Resolve against the original coordinates cached before any rendering.
@@ -177,7 +182,11 @@ class Renderer:
             self.changed_parts.add(target.paragraph.part)
             if isinstance(field.source, PositionSource):
                 value = getattr(self.position, field.source.key)
-            elif extracted := result.fields.get(field.id):
+            elif extracted := result.fields.get(
+                (self.candidate_name_field_id or "")
+                if field.candidate_name_copy
+                else field.id
+            ):
                 value = extracted.value
             elif field.removable_block is not None:
                 _remove(
@@ -288,7 +297,7 @@ def render_report(
         package = Package(docx_bytes)
         check_approved(package, mapping)
         _check_result(extraction.root, mapping.fields, mapping.groups)
-        renderer = Renderer(package, position, set())
+        renderer = Renderer(package, position, set(), mapping.candidate_name_field_id)
         renderer.prepare(mapping)
         renderer.apply(
             mapping.fields, mapping.groups, extraction.root, lambda element: element
