@@ -1669,15 +1669,6 @@ button.remove-tool:hover {
   width: 100%;
   height: auto;
 }
-.document-marker {
-  position: absolute;
-  inset-inline: 0.5%;
-  height: 2.7%;
-  min-height: 12px;
-  border-inline-start: 3px solid #a25716;
-  background: rgb(255 203 57 / 24%);
-  pointer-events: none;
-}
 .document-toolbar,
 .document-navigation {
   display: flex;

@@ -546,6 +546,10 @@ Use the generation job’s creation date in UTC so retries send the same report 
 
 Treat the standalone Client paragraph immediately after the authored cover position line as a hiring-company slot. Fill it from the job's saved Position value, just as for a mapped client slot in the confidentiality notice. A draft created from a confirmed version that missed the cover slot runs fresh template analysis. The Manager confirms and activates the new version before it is used for new generations. Existing reports and queued template snapshots are immutable.
 
+### Selected values in the template viewer
+
+Highlight the selected value in the disposable Word copy. In the original view, highlight the text inside square brackets or double braces when they enclose a mapped placeholder. In the draft view, highlight the illustrative value. Use the saved Word span to identify each field even when several appear in the same paragraph. A blank original slot and a removed value can still be located by their paragraph.
+
 ### Reflect on every template analysis
 
 Run reflection after the initial Word mapping and after every repair, including when validation found no issues. The reflection model sees ordered Word text and mapped spans, including paragraphs that the initial scanner missed. Keep protected Comments out of the reflection input. Route new findings with valid editable locations back to repair. The repair model can select the offered Word span, keep the text as written, or leave the finding open for the Manager. Apply the selections through the Word validator and reflect again on the resulting draft. Allow up to two reflection-driven repair rounds. Stop when reflection finds no new repairable issues or the limit is reached, and publish the latest validated draft with any unresolved issues. Template confirmation remains a Manager action.

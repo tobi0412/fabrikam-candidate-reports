@@ -1258,6 +1258,21 @@
                     "title": "Mode",
                     "type": "string"
                   },
+                  "original": {
+                    "default": false,
+                    "title": "Original",
+                    "type": "boolean"
+                  },
+                  "selected": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/OpaqueId"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
                   "change": {
                     "anyOf": [
                       {
@@ -2032,6 +2047,10 @@
             "type": "string",
             "title": "Paragraph Id"
           },
+          "target_id": {
+            "type": "string",
+            "title": "Target Id"
+          },
           "id": {
             "type": "string",
             "title": "Id"
@@ -2055,7 +2074,7 @@
         },
         "additionalProperties": false,
         "type": "object",
-        "required": ["paragraph_id", "id", "context", "excerpt"],
+        "required": ["paragraph_id", "target_id", "id", "context", "excerpt"],
         "title": "FieldLocation"
       },
       "FieldRemoval": {

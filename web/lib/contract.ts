@@ -146,6 +146,7 @@ const reviewChoice = z.object({ id, context: z.string() });
 const editorLocation = z.extend(reviewChoice, {
   excerpt: z.string(),
   paragraph_id: z.optional(z.string()),
+  target_id: z.optional(z.string()),
   headings: z.optional(z.array(heading)),
 });
 

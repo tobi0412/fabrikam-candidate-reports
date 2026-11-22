@@ -303,7 +303,7 @@ export function ProposalReview({
         setCorrection(result);
         if (result.suggestion) {
           setViewLocation({
-            id: result.suggestion.paragraph_id,
+            id: "field-" + result.suggestion.operation.field_id,
             label: result.suggestion.context,
           });
         }

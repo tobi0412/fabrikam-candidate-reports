@@ -5,6 +5,7 @@ from zipfile import ZipFile
 
 import pytest
 from docx import Document
+from docx.enum.text import WD_COLOR_INDEX
 from fabrikam.accounts import seed_account
 from fabrikam.api.app import create_app
 from fabrikam.contracts.model import ModelRateLimited, ModelResponse
@@ -14,9 +15,11 @@ from fabrikam.contracts.word import (
     DocumentPage,
     DocumentPages,
     EditField,
+    Field,
     FieldEditError,
     MappingReview,
     RemoveField,
+    TemplateMapping,
     TextTarget,
 )
 from fabrikam.database import connect, fetch
@@ -195,6 +198,85 @@ def test_document_view_keeps_layout_xml_and_strips_external_relationships() -> N
     assert rendered.tables[0].rows[1].cells[1].text.startswith("[ROLE]")
     assert rendered.sections[0].page_width == 7.5 * 914400
     assert anchors["field-role_title"].startswith("p-")
+
+
+@pytest.mark.parametrize(
+    ("original", "selected", "text", "highlighted"),
+    [
+        (
+            True,
+            "field-client",
+            "This is done for [Client name] as [ROLE].",
+            "Client name",
+        ),
+        (
+            False,
+            "field-client",
+            "This is done for Sample Client as Sample Role.",
+            "Sample Client",
+        ),
+        (
+            False,
+            "field-role",
+            "This is done for Sample Client as Sample Role.",
+            "Sample Role",
+        ),
+    ],
+)
+def test_document_view_highlights_only_the_selected_word_value(
+    original: bool, selected: str, text: str, highlighted: str
+) -> None:
+    doc = Document()
+    paragraph = doc.add_paragraph()
+    paragraph.add_run("This is done for [Client ").bold = True
+    paragraph.add_run("name] as [ROLE].").italic = True
+    source = BytesIO()
+    doc.save(source)
+    package = Package(source.getvalue())
+    (paragraph,) = package.paragraphs.values()
+    fields = tuple(
+        Field(
+            id=label.lower(),
+            label=label,
+            description=label,
+            source=CVSource(kind="cv"),
+            target=TextTarget(
+                kind="text",
+                paragraph=paragraph.path,
+                start=paragraph.text.index(marker),
+                end=paragraph.text.index(marker) + len(marker),
+            ),
+            removable_block=None,
+        )
+        for label, marker in (("Client", "[Client name]"), ("Role", "[ROLE]"))
+    )
+    review = MappingReview(
+        mapping=TemplateMapping(
+            docx_sha256=sha256(source.getvalue()).hexdigest(),
+            fields=fields,
+            groups=(),
+            protected_regions=(),
+            candidate_name_field_id=None,
+        ),
+        issues=(),
+    )
+
+    prepared, anchors = _prepare(
+        source.getvalue(), review, original=original, selected=selected
+    )
+    (rendered,) = Document(BytesIO(prepared)).paragraphs
+    assert rendered.text == text
+    assert (
+        "".join(
+            run.text
+            for run in rendered.runs
+            if run.font.highlight_color == WD_COLOR_INDEX.YELLOW
+        )
+        == highlighted
+    )
+    assert rendered.runs[0].bold is True
+    assert rendered.runs[-1].italic is True
+    assert selected in anchors
 
 
 def test_scope_options_and_required_fields() -> None:
@@ -427,8 +509,10 @@ async def test_fields_edit_real_queued_report_snapshots(
     database: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The platform-independent HTTP check replaces only the sandbox boundary.
-    def render(docx: bytes, review: MappingReview, *, original: bool) -> DocumentPages:
-        prepared, _ = _prepare(docx, review, original=original)
+    def render(
+        docx: bytes, review: MappingReview, *, original: bool, selected: str | None
+    ) -> DocumentPages:
+        prepared, _ = _prepare(docx, review, original=original, selected=selected)
         doc = Document(BytesIO(prepared))
         return DocumentPages(
             pages=[
