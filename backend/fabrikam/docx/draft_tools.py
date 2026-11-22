@@ -78,7 +78,7 @@ class Expand(ContractModel):
     child_id: Identifier
 
 
-class CandidateRole(ContractModel):
+class CandidateEmployment(ContractModel):
     field_id: Identifier
 
 
@@ -125,9 +125,9 @@ TOOLS = (
         Expand,
     ),
     _tool(
-        "use_cv_role",
-        "For an offered current/latest employment role field, use the candidate's CV rather than the assignment job title. Bind the same evidenced Word location.",
-        CandidateRole,
+        "use_cv_employment",
+        "Use the candidate's CV for an offered current/latest employment role or employer. Preserve its evidenced Word location.",
+        CandidateEmployment,
     ),
     _tool(
         "flatten_repeat",
@@ -258,15 +258,15 @@ class DraftTools:
             item["choice_count"] = len(offered)
             exact = _pinned_choices(field, offered)
             target = field.required_target
-            if exact and self._candidate_role(check, field):
+            if exact and self._candidate_employment(check, field):
                 item["location"] = (check.context(target) or "")[:140]
                 item["source"] = field.source.model_dump(mode="json")
                 item["next_action"] = {
-                    "name": "use_cv_role",
+                    "name": "use_cv_employment",
                     "arguments": {"field_id": field.id},
                 }
                 item["reason"] = (
-                    "The Word section asks for the candidate’s current employment, but this draft would insert the assignment's target role."
+                    "The Word section asks for the candidate’s current employment, but this field takes its value from the assignment."
                 )
                 continue
             if exact and isinstance(target, TextTarget):
@@ -302,11 +302,11 @@ class DraftTools:
                     break
         if "next_action" not in status:
             for field, _ in check.fields.values():
-                if field.target is None or not self._candidate_role(check, field):
+                if field.target is None or not self._candidate_employment(check, field):
                     continue
-                args = CandidateRole(field_id=field.id)
+                args = CandidateEmployment(field_id=field.id)
                 try:
-                    self._use_cv_role(args, check)
+                    self._use_cv_employment(args, check)
                 except (FieldEditError, InvalidMappingChoice, MappingValidationError):
                     continue
                 status["source_finding"] = {
@@ -316,7 +316,7 @@ class DraftTools:
                     "expected_source": "candidate CV",
                 }
                 status["next_action"] = {
-                    "name": "use_cv_role",
+                    "name": "use_cv_employment",
                     "arguments": args.model_dump(mode="json"),
                 }
                 status["guidance"] = (
@@ -347,9 +347,9 @@ class DraftTools:
                 ),
                 (),
             )
-            if self._candidate_role(check, field):
+            if self._candidate_employment(check, field):
                 raise InvalidMappingChoice(
-                    "Use the offered CV role correction before binding the employment slot."
+                    "Use the offered CV employment correction before binding this slot."
                 )
             choice = _pinned_choices(field, choices).get(selection.disposition)
             if choice is None:
@@ -411,10 +411,10 @@ class DraftTools:
         evidence = self._scope_evidence(check, issue)
         if evidence is not None:
             result["scope_evidence"] = evidence
-        if _pinned_choices(field, choices) and self._candidate_role(check, field):
+        if _pinned_choices(field, choices) and self._candidate_employment(check, field):
             result["choices"] = []
             result["next_action"] = {
-                "name": "use_cv_role",
+                "name": "use_cv_employment",
                 "arguments": {"field_id": field_id},
             }
             result["expected_source"] = "candidate CV"
@@ -519,7 +519,7 @@ class DraftTools:
             self.package, previous, mapping, _accepted(mapping), changed_field=""
         )
 
-    def _candidate_role(self, check: MappingCheck, field: Field) -> bool:
+    def _candidate_employment(self, check: MappingCheck, field: Field) -> bool:
         # Require source-document evidence. Model-authored labels and descriptions
         # alone cannot override assignment data or candidate identity.
         target = field.target or field.required_target
@@ -528,7 +528,6 @@ class DraftTools:
             or field.candidate_name_copy
             or field.id == check.mapping.candidate_name_field_id
             or not isinstance(field.source, PositionSource)
-            or field.source.key != "job_title"
             or any(
                 _intersects(region.region, target) for region in check.protected_regions
             )
@@ -556,14 +555,18 @@ class DraftTools:
         ):
             return False
         caption = paragraph.context.rsplit(" / ", 1)[-1].casefold()
-        if caption not in {
-            "position",
-            "role",
-            "title",
-            "job title",
-            "position title",
-            "job role",
-        }:
+        captions = {
+            "job_title": {
+                "position",
+                "role",
+                "title",
+                "job title",
+                "position title",
+                "job role",
+            },
+            "hiring_company": {"company", "company name", "employer", "employer name"},
+        }
+        if caption not in captions[field.source.key]:
             return False
         return not any(
             slot.target == target
@@ -575,7 +578,9 @@ class DraftTools:
             )
         )
 
-    def _use_cv_role(self, args: CandidateRole, check: MappingCheck) -> MappingReview:
+    def _use_cv_employment(
+        self, args: CandidateEmployment, check: MappingCheck
+    ) -> MappingReview:
         if args.field_id not in check.fields:
             raise InvalidMappingChoice("field_unavailable")
         field, owner = check.fields[args.field_id]
@@ -583,9 +588,9 @@ class DraftTools:
             i.field_id == field.id for i in self._blocked()
         ):
             raise InvalidMappingChoice("field_not_blocked")
-        if not self._candidate_role(check, field):
+        if not self._candidate_employment(check, field):
             raise InvalidMappingChoice(
-                "Word source does not identify this slot as the candidate’s current employment role."
+                "Word source does not identify this slot as the candidate’s current role or employer."
             )
         entries = _editable_targets(
             check, self.review, scopes_requested=((field, owner),)
@@ -803,9 +808,9 @@ class DraftTools:
                 if not any(i.field_id == choice.field_id for i in self._blocked()):
                     return {"ok": False, "error": "field_not_blocked"}
                 field, owner = check.fields[choice.field_id]
-                if self._candidate_role(check, field):
+                if self._candidate_employment(check, field):
                     raise InvalidMappingChoice(
-                        "Use the offered CV role correction before binding the employment slot."
+                        "Use the offered CV employment correction before binding this slot."
                     )
                 selected = next(
                     (
@@ -829,8 +834,10 @@ class DraftTools:
                 updated = self._resolve_samples(ResolveSamples.model_validate(args))
             elif name == "expand_repeat":
                 updated = self._expand(Expand.model_validate(args), check)
-            elif name == "use_cv_role":
-                updated = self._use_cv_role(CandidateRole.model_validate(args), check)
+            elif name == "use_cv_employment":
+                updated = self._use_cv_employment(
+                    CandidateEmployment.model_validate(args), check
+                )
             elif name == "flatten_repeat":
                 updated = self._flatten(Flatten.model_validate(args), check)
             elif name == "retain_shared_line":

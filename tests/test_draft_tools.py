@@ -369,7 +369,7 @@ def test_assignment_role_and_candidate_identity_cannot_be_overridden() -> None:
     review = MappingReview(mapping=m, issues=(unresolved(candidate), unresolved(cover)))
     tools = DraftTools(doc, review)
     for f in (candidate, cover):
-        assert not tools.apply("use_cv_role", {"field_id": f.id})["ok"]
+        assert not tools.apply("use_cv_employment", {"field_id": f.id})["ok"]
     assert tools.review == review
 
 
@@ -413,12 +413,17 @@ def test_scope_edit_does_not_guess_between_two_matching_word_locations() -> None
     assert tools.review == review
 
 
-def test_bound_current_role_discovery_preserves_cover_and_exact_placements() -> None:
+def test_bound_current_employment_discovery_preserves_assignment_and_exact_placements() -> (
+    None
+):
     doc = Document()
     doc.add_heading("Current Assignment Role", 1)
     doc.add_paragraph("Position:\t")
+    doc.add_paragraph("Company:\t")
     doc.add_heading("Current Employment", 1)
     doc.add_paragraph("Position:\t")
+    doc.add_paragraph("Company:\t")
+    doc.add_paragraph("Client:\t")
     data = BytesIO()
     doc.save(data)
     package = Package(data.getvalue())
@@ -429,33 +434,47 @@ def test_bound_current_role_discovery_preserves_cover_and_exact_placements() -> 
             label=name,
             description=name,
             target=next(s.target for s in slots if s.context == location),
-            source=PositionSource(kind="position", key="job_title"),
+            source=PositionSource(kind="position", key=key),
             removable_block=None,
         )
-        for name, location in (
-            ("assignment", "Current Assignment Role / Position"),
-            ("candidate_role", "Current Employment / Position"),
+        for name, location, key in (
+            ("assignment", "Current Assignment Role / Position", "job_title"),
+            ("candidate_role", "Current Employment / Position", "job_title"),
+            ("candidate_employer", "Current Employment / Company", "hiring_company"),
+            ("hiring_client", "Current Assignment Role / Company", "hiring_company"),
+            ("ambiguous_client", "Current Employment / Client", "hiring_company"),
         )
     ]
     review = MappingReview(mapping=mapping(data.getvalue(), tuple(roles)), issues=())
     tools = DraftTools(data.getvalue(), review)
-    assert not tools.apply("use_cv_role", {"field_id": "assignment"})["ok"]
+    assert not tools.apply("use_cv_employment", {"field_id": "assignment"})["ok"]
     before = tools.review
     status = tools.status()
     assert status["blocker_count"] == 0 and tools.review == before
     assert status["source_finding"]["word_location"] == "Current Employment / Position"
     action = status["next_action"]
     assert action == {
-        "name": "use_cv_role",
+        "name": "use_cv_employment",
         "arguments": {"field_id": "candidate_role"},
     }
     assert tools.apply(action["name"], action["arguments"]) == {
         "ok": True,
         "blocker_count": 0,
     }
+    employer_action = tools.status()["next_action"]
+    assert employer_action == {
+        "name": "use_cv_employment",
+        "arguments": {"field_id": "candidate_employer"},
+    }
+    assert tools.apply(employer_action["name"], employer_action["arguments"])["ok"]
+    for field_id in ("hiring_client", "ambiguous_client"):
+        assert not tools.apply("use_cv_employment", {"field_id": field_id})["ok"]
     assert tools.review.mapping.fields == (
         roles[0],
         roles[1].model_copy(update={"source": CVSource(kind="cv")}),
+        roles[2].model_copy(update={"source": CVSource(kind="cv")}),
+        roles[3],
+        roles[4],
     )
     assert "source_finding" not in tools.status()
     validate_approved_mapping(data.getvalue(), tools.review.mapping)
