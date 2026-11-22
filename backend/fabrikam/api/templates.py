@@ -505,7 +505,11 @@ async def view_document(
         elif body.mode not in ("original", "draft"):
             raise invalid()
         content = await run_in_threadpool(
-            render_document_view, docx, review, original=body.mode == "original"
+            render_document_view,
+            docx,
+            review,
+            original=body.original or body.mode == "original",
+            selected=body.selected,
         )
     except (FieldEditError, InvalidMappingChoice, MappingValidationError):
         raise ApiError(

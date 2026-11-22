@@ -17,7 +17,7 @@ from fabrikam.contracts.word import (
     TextTarget,
 )
 
-from .document_view import paragraph_anchor
+from .document_view import paragraph_anchor, target_anchor
 from .identity import candidate_label
 from .mapping import (
     MappingCheck,
@@ -152,6 +152,7 @@ def field_editor_options(
                     context=choice.context,
                     excerpt=paragraph.visible,
                     paragraph_id=paragraph_anchor(paragraph.path),
+                    target_id=target_anchor(choice.target),
                     headings=outline.headings(path) if group is None else (),
                 )
             )

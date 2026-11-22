@@ -31,7 +31,7 @@ export function DocumentView({
   const viewerId = useId();
   const aside = useRef<HTMLElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
-  const target = useRef<HTMLSpanElement>(null);
+  const sheetElement = useRef<HTMLDivElement>(null);
   const [attempt, setAttempt] = useState(0);
   const [expanded, setExpanded] = useState(true);
   const [original, setOriginal] = useState(false);
@@ -43,17 +43,20 @@ export function DocumentView({
     message: string;
     stale: boolean;
   }>();
-  const mode = original ? "original" : (pending?.mode ?? "draft");
+  const mode = pending?.mode ?? (original ? "original" : "draft");
   const body = JSON.stringify({
     expected_revision: revision,
-    ...(original || !pending ? { mode } : pending),
+    ...(pending ?? { mode }),
+    ...(pending && original ? { original } : {}),
+    selected: location?.id,
   });
   const requestKey = JSON.stringify([path, body, attempt]);
   const current = shown?.key === requestKey;
   const failure = failed?.key === requestKey ? failed : undefined;
   const error = failure?.message;
   const loading = !current && !error;
-  const selected = location && shown?.pages.locations[location.id];
+  const selected =
+    current && location ? shown.pages.locations[location.id] : undefined;
   const page = shown?.pages.pages[pageIndex];
   const sheet: (CSSProperties & { "--page-aspect": number }) | undefined =
     page && {
@@ -129,18 +132,19 @@ export function DocumentView({
       selected &&
       pageIndex === selected.page &&
       scroll.current &&
-      target.current
+      sheetElement.current
     )
       scroll.current.scrollTop =
-        target.current.offsetTop - scroll.current.clientHeight / 3;
+        sheetElement.current.offsetTop +
+        selected.top * sheetElement.current.offsetHeight -
+        scroll.current.clientHeight / 3;
   }, [expanded, location, pageIndex, selected, zoom]);
 
-  const viewLabel =
-    mode === "original"
-      ? "Original template"
-      : pending
-        ? "Unsaved changes"
-        : "Saved draft";
+  const viewLabel = original
+    ? "Original template"
+    : pending
+      ? "Unsaved changes"
+      : "Saved draft";
 
   return (
     <aside ref={aside} className="document-view" aria-label="Word document">
@@ -220,7 +224,7 @@ export function DocumentView({
           aria-busy={loading}
         >
           {page && (
-            <div className="document-sheet" style={sheet}>
+            <div ref={sheetElement} className="document-sheet" style={sheet}>
               {/* eslint-disable-next-line @next/next/no-img-element -- local page raster, already sized */}
               <img
                 src={`data:image/jpeg;base64,${page.image}`}
@@ -229,15 +233,6 @@ export function DocumentView({
                 alt=""
               />
               <p className="sr-only">{page.text}</p>
-              {selected?.page === pageIndex && (
-                <span
-                  ref={target}
-                  className="document-marker"
-                  data-active=""
-                  style={{ top: `${100 * selected.top}%` }}
-                  aria-hidden="true"
-                />
-              )}
             </div>
           )}
         </div>

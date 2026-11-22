@@ -70,10 +70,17 @@ test("a Manager adds, edits and removes fields against saved Word", async ({
   await card
     .getByRole("button", { name: "Show in document: Candidate name" })
     .click();
-  await expect(wordPage.locator("[data-active]")).toBeVisible();
   await expect(
     documentPane.getByText("Candidate name on page 1")
   ).toBeVisible();
+  await documentPane
+    .getByRole("button", { name: "Original", exact: true })
+    .click();
+  await expect(wordPage).toContainText("Candidate: [NAME]");
+  await expect(
+    documentPane.getByText("Candidate name on page 1")
+  ).toBeVisible();
+  await documentPane.getByRole("button", { name: "Saved draft" }).click();
   await expect(card.getByText(/its label stays in Word/)).toHaveCount(0);
   const career = card.getByRole("region", { name: /Career history/ });
   await expect(career.getByText("Repeats for each entry")).toBeVisible();
@@ -108,7 +115,9 @@ test("a Manager adds, edits and removes fields against saved Word", async ({
     })
     .click();
   await location.selectOption({ index: 1 });
-  await expect(editorPage.locator("[data-active]")).toBeVisible();
+  await expect(
+    dialog.getByText("Candidate Details / Recruiter note on page 1")
+  ).toBeVisible();
   await expect(editorPage).toContainText(
     "Recruiter note: Sample New field (verified)"
   );
@@ -248,7 +257,7 @@ test("a Manager adds, edits and removes fields against saved Word", async ({
     "Recruiter note:  (verified)"
   );
   await expect(editorPage).toContainText(/Recruiter note:\s+\(verified\)/);
-  await expect(editorPage.locator("[data-active]")).toBeVisible();
+  await expect(dialog.getByText("Hiring diary on page 1")).toBeVisible();
   await page.screenshot({
     path: testInfo.outputPath("field-editor-390-removal.png"),
   });

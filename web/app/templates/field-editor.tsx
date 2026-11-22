@@ -108,11 +108,12 @@ function FieldForm({
   const location = section?.choices.find(({ id }) => id === choiceId);
   const source = sources.find(({ value }) => value === sourceValue)?.source;
   const removal = options.removal;
+  const locationId = location?.target_id ?? location?.paragraph_id;
   const wordLocation =
     edit.kind === "remove" && removal?.paragraph_id
       ? { id: removal.paragraph_id, label: edit.field.label }
-      : location?.paragraph_id
-        ? { id: location.paragraph_id, label: location.context }
+      : location && locationId
+        ? { id: locationId, label: location.context }
         : field
           ? { id: "field-" + field.field_id, label: field.label }
           : undefined;
@@ -445,14 +446,18 @@ export function FieldEditorDialog({
             : state.options.sections
                 .find((section) => section.group_id === change.group_id)
                 ?.choices.find((choice) => choice.id === change.choice_id);
+        const locationId =
+          location && "target_id" in location
+            ? (location.target_id ?? location.paragraph_id)
+            : location?.paragraph_id;
         dialog.current?.close();
         saved(
           updated,
           notice,
-          location?.paragraph_id
+          locationId
             ? {
-                id: location.paragraph_id,
-                label: location.context ?? "Updated Word location",
+                id: locationId,
+                label: location?.context ?? "Updated Word location",
               }
             : undefined
         );

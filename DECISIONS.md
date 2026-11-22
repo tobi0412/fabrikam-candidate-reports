@@ -546,10 +546,14 @@ Use the generation job’s creation date in UTC so retries send the same report 
 
 Treat the standalone Client paragraph immediately after the authored cover position line as a hiring-company slot. Fill it from the job's saved Position value, just as for a mapped client slot in the confidentiality notice. A draft created from a confirmed version that missed the cover slot runs fresh template analysis. The Manager confirms and activates the new version before it is used for new generations. Existing reports and queued template snapshots are immutable.
 
+### Selected values in the template viewer
+
+Highlight the selected value in the disposable Word copy. In the original view, highlight the text inside square brackets or double braces when they enclose a mapped placeholder. In the draft view, highlight the illustrative value. Use the saved Word span to identify each field even when several appear in the same paragraph. A blank original slot and a removed value can still be located by their paragraph.
+
 ### Reflect on every template analysis
 
 Run reflection after the initial Word mapping and after every repair, including when validation found no issues. The reflection model sees ordered Word text and mapped spans, including paragraphs that the initial scanner missed. Keep protected Comments out of the reflection input. Route new findings with valid editable locations back to repair. The repair model can select the offered Word span, keep the text as written, or leave the finding open for the Manager. Apply the selections through the Word validator and reflect again on the resulting draft. Allow up to two reflection-driven repair rounds. Stop when reflection finds no new repairable issues or the limit is reached, and publish the latest validated draft with any unresolved issues. Template confirmation remains a Manager action.
 
 Checkpoint the draft and repair round before dispatch. The worker retries a rate-limited reflection or repair from the saved stage without repeating earlier stages or consuming another round. An interrupted repair that was already dispatched remains spent. On a multi-batch reflection, checkpoint each completed batch’s findings before dispatching the next batch. Reflection uses the same shared model budget as template analysis.
 
-Treat Fabrikam as the search firm preparing the report. Its name and branding, including standalone `FABRIKAM`, are permanent boilerplate and are not candidate or hiring-company values.
+Treat Fabrikam as the search firm preparing the report. Its name and branding, including standalone `FABRIKAM`, are permanent boilerplate and are not candidate or hiring-company values. When template analysis flags an ambiguous sample as fixed or editable, show the Manager the validated choices inline: fill the value from its mapped source or retain the authored Word text. Do not route this ambiguity through the generic field editor.

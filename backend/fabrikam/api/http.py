@@ -107,6 +107,8 @@ class CorrectionRequest(TemplateRevision):
 
 class DocumentViewRequest(TemplateRevision):
     mode: Literal["original", "draft", "field", "location"]
+    original: bool = False
+    selected: OpaqueId | None = None
     change: FieldChange | None = None
     field_id: OpaqueId | None = None
     choice_id: OpaqueId | None = None
