@@ -1,7 +1,7 @@
 """Deterministic engine doubles for exercising the real portal and queue."""
 
 import hashlib
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from io import BytesIO
 from zipfile import BadZipFile, ZipFile
 
@@ -297,6 +297,8 @@ class Pdf:
         request: ExtractionRequest,
         *,
         executor: ModelExecutor,
+        position: PositionValues | None = None,
+        report_date: date | None = None,
         selection: CvSelection | None = None,
         save_selection: SaveCvSelection | None = None,
     ) -> ExtractionResult:

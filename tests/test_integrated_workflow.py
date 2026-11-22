@@ -46,6 +46,7 @@ __all__ = ["database"]
 class WorkflowProvider:
     def __init__(self) -> None:
         self.cv_calls: list[str] = []
+        self.report_dates: list[str] = []
 
     def estimate_input_tokens(self, request: ModelRequest) -> int:
         return 600
@@ -67,8 +68,17 @@ class WorkflowProvider:
         else:
             response = cv_response(version=version)
         if "root" in request.response_schema["properties"]:
+            metadata = request.input_text.rsplit(
+                "--- Report assignment metadata ---\n", 1
+            )[1]
+            assert json.loads(metadata.splitlines()[0].removeprefix("position: ")) == {
+                "job_title": "Platform Lead",
+                "hiring_company": "Example Hiring",
+            }
+            self.report_dates.append(metadata.splitlines()[-1])
             self.cv_calls.append("extract")
             return extraction_response(response)
+        assert "Report assignment metadata" not in request.input_text
         self.cv_calls.append("classify")
         return selection_response(response)
 
@@ -77,6 +87,7 @@ async def test_revised_template_download_traces_to_revision(database: str) -> No
     for username, role in (("manager", "Manager"), ("consultant", "Consultant")):
         await seed_account(database, username, USER_PASSWORD, role)
     clock = Clock()
+    clock.advance(12 * 3600 - 60)  # Queue the first report a minute before UTC midnight.
     api = create_app(url=database, origin=ORIGIN, secure_cookie=True, clock=clock)
     versions: tuple[Literal["v1", "v2"], ...] = ("v1", "v2")
     provider = WorkflowProvider()
@@ -120,8 +131,11 @@ async def test_revised_template_download_traces_to_revision(database: str) -> No
             assert response.status_code == 201
             item = response.json()["accepted"][0]
             candidates[variant] = item["candidate_id"]
+            queued_date = clock().date().isoformat()
+            clock.advance(120)
             before = len(provider.cv_calls)
             assert await worker.run_once()
+            assert provider.report_dates[-1] == f"report_date: {queued_date}"
             assert provider.cv_calls[before:] == ["classify", "extract"]
             attachment = await download(client, item["candidate_id"])
             rendered = report_text(attachment)

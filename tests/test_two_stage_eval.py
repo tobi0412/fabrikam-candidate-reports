@@ -1,5 +1,5 @@
 import json
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from math import ceil, floor
 
 import pymupdf
@@ -11,6 +11,7 @@ from fabrikam.contracts.extraction import (
     TextEvidence,
 )
 from fabrikam.contracts.model import ModelRateLimited, ModelRequest, ModelResponse
+from fabrikam.contracts.render import PositionValues
 from fabrikam.extraction import two_stage
 from fabrikam.model import AzureOpenAIProvider
 
@@ -143,12 +144,20 @@ async def test_mixed_text_preserves_line_numbers_and_rejects_unselected_quotes()
     assert "1 | I am applying from London" in first.input_text
     assert [image.page for image in first.images] == [3]
     assert not second.images
-    assert second.input_text.splitlines() == [
+    cv_text, metadata_header, metadata = second.input_text.rpartition(
+        "\n\n--- Report assignment metadata ---\n"
+    )
+    assert metadata_header
+    assert cv_text.splitlines() == [
         "--- PDF page 2 (text) ---",
         "2 | Curriculum Vitae",
         "3 | Alex Example",
         "5 | Education",
     ]
+    position, template_version, report_date = metadata.splitlines()
+    assert position == "position: null"
+    assert template_version == "template_version_id: synthetic-v2"
+    assert date.fromisoformat(report_date.removeprefix("report_date: ")) == date.today()
     assert result.is_cv
     assert result.root.fields["location"] is None
     name = result.root.fields["candidate_name"]
@@ -355,6 +364,9 @@ async def test_scanned_cv_after_text_letter_can_use_only_image_input() -> None:
         pdf_bytes("combined-scan"),
         await run_live.build_request(),
         executor=run_live.LiveExecutor(provider),
+        position=PositionValues(
+            job_title="Platform Lead", hiring_company="Example Hiring"
+        ),
     )
     first, second = provider.requests
     assert "Application letter" in first.input_text
@@ -366,6 +378,13 @@ async def test_scanned_cv_after_text_letter_can_use_only_image_input() -> None:
     )
     assert "image line 1 |" in second.input_text
     assert "Application letter" not in second.input_text
+    assert "Example Hiring" not in first.input_text
+    assert "Example Hiring" not in second.system_prompt
+    metadata = second.input_text.rsplit("--- Report assignment metadata ---\n", 1)[1]
+    assert json.loads(metadata.splitlines()[0].removeprefix("position: ")) == {
+        "job_title": "Platform Lead",
+        "hiring_company": "Example Hiring",
+    }
     assert "candidate_name" not in first.system_prompt
     assert "Treat an application letter as a letter" in first.system_prompt
     assert "Copy the organization name alone" in second.system_prompt
@@ -376,3 +395,24 @@ async def test_scanned_cv_after_text_letter_can_use_only_image_input() -> None:
     assert [image.page for image in second.images] == [2]
     case = next(case for case in CASES if case.variant == "combined-scan")
     assert all(score_case(case, result).values())
+
+
+async def test_assignment_title_cannot_supply_a_candidate_role() -> None:
+    response = cv_response()
+    root = json.loads(response.output_json)["root"]
+    titles = root["groups"]["employment"][0]["groups"]["roles"]
+    titles[1]["fields"]["title"]["value"] = "Platform Lead"
+    provider = ScriptedModelProvider(
+        selection_response(response), _response({"root": root})
+    )
+    result = await two_stage.extract_cv(
+        pdf_bytes(),
+        await run_live.build_request(),
+        executor=run_live.LiveExecutor(provider),
+        position=PositionValues(
+            job_title="Platform Lead", hiring_company="Example Hiring"
+        ),
+    )
+    roles = result.root.groups["employment"][0].groups["roles"]
+    assert roles[0].fields["title"] is not None
+    assert roles[1].fields["title"] is None

@@ -537,3 +537,9 @@ Ignore model claims that mark an explicit value slot, unavailable ID, or duplica
 Word value slots beside an explicit tab-separated X marker and explicit candidate-name placeholders in the running header take precedence over conflicting model claims that they are fixed. Reviewable drafts may resolve these older conflicts at their pinned target when the Word validator offers exactly that target. A named header field must already be linked to the canonical candidate name for this draft repair.
 
 For a sample with competing fixed and editable claims and one validated Word span, the normal analysis repair pass asks the model to review that classification using the sample and surrounding paragraph. The model chooses an offered action or leaves the sample for Manager review. When the classification stays open, the review offers filling the value or preserving the authored wording where Word validation permits both. Either action uses the existing revision check and preserves unrelated placements. Repeat-boundary conflicts retain priority in the bounded repair pass.
+
+### Report assignment and cover client
+
+Send the job's saved hiring company and target position as labeled data in the extraction request, alongside the selected CV content and the approved template's field definitions. The prompt permits that context when a field explicitly asks for role relevance. CV values still require source evidence. The CV selection step remains independent of the assignment.
+
+Use the generation job’s creation date in UTC so retries send the same report date. Include that date and the pinned template version ID with that assignment metadata. Use the generation date only when a mapped field explicitly needs date context; CV-sourced values still require CV evidence.
