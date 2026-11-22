@@ -700,3 +700,82 @@ async def test_reflection_driven_repair_retries_the_same_round(
         )
     assert len(model.calls) == 5
     assert model.calls[2] == model.calls[3]
+
+
+async def test_late_reflection_rate_limit_preserves_first_batch_findings(
+    analysis_db: tuple[str, Clock, bytes],
+) -> None:
+    url, clock, _ = analysis_db
+    missed = "Commissioning Organization"
+    doc = Document(BytesIO(_source(missed_value=missed)))
+    comments = next(p for p in doc.paragraphs if p.text == "Comments")
+    for i in range(10):
+        comments.insert_paragraph_before(f"{i} " + "ordinary text " * 38)
+    stream = BytesIO()
+    doc.save(stream)
+
+    def first_batch(request: ModelRequest) -> ModelResponse:
+        record = next(r for r in json.loads(request.input_text) if r["text"] == missed)
+        return ModelResponse(
+            output_json=json.dumps(
+                {
+                    "omissions": [
+                        {
+                            "paragraph": record["id"],
+                            "start": 0,
+                            "end": len(missed),
+                            "label": "Client",
+                            "description": "Hiring company",
+                            "position": "hiring_company",
+                        }
+                    ]
+                }
+            )
+        )
+
+    def limit_second_batch(request: ModelRequest) -> ModelResponse:
+        assert all(r["text"] != missed for r in json.loads(request.input_text))
+        raise ModelRateLimited(clock())
+
+    def defer_to_manager(request: ModelRequest) -> ModelResponse:
+        (issue,) = json.loads(request.input_text)["issues"]
+        assert issue["sample"] == missed
+        return ModelResponse(output_json='{"assignments":{}}')
+
+    model = Script(
+        lambda request: _initial(request, mode="valid"),
+        first_batch,
+        limit_second_batch,
+        _approve_reflection,
+        defer_to_manager,
+        _approve_reflection,
+        _approve_reflection,
+    )
+    async with worker_lease(url) as connection:
+        assert connection is not None
+        await connection.execute(
+            "UPDATE template_proposals SET docx = %s", (stream.getvalue(),)
+        )
+        worker = Worker(
+            Queue(connection, clock, clock.sleep), default_word(), default_pdf(), model
+        )
+        assert await worker.run_once()
+        job = await fetch(connection, "SELECT state FROM jobs")
+        assert job["state"] == "retry_wait"
+
+    clock.advance(10)
+    async with worker_lease(url) as connection:
+        assert connection is not None
+        worker = Worker(
+            Queue(connection, clock, clock.sleep), default_word(), default_pdf(), model
+        )
+        assert await worker.run_once()
+        proposal = await fetch(
+            connection, "SELECT state, review FROM template_proposals"
+        )
+        assert proposal["state"] == "reviewable"
+        review = MappingReview.model_validate_json(json.dumps(proposal["review"]))
+        (field,) = (f for f in review.mapping.fields if f.label == "Client")
+        assert (field.id, "fixed_or_editable") in _blockers(review)
+    assert model.calls[2] == model.calls[3]
+    assert not model.steps

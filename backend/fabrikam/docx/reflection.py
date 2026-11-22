@@ -1,7 +1,7 @@
 """Review the Word source for editable values missed by the initial mapping."""
 
 import json
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from typing import cast
 
 from pydantic import JsonValue, ValidationError
@@ -63,6 +63,9 @@ class Omission(ContractModel):
     position: PositionKey | None = None
 
 
+type CompletedBatches = tuple[tuple[Omission, ...], ...]
+
+
 class ReflectionResponse(ContractModel):
     omissions: tuple[Omission, ...]
 
@@ -110,6 +113,9 @@ async def reflect_template(
     package: Package,
     review: MappingReview,
     executor: ModelExecutor,
+    *,
+    completed: CompletedBatches = (),
+    save_batches: Callable[[CompletedBatches], Awaitable[None]] | None = None,
 ) -> MappingReview:
     mapping = review.mapping
     check = MappingCheck(package, mapping)
@@ -177,8 +183,16 @@ async def reflect_template(
         *(field.id for field, _ in check.fields.values()),
         *(group.id for group in _items(mapping.groups)),
     }
-    for batch, offered in _batches(records()):
-        for item in await _reflect_batch(executor, batch):
+    batches = list(completed)
+    for index, (batch, offered) in enumerate(_batches(records())):
+        if index < len(completed):
+            omissions = completed[index]
+        else:
+            if save_batches is not None and index > len(completed):
+                await save_batches(tuple(batches))
+            omissions = await _reflect_batch(executor, batch)
+            batches.append(omissions)
+        for item in omissions:
             if item.paragraph not in offered:
                 raise MappingValidationError(
                     "The template reflection used an unavailable Word location."
