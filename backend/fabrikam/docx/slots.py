@@ -34,7 +34,7 @@ from .mapping import Placement, _child_index, _contains, _fields, make_review
 from .package import LocatorError, Package, Paragraph, W, blank_anchor, heading_level
 
 _MARKER = re.compile(r"\[[^\[\]\r\n]+\]|\{\{[^{}\r\n]+\}\}|_{3,}")
-_X_COLUMN = re.compile(r"^ *(XXXX) *\t")
+_X_COLUMN = re.compile(r"^ *(X{3,4}) *\t")
 _LABEL = re.compile(r"[^a-z0-9]+")
 _LABELED_VALUE = re.compile(r"[^:\t\n]+[:\t][ \t]*(?P<value>\S[^\n]*)$")
 
@@ -103,12 +103,23 @@ Map each example name beneath a standalone Candidate label as a separate candida
 with no alternatives. Designate one as candidate_name_slot.
 The review blocks approval for any slot left unclassified."""
 _X_COLUMN_PROMPT = """
-A leading XXXX followed by a Word tab is an independent value in the first column.
-Use the section and the neighboring value to infer the fact for that column, such as
-a year or period when the context supports it. Do not request the value to the right
-of the tab as part of the first field. Interpret the right-hand slot separately.
-Never use either slot as an alternative location. Leave an unclear slot unassigned
-so a Manager can interpret it. Never infer dates or other candidate facts from XXXX."""
+Each paired_rows entry identifies a left title slot and its right-hand details in one
+Word row. Interpret them together: what entity does the right-hand example describe?
+Name each field for the fact to extract, using human-readable labels. XXX or XXXX is a
+generic title placeholder. In Education, an example course or degree on the right calls
+for its institution on the left. In career history, a role on the right calls for its
+employer on the left. A first-column date requires evidence from the template, such
+as a Year or Period column heading. Explicit column labels override these defaults.
+preceding_columns, when present, is adjacent authored text: distinguish column labels
+from values in another record. When these are column headings, put their
+preceding_sample_slots IDs in fixed_samples. Do not extract a heading.
+For a list, declare a repeat group covering the complete entry even with a single
+example. Extract both facts from the same CV record. A single employer/role line
+needs one group; nest roles only if the document has a distinct child block.
+A right-hand course or role example is a fillable slot. Give it its own field.
+Do not put either slot in alternatives. If the meaning is unsupported by the section,
+headings and adjacent details, leave the unclear slot unassigned for Manager review.
+A missing CV fact stays blank. Template examples are never evidence of a CV fact."""
 
 
 class SlotField(ContractModel):
@@ -300,6 +311,48 @@ def _scan(
     return slots
 
 
+def _paired_rows(package: Package, slots: list[Slot]) -> list[dict[str, JsonValue]]:
+    by_paragraph: dict[tuple[str, tuple[int, ...]], list[int]] = {}
+    sample_ids: dict[tuple[str, tuple[int, ...]], list[int]] = {}
+    for index, slot in enumerate(slots):
+        if slot.valid and slot.sample:
+            path = slot.paragraph.path
+            sample_ids.setdefault((path.part, path.children), []).append(index)
+        if slot.valid and slot.x_column_line:
+            path = slot.paragraph.path
+            by_paragraph.setdefault((path.part, path.children), []).append(index)
+
+    rows: list[dict[str, JsonValue]] = []
+    for indices in by_paragraph.values():
+        paragraph = slots[indices[0]].paragraph
+        path = paragraph.path
+        marker = _x_column(paragraph)
+        left = next((index for index in indices if slots[index].target == marker), None)
+        if left is None:
+            continue
+        row: dict[str, JsonValue] = {
+            "left_slot": left,
+            "right_slots": [index for index in indices if index != left],
+            "section": paragraph.section,
+        }
+        previous = package.paragraphs.get(
+            (path.part, (*path.children[:-1], path.children[-1] - 1))
+        )
+        if (
+            previous
+            and previous.section == paragraph.section
+            and not _x_column(previous)
+        ):
+            columns = previous.visible.split("\t")
+            if len(columns) == 2 and all(0 < len(col.strip()) <= 80 for col in columns):
+                row["preceding_columns"] = [col.strip() for col in columns]
+                prior = (previous.path.part, previous.path.children)
+                if prior in sample_ids:
+                    row["preceding_sample_slots"] = list(sample_ids[prior])
+        rows.append(row)
+    return rows
+
+
 def has_unmapped_x_columns(docx_bytes: bytes, mapping: TemplateMapping) -> bool:
     """Check actual text targets. An optional whole-line removal covers no value."""
     package = Package(docx_bytes)
@@ -407,18 +460,20 @@ async def analyze_slots(
     ]
     assignments = SlotProposal(fields={})
     if source:
+        paired_rows = _paired_rows(package, slots)
         response = await executor.execute(
             ModelRequest(
                 purpose="template_analysis",
                 system_prompt=_PROMPT
                 + (_SAMPLE_PROMPT if any(slot.sample for slot in slots) else "")
-                + (
-                    _X_COLUMN_PROMPT
-                    if any(slot.x_column_line for slot in slots)
-                    else ""
-                ),
+                + (_X_COLUMN_PROMPT if paired_rows else ""),
                 input_text=json.dumps(
-                    {"slots": source}, ensure_ascii=False, separators=(",", ":")
+                    {
+                        "slots": source,
+                        **({"paired_rows": paired_rows} if paired_rows else {}),
+                    },
+                    ensure_ascii=False,
+                    separators=(",", ":"),
                 ),
                 response_schema=cast(
                     dict[str, JsonValue], SlotProposal.model_json_schema()

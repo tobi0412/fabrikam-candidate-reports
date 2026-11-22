@@ -1135,3 +1135,103 @@ async def test_x_tab_column_is_not_covered_by_a_right_hand_alternative() -> None
     assert review.mapping.fields[0].target.start == 4
     with pytest.raises(MappingValidationError):
         validate_approved_mapping(saved.getvalue(), review.mapping)
+
+
+async def test_paired_entry_columns_preserve_the_facts_of_each_record() -> None:
+    doc = Document()
+    doc.add_heading("Education", level=1)
+    doc.add_paragraph("XXX\tSoftware Engineering course")
+    doc.add_heading("Licenses", level=1)
+    doc.add_paragraph("Year\tLicense")
+    doc.add_paragraph("XXXX\tForklift certification")
+    doc.add_heading("Comments", level=1)
+    doc.add_paragraph("XXX\tKeep this prompt")
+    saved = BytesIO()
+    doc.save(saved)
+    source = saved.getvalue()
+
+    class RecordExecutor:
+        async def execute(self, request: ModelRequest) -> ModelResponse:
+            payload = json.loads(request.input_text)
+            rows = payload["paired_rows"]
+            slots = {s["id"]: s for s in payload["slots"]}
+            course, license_row = rows
+            assert course["section"] == "Education"
+            assert slots[course["left_slot"]]["marker"] == "XXX"
+            assert [slots[id_]["marker"] for id_ in course["right_slots"]] == [
+                "Software Engineering course"
+            ]
+            assert "preceding_columns" not in course
+            assert license_row["preceding_columns"] == ["Year", "License"]
+            (header,) = license_row["preceding_sample_slots"]
+            assert slots[header]["marker"] == "License"
+            fields = {}
+            groups = []
+            for row, label, names in [
+                (course, "education", ("Institution", "Course")),
+                (license_row, "licenses", ("Year", "License")),
+            ]:
+                left = row["left_slot"]
+                (right,) = row["right_slots"]
+                fields[left] = {"label": names[0], "description": names[0]}
+                fields[right] = {"label": names[1], "description": names[1]}
+                groups.append({"label": label, "first_slot": left, "last_slot": right})
+            return ModelResponse(
+                output_json=json.dumps(
+                    {
+                        "fields": fields,
+                        "groups": groups,
+                        "fixed_samples": [
+                            s["id"] for s in slots.values() if s["id"] not in fields
+                        ],
+                    }
+                )
+            )
+
+    review = await analyze_template(source, executor=RecordExecutor())
+    validate_approved_mapping(source, review.mapping)
+
+    def entry(**facts: str) -> ResultItem:
+        return ResultItem(
+            fields={
+                k: SupportedValue(
+                    value=v, evidence=(TextEvidence(kind="text", page=1, quote=v),)
+                )
+                for k, v in facts.items()
+            },
+            groups={},
+        )
+
+    result = ExtractionResult(
+        is_cv=True,
+        root=ResultItem(
+            fields={},
+            groups={
+                "education": (
+                    entry(
+                        institution="Berkeley University", course="Software Engineering"
+                    ),
+                    entry(institution="Redwood College", course="Applied Mathematics"),
+                    entry(course="Independent Study"),
+                ),
+                "licenses": (entry(year="2022", license="First Aid"),),
+            },
+        ),
+    )
+    rendered = render_report(
+        source,
+        review.mapping,
+        PositionValues(job_title="Test", hiring_company="Example"),
+        result,
+    )
+    assert [p.text for p in Document(BytesIO(rendered.docx_bytes)).paragraphs] == [
+        "Education",
+        "Berkeley University\tSoftware Engineering",
+        "Redwood College\tApplied Mathematics",
+        "\tIndependent Study",
+        "Licenses",
+        "Year\tLicense",
+        "2022\tFirst Aid",
+        "Comments",
+        "XXX\tKeep this prompt",
+    ]
