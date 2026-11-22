@@ -21,6 +21,7 @@ from fabrikam.contracts.word import (
     MappingReview,
     MappingSummary,
     MappingValidationError,
+    ProtectedRegion,
     RepeatGroup,
     ReviewField,
     ReviewGroup,
@@ -35,6 +36,7 @@ from .package import LocatorError, Package
 from .review_outline import WordOutline
 
 _ID = re.compile(r"[a-z][a-z0-9_]*")
+KEEP_FIXED_CHOICE = "keep-fixed"
 type FieldOwner = tuple[Field, RepeatGroup | None]
 type PlacementRegion = FieldTarget | BlockTarget
 
@@ -193,10 +195,13 @@ class MappingCheck:
                 location = self.context(group.block)
                 try:
                     self.package.block(group.block)
-                    if parent is not None and (
-                        group.block == parent.block
-                        or not _contains(parent.block, group.block)
-                    ):
+                    if parent is not None and group.block == parent.block:
+                        label = group.id.replace("_", " ")
+                        raise LocatorError(
+                            "overlapping_targets",
+                            f"The {label} repeat uses the same Word block as its parent.",
+                        )
+                    if parent is not None and not _contains(parent.block, group.block):
                         raise LocatorError(
                             "overlapping_targets",
                             "The repeat block must be inside its parent.",
@@ -599,7 +604,12 @@ def _editable_targets(
     draft_key: str = "",
 ) -> tuple[EditableFieldTargets, ...]:
     # Slot analysis also uses the mapping validator.
-    from .slots import _removable, _scan
+    from .slots import (
+        _DISPUTED_SAMPLE_MESSAGE,
+        _known_editable_sample,
+        _removable,
+        _scan,
+    )
 
     if check.structure_issues():
         return tuple(
@@ -621,6 +631,12 @@ def _editable_targets(
         issue.field_id: issue.location
         for issue in review.issues
         if issue.severity == "blocking" and issue.location
+    }
+    disputed = {
+        issue.field_id
+        for issue in review.issues
+        if issue.code == "fixed_or_editable"
+        or issue.message == _DISPUTED_SAMPLE_MESSAGE
     }
     accepted = _accepted(review.mapping)
     # Keep IDs from cached location-only reviews readable after the schema grows.
@@ -739,6 +755,28 @@ def _editable_targets(
                         "context": f"{choice.context} ({occurrences[choice.context]})"
                     }
                 )
+        if (
+            not field_editor
+            and field_id in disputed
+            and field_id != review.mapping.candidate_name_field_id
+            and isinstance(target := field.required_target, TextTarget)
+            and any(choice.target == target for choice in candidates)
+            and any(
+                slot.target == target
+                and slot.valid
+                and slot.sample
+                and not _known_editable_sample(slot)
+                for slot in slots
+            )
+        ):
+            candidates.append(
+                TargetChoice(
+                    id=KEEP_FIXED_CHOICE,
+                    context="Keep the original Word text",
+                    target=target,
+                    removable_block=None,
+                )
+            )
         return tuple(candidates)
 
     return tuple(
@@ -783,6 +821,36 @@ def select_mapping_target(
         )
     if selected is None or selected.target == check.fields[field_id][0].target:
         raise InvalidMappingChoice("The choice was not offered for this field.")
+    if choice_id == KEEP_FIXED_CHOICE:
+        if not isinstance(selected.target, TextTarget):
+            raise InvalidMappingChoice("Choose authored Word text to keep fixed.")
+        mapping = review.mapping
+
+        def remove_field(group: RepeatGroup) -> RepeatGroup:
+            return group.model_copy(
+                update={
+                    "fields": tuple(
+                        field for field in group.fields if field.id != field_id
+                    ),
+                    "groups": tuple(remove_field(child) for child in group.groups),
+                }
+            )
+
+        mapping = mapping.model_copy(
+            update={
+                "fields": tuple(
+                    field for field in mapping.fields if field.id != field_id
+                ),
+                "groups": tuple(remove_field(group) for group in mapping.groups),
+                "protected_regions": (
+                    *mapping.protected_regions,
+                    ProtectedRegion(kind="fixed_text", region=selected.target),
+                ),
+            }
+        )
+        return refresh_review(
+            package, review, mapping, accepted, changed_field=field_id
+        )
     placement = Placement(selected.target, selected.removable_block)
     if check.placement_issue(field_id, placement) or _overlaps_accepted(
         field_id, placement, accepted

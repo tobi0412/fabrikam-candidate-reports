@@ -42,8 +42,11 @@ slot with no replaceable text. Include all plausible matches for an ambiguous fi
 Omit source for CV fields. Omit empty nested groups. Do not invent fields.
 Map job title and hiring company to Position values. Use CV sources for Candidate facts.
 A field is a distinct fillable value. Headings, labels, bullets, separators, and prompts
-are not fields. For repeated sample entries, describe one complete prototype per
-distinct repeat structure, including any nested roles. Give fields short descriptions.
+are not fields. Treat Education and Professional Experience as lists when the Word
+layout describes individual credentials or jobs, even if it shows only one example.
+Map one complete prototype per distinct repeat structure. Keep the section heading
+outside the prototype. Nest roles only when they have their own Word block inside
+an employer entry. Give fields short descriptions.
 Use distinct stable lowercase snake_case field and group IDs. Set the Candidate name ID
 only to a root CV field for the Candidate's full name. Describe only the CV fact, without Word placement instructions.
 Map distinct full-name occurrences separately. Set subject to candidate_name for a full
@@ -170,7 +173,7 @@ async def analyze_template(
             draft if draft is not None else await _analyze_inventory(package, executor)
         )
 
-    return await run_analysis(docx_bytes, executor, analyze)
+    return await run_analysis(package, executor, analyze)
 
 
 async def analyze_inventory(package: Package, executor: ModelExecutor) -> MappingReview:

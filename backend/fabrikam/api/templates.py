@@ -11,6 +11,7 @@ from fabrikam.api.dependencies import Database, Manager, PortalConfig
 from fabrikam.api.http import (
     ApiError,
     ConfirmTemplate,
+    CorrectionRequest,
     DocumentViewRequest,
     FieldMutation,
     FieldOptionsRequest,
@@ -19,6 +20,7 @@ from fabrikam.api.http import (
     TemplateRevision,
     invalid,
     invalidate_submissions,
+    not_found,
     read_json,
     read_uploads,
     require_empty,
@@ -27,6 +29,7 @@ from fabrikam.api.openapi import transport
 from fabrikam.api.views import (
     PROPOSALS,
     VERSIONS,
+    TemplateCorrection,
     TemplateList,
     TemplateProposal,
     TemplateVersion,
@@ -38,6 +41,7 @@ from fabrikam.api.views import (
 )
 from fabrikam.contracts.render import RenderError
 from fabrikam.contracts.word import (
+    CorrectionResult,
     DocumentPages,
     FieldEditError,
     FieldEditorOptions,
@@ -374,6 +378,85 @@ async def select_target(
             raise ApiError(
                 422, "invalid_mapping_choice", "Select a target offered for this field."
             ) from None
+
+
+@router.post(
+    "/templates/{id}/corrections",
+    status_code=202,
+    response_model=TemplateCorrection,
+    openapi_extra=transport(CorrectionRequest),
+)
+async def request_correction(
+    id: str, request: Request, _: Manager, config: PortalConfig, connection: Database
+) -> TemplateCorrection:
+    body = await read_json(request, CorrectionRequest, limit=4096)
+    async with connection.transaction():
+        await write_lock(connection)
+        require_reviewable(await proposal(connection, id), body.expected_revision)
+        await connection.execute(
+            """
+            DELETE FROM jobs WHERE correction_proposal_id = %s
+              AND correction_revision <> %s
+            """,
+            (id, body.expected_revision),
+        )
+        active = await fetch(
+            connection,
+            """
+            SELECT id, state, correction_instruction FROM jobs
+            WHERE correction_proposal_id = %s AND state IN ('queued', 'running', 'retry_wait')
+            """,
+            (id,),
+        )
+        if active is not None:
+            if active["correction_instruction"] != body.instruction:
+                raise ApiError(
+                    409,
+                    "correction_in_progress",
+                    "Wait for the current correction to finish.",
+                )
+            return TemplateCorrection(
+                job_id=active["id"],
+                revision=body.expected_revision,
+                state=active["state"],
+            )
+        job_id = new_id()
+        await connection.execute(
+            """
+            INSERT INTO jobs
+                (id, correction_proposal_id, correction_revision, correction_instruction, created_at)
+            VALUES (%s, %s, %s, %s, %s)
+            """,
+            (job_id, id, body.expected_revision, body.instruction, config.clock()),
+        )
+    return TemplateCorrection(
+        job_id=job_id, revision=body.expected_revision, state="queued"
+    )
+
+
+@router.get("/templates/{id}/corrections/{job_id}", response_model=TemplateCorrection)
+async def get_correction(
+    id: str, job_id: str, _: Manager, connection: Database
+) -> TemplateCorrection:
+    job = await fetch(
+        connection,
+        """
+        SELECT state, correction_revision, correction_result, error_code FROM jobs
+        WHERE id = %s AND correction_proposal_id = %s
+        """,
+        (job_id, id),
+    )
+    if job is None:
+        raise not_found()
+    require_reviewable(await proposal(connection, id), job["correction_revision"])
+    result = CorrectionResult.model_validate(job["correction_result"] or {})
+    return TemplateCorrection(
+        job_id=job_id,
+        revision=job["correction_revision"],
+        state=job["state"],
+        suggestion=result.suggestion,
+        error_code=job["error_code"],
+    )
 
 
 @router.post(

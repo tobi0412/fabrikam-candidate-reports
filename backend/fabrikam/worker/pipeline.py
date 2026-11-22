@@ -21,7 +21,8 @@ from fabrikam.contracts.model import (
     ModelRateLimited,
 )
 from fabrikam.contracts.render import PositionValues, RenderError
-from fabrikam.contracts.word import MappingReview
+from fabrikam.contracts.word import CorrectionResult, MappingReview
+from fabrikam.docx.correction import suggest_correction
 from fabrikam.engines import PdfEngine, WordEngine
 from fabrikam.worker.queue import Analysis, Claim, ClaimLost, Executor, Queue, Report
 
@@ -138,7 +139,21 @@ class Worker:
         executor = Executor(self.queue, claim, self.provider)
         try:
             row = await self.queue.inputs(claim)
-            if row["proposal_id"] is not None:
+            if row["correction_proposal_id"] is not None:
+                outcome = CorrectionResult()
+                if (
+                    row["correction_revision"] == row["draft_revision"]
+                    and row["draft_state"] == "reviewable"
+                ):
+                    outcome = await suggest_correction(
+                        self.word,
+                        executor,
+                        row["source_docx"],
+                        MappingReview.model_validate_json(json.dumps(row["review"])),
+                        row["correction_instruction"],
+                        draft_key=f"{row['correction_proposal_id']}:{row['correction_revision']}",
+                    )
+            elif row["proposal_id"] is not None:
                 outcome = await self.analyze(row, executor)
             else:
                 outcome = await self.generate(row, executor)

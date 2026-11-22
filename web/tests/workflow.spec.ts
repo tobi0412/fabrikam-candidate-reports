@@ -517,9 +517,9 @@ test("a Manager resolves a mapping conflict, then activates and rolls back acros
   const saveMapping = page.getByRole("button", { name: "Save and check" });
   await page.getByRole("radio", { name: "Qualifications" }).check();
   await saveMapping.click();
-  await expect(candidateCard(page, review.filename).getByRole("alert")).toContainText(
-    "Another Manager saved"
-  );
+  await expect(
+    candidateCard(page, review.filename).getByRole("alert")
+  ).toContainText("Another Manager saved");
   await expect(saveMapping).toBeDisabled();
   await page.getByRole("radio", { name: "Career summary" }).check();
   await saveMapping.click();
@@ -764,8 +764,12 @@ test("a Manager confirms position deletion and proposal cancellation in the port
   await expect(page).toHaveURL("/");
 
   await page.getByRole("link", { name: "Templates" }).click();
-  await expect(page.getByText(/Upload a new copy to start another analysis/)).toBeVisible();
-  await expect(page.getByRole("button", { name: "Retry analysis" })).toHaveCount(0);
+  await expect(
+    page.getByText(/Upload a new copy to start another analysis/)
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Retry analysis" })
+  ).toHaveCount(0);
   await page.getByRole("button", { name: "Cancel proposal" }).click();
   const cancellation = page.getByRole("dialog", { name: "Cancel proposal?" });
   await cancellation.getByRole("button", { name: "Keep proposal" }).click();
@@ -865,6 +869,7 @@ test("a Manager recovers the same proposal, corrects its nested fields, and prev
   let retryRequests = 0;
   let recoveryAttempts = 0;
   let previewRequests = 0;
+  const correctionRequest = "Use the other Word location for Role scope.";
   let releaseResponse: (() => void) | undefined;
   const waitToLoseResponse = new Promise<void>((resolve) => {
     releaseResponse = resolve;
@@ -891,6 +896,41 @@ test("a Manager recovers the same proposal, corrects its nested fields, and prev
         return route.abort();
       }
       return respond(route, review, 202);
+    }
+    if (path === resource + "/corrections") {
+      expect(request.method()).toBe("POST");
+      expect(request.postDataJSON()).toEqual({
+        expected_revision: 2,
+        instruction: correctionRequest,
+      });
+      return respond(
+        route,
+        {
+          job_id: "suggestion",
+          revision: 2,
+          state: "queued",
+          suggestion: null,
+          error_code: null,
+        },
+        202
+      );
+    }
+    if (path === resource + "/corrections/suggestion") {
+      return respond(route, {
+        job_id: "suggestion",
+        revision: 2,
+        state: "succeeded",
+        suggestion: {
+          operation: {
+            kind: "location",
+            field_id: "scope",
+            choice_id: "scope-alternative",
+          },
+          context: longContext,
+          paragraph_id: "field-scope",
+        },
+        error_code: null,
+      });
     }
     if (path === resource + "/mapping") {
       expect(request.method()).toBe("PATCH");
@@ -1071,6 +1111,13 @@ test("a Manager recovers the same proposal, corrects its nested fields, and prev
   await expect(card.locator(".issues .notice").first()).toContainText(
     "Blocks confirmation"
   );
+  await expect(card.getByText("An optional line may be removed.")).toHaveCount(
+    0
+  );
+  await expect(card.getByText("Repeats for each entry")).toHaveCount(2);
+  await expect(
+    card.getByRole("button", { name: "Move Role scope", exact: true })
+  ).toHaveCount(0);
   await expect(preview).toBeDisabled();
   await expect(confirm).toBeDisabled();
   await card.getByRole("radio", { name: scopeContext }).check();
@@ -1093,11 +1140,13 @@ test("a Manager recovers the same proposal, corrects its nested fields, and prev
   await card.getByText("Role details", { exact: true }).click();
   await expect(card.getByText("Role title row", { exact: true })).toBeVisible();
   await expect(card.getByText(scopeContext, { exact: true })).toBeVisible();
-  await card
-    .getByText("Change location for Role scope", { exact: true })
-    .click();
-  await card.getByRole("radio", { name: longContext }).check();
-  await save.click();
+  await card.getByLabel("Describe a correction").fill(correctionRequest);
+  await card.getByRole("button", { name: "Suggest correction" }).click();
+  await expect(
+    card.getByRole("heading", { name: "Suggested change to Role scope" })
+  ).toBeVisible();
+  expect(writes).toEqual(["mapping"]);
+  await card.getByRole("button", { name: "Apply correction" }).click();
   await expect(
     card.locator("dd.word-context").filter({ hasText: longContext })
   ).toBeVisible();
@@ -1133,6 +1182,99 @@ test("a Manager recovers the same proposal, corrects its nested fields, and prev
   await recovered.getByRole("button", { name: "Activate" }).click();
   await expect(recovered.getByText("Active", { exact: true })).toBeVisible();
   expect(writes).toEqual(["mapping", "mapping", "confirm", "activate"]);
+});
+
+test("a Manager can preserve an ambiguous Word sample", async ({ page }) => {
+  const mapping: NonNullable<Proposal["mapping"]> = {
+    fields: [
+      {
+        field_id: "sector",
+        label: "Sector",
+        description: "Industry",
+        source: { kind: "cv" },
+        target_context: null,
+        can_remove_line: false,
+      },
+    ],
+    groups: [],
+    protected_regions: [],
+    candidate_name_field_id: null,
+  };
+  const review: Proposal = {
+    proposal_id: "sample-review",
+    filename: "sample.docx",
+    revision: 1,
+    analysis_job_id: "analysis",
+    analysis_state: "succeeded",
+    next_attempt_at: null,
+    error_code: null,
+    review_state: "reviewable",
+    confirmed_version_id: null,
+    mapping,
+    issues: [
+      {
+        code: "fixed_or_editable",
+        message:
+          "Choose whether this sample stays as written in Word or receives a value.",
+        severity: "blocking",
+        field_id: "sector",
+        group_id: null,
+        location: "About the company",
+        choices: [],
+      },
+    ],
+    editable_targets: [
+      {
+        field_id: "sector",
+        choices: [
+          { id: "sector-slot", context: "About the company" },
+          { id: "keep-fixed", context: "Keep the original Word text" },
+        ],
+      },
+    ],
+  };
+  await page.route("**/api/v1/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path === "/api/v1/session") return respond(route, account("Manager"));
+    if (path === "/api/v1/templates")
+      return respond(route, {
+        proposals: [review],
+        versions: [],
+        active_version_id: null,
+      });
+    if (path.endsWith("/mapping") && request.method() === "PATCH") {
+      expect(request.postDataJSON()).toEqual({
+        expected_revision: 1,
+        field_id: "sector",
+        choice_id: "keep-fixed",
+      });
+      review.revision++;
+      review.issues = [];
+      review.editable_targets = [];
+      mapping.fields = [];
+      mapping.protected_regions = [
+        { kind: "fixed_text", context: "Authored wording" },
+      ];
+      return respond(route, review);
+    }
+    return route.abort();
+  });
+  await page.goto("/templates");
+  const decision = page.getByRole("group", {
+    name: "How should Word use this text?",
+  });
+  await expect(
+    decision.getByRole("radio", { name: "Fill this value · About the company" })
+  ).toBeVisible();
+  await decision
+    .getByRole("radio", { name: "Keep the original Word text" })
+    .check();
+  await decision.getByRole("button", { name: "Save and check" }).click();
+  await expect(page.getByText("Authored wording")).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Confirm template" })
+  ).toBeEnabled();
 });
 
 test("the Templates route does not expose Manager actions to a Consultant", async ({

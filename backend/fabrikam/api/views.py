@@ -4,7 +4,11 @@ from psycopg.rows import DictRow
 from pydantic import BaseModel
 
 from fabrikam.api.http import HttpData, not_found, timestamp
-from fabrikam.contracts.word import MappingIssueCode, MappingSummary
+from fabrikam.contracts.word import (
+    CorrectionSuggestion,
+    MappingIssueCode,
+    MappingSummary,
+)
 from fabrikam.database import Connection, fetch, rows
 
 type Role = Literal["Consultant", "Manager"]
@@ -19,6 +23,14 @@ type AnalysisError = JobError | Literal["template_analysis_failed"]
 type ReportError = (
     JobError | Literal["invalid_extraction_result", "report_render_failed", "not_a_cv"]
 )
+
+
+class TemplateCorrection(BaseModel):
+    job_id: str
+    revision: int
+    state: JobState
+    suggestion: CorrectionSuggestion | None = None
+    error_code: JobError | None = None
 
 
 class Session(BaseModel):

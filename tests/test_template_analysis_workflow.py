@@ -161,6 +161,129 @@ async def test_repairs_duplicate_using_only_the_affected_fields() -> None:
     ]
 
 
+def _repeat_source(*, table: bool = False, single_paragraph: bool = False) -> bytes:
+    document = Document()
+    document.add_paragraph("Candidate: [NAME]")
+    document.add_heading("Employment", level=1)
+    if table:
+        row = document.add_table(rows=1, cols=2).rows[0]
+        row.cells[0].text = "Employer: [EMPLOYER]"
+        row.cells[1].text = "Role: [ROLE]"
+        row.cells[1].add_paragraph("Dates: [DATES]")
+    elif single_paragraph:
+        document.add_paragraph("Employer: [EMPLOYER] / Role: [ROLE] / Dates: [DATES]")
+    else:
+        document.add_paragraph("Employer: [EMPLOYER]")
+        document.add_paragraph("Role: [ROLE]")
+        document.add_paragraph("Dates: [DATES]")
+    document.add_heading("Comments", level=1)
+    document.add_paragraph("Keep [PRIVATE] as written.")
+    output = BytesIO()
+    document.save(output)
+    return output.getvalue()
+
+
+def _colliding_repeat(request: ModelRequest) -> ModelResponse:
+    slots = {
+        slot["marker"]: slot["id"] for slot in json.loads(request.input_text)["slots"]
+    }
+    first, last = slots["[EMPLOYER]"], slots["[DATES]"]
+    return ModelResponse(
+        output_json=json.dumps(
+            {
+                "fields": {
+                    slot: {"label": marker[1:-1].title(), "description": marker[1:-1]}
+                    for marker, slot in slots.items()
+                },
+                "candidate_name_slot": slots["[NAME]"],
+                "groups": [
+                    {
+                        "label": "Employers",
+                        "first_slot": first,
+                        "last_slot": last,
+                        "groups": [
+                            {"label": "Roles", "first_slot": first, "last_slot": last}
+                        ],
+                    }
+                ],
+            }
+        )
+    )
+
+
+def _choose_roles(request: ModelRequest) -> ModelResponse:
+    assert request.purpose == "template_analysis"
+    assert "[PRIVATE]" not in request.input_text
+    (issue,) = json.loads(request.input_text)["repeat_issues"]
+    assert issue["group_id"] == "roles"
+    choice = next(
+        choice
+        for choice in issue["choices"]
+        if "Role" in choice["first_context"] and "Dates" in choice["last_context"]
+    )
+    return ModelResponse(
+        output_json=json.dumps({"assignments": {"roles": choice["id"]}})
+    )
+
+
+@pytest.mark.parametrize("table", [False, True])
+async def test_repairs_child_repeat_with_same_word_block_as_parent(table: bool) -> None:
+    source = _repeat_source(table=table)
+    model = Script(_colliding_repeat, _choose_roles)
+    review = await analyze_template(source, executor=model)
+    assert len(model.calls) == 2
+    assert _blockers(review) == set()
+    validate_approved_mapping(source, review.mapping)
+    (employers,) = review.mapping.groups
+    (roles,) = employers.groups
+    assert {field.id for field in employers.fields} == {"employer"}
+    assert {field.id for field in roles.fields} == {"role", "dates"}
+    assert roles.block != employers.block
+
+
+@pytest.mark.parametrize("single_paragraph", [False, True])
+async def test_unrepaired_repeat_is_a_named_blocker(single_paragraph: bool) -> None:
+    source = _repeat_source(single_paragraph=single_paragraph)
+    steps = [_colliding_repeat]
+    if not single_paragraph:
+        steps.append(
+            lambda _: ModelResponse(output_json='{"assignments":{"roles":"unoffered"}}')
+        )
+    model = Script(*steps)
+    review = await analyze_template(source, executor=model)
+    assert len(model.calls) == (1 if single_paragraph else 2)
+    assert any(
+        issue.severity == "blocking"
+        and issue.group_id == "roles"
+        and "same Word block as its parent" in issue.message
+        for issue in review.issues
+    )
+    with pytest.raises(MappingValidationError, match="same Word block as its parent"):
+        validate_approved_mapping(source, review.mapping)
+
+
+async def test_repeat_repair_rejects_a_choice_overlapping_a_sibling() -> None:
+    def colliding_siblings(request: ModelRequest) -> ModelResponse:
+        proposal = json.loads(_colliding_repeat(request).output_json)
+        employer = proposal["groups"][0]
+        dates = employer["last_slot"]
+        employer["groups"].append(
+            {"label": "Other roles", "first_slot": dates, "last_slot": dates}
+        )
+        return ModelResponse(output_json=json.dumps(proposal))
+
+    source = _repeat_source()
+    model = Script(colliding_siblings, _choose_roles)
+    review = await analyze_template(source, executor=model)
+    assert len(model.calls) == 2
+    assert any(
+        issue.severity == "blocking" and issue.group_id == "roles"
+        for issue in review.issues
+    )
+    with pytest.raises(MappingValidationError, match="same Word block as its parent"):
+        validate_approved_mapping(source, review.mapping)
+
+
 async def test_recovers_unknown_primary_slot_without_creating_an_extra_field() -> None:
     def unknown(request: ModelRequest) -> ModelResponse:
         proposal = json.loads(_initial(request, mode="valid").output_json)
@@ -381,3 +504,44 @@ async def test_durable_repair_across_worker_takeover(
         assert (await fetch(connection, "SELECT * FROM jobs"))[
             "template_analysis_progress"
         ] is None
+
+
+async def test_repeat_repair_resumes_after_rate_limit(
+    analysis_db: tuple[str, Clock, bytes],
+) -> None:
+    url, clock, _ = analysis_db
+    source = _repeat_source(table=True)
+
+    def rate_limited(_: ModelRequest) -> ModelResponse:
+        raise ModelRateLimited(clock())
+
+    model = Script(_colliding_repeat, rate_limited, _choose_roles)
+    async with worker_lease(url) as connection:
+        assert connection is not None
+        await connection.execute("UPDATE template_proposals SET docx = %s", (source,))
+        worker = Worker(
+            Queue(connection, clock, clock.sleep), default_word(), default_pdf(), model
+        )
+        assert await worker.run_once()
+        assert (await fetch(connection, "SELECT state FROM jobs"))[
+            "state"
+        ] == "retry_wait"
+
+    clock.advance(10)
+    async with worker_lease(url) as connection:
+        assert connection is not None
+        worker = Worker(
+            Queue(connection, clock, clock.sleep), default_word(), default_pdf(), model
+        )
+        assert await worker.run_once()
+        assert (await fetch(connection, "SELECT state FROM jobs"))[
+            "state"
+        ] == "succeeded"
+        proposal = await fetch(
+            connection, "SELECT state, review FROM template_proposals"
+        )
+        assert proposal["state"] == "reviewable"
+        review = MappingReview.model_validate_json(json.dumps(proposal["review"]))
+        validate_approved_mapping(source, review.mapping)
+    assert len(model.calls) == 3
+    assert model.calls[1] == model.calls[2]

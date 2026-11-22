@@ -17,7 +17,7 @@ from fabrikam.docx.analysis import (
     ProposedTarget,
     Span,
 )
-from fabrikam.docx.slots import SlotField, SlotGroup, SlotProposal
+from fabrikam.docx.slot_proposal import SlotField, SlotGroup, SlotProposal
 
 
 class _Path(TypedDict):

@@ -1,21 +1,23 @@
 "use client";
 
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import {
   downloadWordPreview,
   message,
   mutate,
   PortalError,
+  read,
   remove,
 } from "../../lib/api";
 import {
-  fieldEditorOptions,
   proposal,
+  templateCorrection,
   version,
   type Proposal,
   type ReviewChoice,
   type ReviewField,
   type ReviewGroup,
+  type TemplateCorrection,
 } from "../../lib/contract";
 import {
   ConfirmAction,
@@ -28,9 +30,12 @@ import {
 import { useSubmit } from "../../lib/use-submit";
 import { FieldEditorDialog, type FieldEdit } from "./field-editor";
 
-import { DocumentView, type DocumentLocation } from "./document-view";
+import {
+  DocumentView,
+  type DocumentLocation,
+  type PendingDocumentChange,
+} from "./document-view";
 import { FieldOutline } from "./field-outline";
-import { editorSections, type FieldDestination } from "./field-sections";
 
 function reviewLocations(review: Proposal) {
   const fields = new Map<string, { field: ReviewField; section: string[] }>();
@@ -78,6 +83,7 @@ function offeredLocations(review: Proposal) {
 
 function ChoiceEditor({
   fieldLabel,
+  sample,
   choices,
   disabled,
   selected,
@@ -85,6 +91,7 @@ function ChoiceEditor({
   save,
 }: {
   fieldLabel: string;
+  sample: boolean;
   choices: ReviewChoice[];
   disabled: boolean;
   selected: string;
@@ -102,7 +109,9 @@ function ChoiceEditor({
     <form className="location-editor" onSubmit={submit}>
       <fieldset disabled={disabled}>
         <legend>
-          Choose a Word location{fieldLabel ? ` for ${fieldLabel}` : ""}
+          {sample
+            ? "How should Word use this text?"
+            : `Choose a Word location${fieldLabel ? ` for ${fieldLabel}` : ""}`}
         </legend>
         {choices.map(({ id, context }) => (
           <label key={id}>
@@ -113,13 +122,17 @@ function ChoiceEditor({
               checked={selected === id}
               onChange={() => select(id, context)}
             />
-            <span className="word-context">{context}</span>
+            <span className="word-context">
+              {sample && id !== "keep-fixed"
+                ? `Fill this value · ${context}`
+                : context}
+            </span>
           </label>
         ))}
         <button disabled={!selected}>Save and check</button>
         {selected && (
           <button type="button" onClick={() => select("", "")}>
-            Cancel location change
+            {sample ? "Cancel change" : "Cancel location change"}
           </button>
         )}
       </fieldset>
@@ -142,6 +155,52 @@ const reviewErrors = new Map([
     "This proposal is no longer ready for review. Check its current status.",
   ],
 ]);
+
+type CorrectionOperation = NonNullable<
+  TemplateCorrection["suggestion"]
+>["operation"];
+
+function correctionPreview(
+  operation: CorrectionOperation
+): PendingDocumentChange {
+  if (operation.kind === "edit") return { mode: "field", change: operation };
+  const { field_id, choice_id } = operation;
+  return { mode: "location", field_id, choice_id };
+}
+
+function sourceName(source: ReviewField["source"]) {
+  if (source.kind === "cv") return "CV";
+  return source.key === "job_title"
+    ? "Position job title"
+    : "Position hiring company";
+}
+
+function CorrectionDetails({
+  saved,
+  change,
+}: {
+  saved: ReviewField;
+  change: Extract<CorrectionOperation, { kind: "edit" }>;
+}) {
+  const entries = [
+    ["Field name", saved.label, change.label],
+    ["What to extract", saved.description, change.description],
+    ["Source", sourceName(saved.source), sourceName(change.source)],
+  ];
+  return (
+    <dl>
+      {entries
+        .filter(([, before, after]) => before !== after)
+        .map(([label, before, after]) => (
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd>Current · {before}</dd>
+            <dd>Proposed · {after}</dd>
+          </div>
+        ))}
+    </dl>
+  );
+}
 
 export function ProposalReview({
   review,
@@ -169,6 +228,9 @@ export function ProposalReview({
   const activeChoice =
     pendingLocation?.revision === review.revision ? pendingLocation : undefined;
   const [fieldEdit, setFieldEdit] = useState<FieldEdit>();
+  const [instruction, setInstruction] = useState("");
+  const [correction, setCorrection] = useState<TemplateCorrection>();
+  const [correctionError, setCorrectionError] = useState("");
   const heading = useRef<HTMLHeadingElement>(null);
   const deleteRevision = useRef(review.revision);
   const fieldTrigger = useRef<HTMLElement | null>(null);
@@ -202,14 +264,63 @@ export function ProposalReview({
     review.analysis_state === "failed" &&
     review.can_retry_analysis;
   const disabled = transaction.busy || needsReload;
-  const blockers = review.issues.filter(
+  const blockingIssues = review.issues.filter(
     (item) => item.severity === "blocking"
-  ).length;
-  const warnings = review.issues.length - blockers;
-  const orderedIssues = [...review.issues].sort(
-    (a, b) =>
-      Number(b.severity === "blocking") - Number(a.severity === "blocking")
   );
+  const blockers = blockingIssues.length;
+  const currentCorrection =
+    reviewable && correction?.revision === review.revision
+      ? correction
+      : undefined;
+  const checkingCorrection =
+    currentCorrection !== undefined &&
+    currentCorrection.state !== "succeeded" &&
+    currentCorrection.state !== "failed";
+  const jobId = checkingCorrection ? currentCorrection.job_id : undefined;
+  const suggestion = currentCorrection?.suggestion;
+  const proposedOperation = suggestion?.operation;
+  const pending: PendingDocumentChange | undefined = activeChoice
+    ? {
+        mode: "location",
+        field_id: activeChoice.fieldId,
+        choice_id: activeChoice.choiceId,
+      }
+    : proposedOperation && correctionPreview(proposedOperation);
+
+  useEffect(() => {
+    if (!jobId) return;
+    const correctionPath = `${path}/corrections/${encodeURIComponent(jobId)}`;
+    const controller = new AbortController();
+    let timer: number;
+    async function poll() {
+      try {
+        const result = await read(
+          correctionPath,
+          templateCorrection,
+          controller.signal
+        );
+        if (controller.signal.aborted) return;
+        setCorrection(result);
+        if (result.suggestion) {
+          setViewLocation({
+            id: result.suggestion.paragraph_id,
+            label: result.suggestion.context,
+          });
+        }
+        if (result.state !== "succeeded" && result.state !== "failed")
+          timer = window.setTimeout(() => void poll(), 1200);
+      } catch (failure) {
+        if (controller.signal.aborted) return;
+        setCorrection(undefined);
+        setCorrectionError(message(failure));
+      }
+    }
+    timer = window.setTimeout(() => void poll(), 750);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [jobId, path]);
 
   async function reload() {
     const refreshed = await refresh();
@@ -255,7 +366,56 @@ export function ProposalReview({
     });
   }
 
+  function requestCorrection(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (disabled || checkingCorrection || !instruction.trim()) return;
+    setCorrectionError("");
+    setCorrection(undefined);
+    setPendingLocation(undefined);
+    void act("Requesting correction…", "", async () => {
+      setCorrection(
+        await mutate(path + "/corrections", templateCorrection, {
+          method: "POST",
+          body: {
+            expected_revision: review.revision,
+            instruction: instruction.trim(),
+          },
+        })
+      );
+    });
+  }
+
+  function applyCorrection() {
+    if (!proposedOperation || disabled) return;
+    const expected_revision = review.revision;
+    const [route, body] =
+      proposedOperation.kind === "edit"
+        ? ["/fields", { expected_revision, change: proposedOperation }]
+        : [
+            "/mapping",
+            {
+              expected_revision,
+              field_id: proposedOperation.field_id,
+              choice_id: proposedOperation.choice_id,
+            },
+          ];
+    void act(
+      "Checking mapping…",
+      "Mapping correction saved and checked.",
+      async () => {
+        updateProposal(
+          await mutate(path + route, proposal, { method: "PATCH", body })
+        );
+        setCorrection(undefined);
+        setInstruction("");
+      }
+    );
+  }
+
   const locations = reviewLocations(review);
+  const suggestedField =
+    proposedOperation &&
+    locations.fields.get(proposedOperation.field_id)?.field;
   const available = offeredLocations(review);
   const currentEdit =
     fieldEdit && fieldEdit.kind !== "add"
@@ -267,7 +427,7 @@ export function ProposalReview({
         }
       : fieldEdit;
   const issueEditors = new Map<string, number>();
-  orderedIssues.forEach(({ field_id }, index) => {
+  blockingIssues.forEach(({ field_id }, index) => {
     if (field_id && available.has(field_id) && !issueEditors.has(field_id)) {
       issueEditors.set(field_id, index);
     }
@@ -276,16 +436,24 @@ export function ProposalReview({
   function choiceEditor(fieldId: string) {
     const choices = available.get(fieldId);
     if (!reviewable || !choices) return null;
+    const sample =
+      choices.has("keep-fixed") ||
+      blockingIssues.some(
+        (issue) =>
+          issue.field_id === fieldId && issue.code === "fixed_or_editable"
+      );
     return (
       <ChoiceEditor
         key={`${fieldId}:${review.revision}`}
         fieldLabel={locations.fields.get(fieldId)?.field.label ?? ""}
+        sample={sample}
         choices={[...choices.values()]}
         disabled={disabled}
         selected={
           activeChoice?.fieldId === fieldId ? activeChoice.choiceId : ""
         }
         select={(choiceId, label) => {
+          setCorrection(undefined);
           setPendingLocation(
             choiceId
               ? { revision: review.revision, fieldId, choiceId, label }
@@ -341,45 +509,6 @@ export function ProposalReview({
     );
   }
 
-  function moveField(field: ReviewField, destination: FieldDestination) {
-    void act("Checking destination…", "", async () => {
-      const options = await mutate(path + "/field-editor", fieldEditorOptions, {
-        method: "POST",
-        body: { expected_revision: review.revision, field_id: field.field_id },
-      });
-      const section = editorSections(options, destination).find(
-        ({ id }) => id === destination.id
-      );
-      if (!section) {
-        setError(
-          `${field.label} cannot move to ${destination.label}. Choose a section offered in the field editor.`
-        );
-        return;
-      }
-      if (section.choices.length !== 1) {
-        openField({ kind: "move", field, destination });
-        return;
-      }
-      const updated = await mutate(path + "/fields", proposal, {
-        method: "PATCH",
-        body: {
-          expected_revision: review.revision,
-          change: {
-            kind: "edit",
-            field_id: field.field_id,
-            label: field.label,
-            description: field.description,
-            source: field.source,
-            group_id: section.groupId,
-            choice_id: section.choices[0].id,
-          },
-        },
-      });
-      updateProposal(updated);
-      return `${field.label} moved to ${section.label}.`;
-    });
-  }
-
   function editButton(field: ReviewField) {
     return (
       <button
@@ -392,6 +521,14 @@ export function ProposalReview({
         Edit field
       </button>
     );
+  }
+
+  function showField(field: ReviewField) {
+    setViewLocation({
+      id: "field-" + field.field_id,
+      label: field.label,
+      reveal: true,
+    });
   }
 
   return (
@@ -515,32 +652,19 @@ export function ProposalReview({
             revision={review.revision}
             reload={() => void reload()}
             location={viewLocation}
-            pending={
-              activeChoice && {
-                mode: "location",
-                field_id: activeChoice.fieldId,
-                choice_id: activeChoice.choiceId,
-              }
-            }
+            pending={pending}
           />
         )}
         <div className="document-review-controls">
-          {review.issues.length > 0 && (
+          {blockers > 0 && (
             <div className="issues">
               <div className="title-row">
                 <h4>Mapping issues</h4>
                 <small role="status">
-                  {[
-                    blockers > 0 &&
-                      `${blockers} ${blockers === 1 ? "blocker" : "blockers"}`,
-                    warnings > 0 &&
-                      `${warnings} ${warnings === 1 ? "warning" : "warnings"}`,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
+                  {blockers} {blockers === 1 ? "blocker" : "blockers"}
                 </small>
               </div>
-              {orderedIssues.map((item, index) => {
+              {blockingIssues.map((item, index) => {
                 const field = item.field_id
                   ? locations.fields.get(item.field_id)
                   : undefined;
@@ -552,36 +676,21 @@ export function ProposalReview({
                 const editorHere =
                   item.field_id && issueEditors.get(item.field_id) === index;
                 return (
-                  <div
-                    className={`notice ${item.severity === "blocking" ? "error" : "warning"}`}
-                    key={`${item.code}-${index}`}
-                  >
+                  <div className="notice error" key={`${item.code}-${index}`}>
                     <strong>
-                      {item.severity === "blocking"
-                        ? "Blocks confirmation"
-                        : "Warning"}
+                      Blocks confirmation
                       {field && ` · ${field.field.label}`}
                     </strong>
                     {!!section?.length && (
                       <p className="word-context">{section.join(" › ")}</p>
                     )}
-                    <p>
-                      {item.code === "no_removable_block"
-                        ? "If the CV has no value for this field, its label stays in Word and the value is blank. This warning alone does not block confirmation."
-                        : item.message}
-                    </p>
+                    <p>{item.message}</p>
                     {field && review.mapping && (
                       <button
                         type="button"
                         className="show-word-location"
                         aria-label={`Show in document: ${field.field.label}`}
-                        onClick={() =>
-                          setViewLocation({
-                            id: "field-" + field.field.field_id,
-                            label: field.field.label,
-                            reveal: true,
-                          })
-                        }
+                        onClick={() => showField(field.field)}
                       >
                         Show in document
                       </button>
@@ -598,7 +707,6 @@ export function ProposalReview({
                         </p>
                       )}
                     {reviewable &&
-                      item.severity === "blocking" &&
                       !field &&
                       !(item.field_id && issueEditors.has(item.field_id)) && (
                         <p>
@@ -608,7 +716,7 @@ export function ProposalReview({
                         </p>
                       )}
                     {item.field_id && editorHere && choiceEditor(item.field_id)}
-                    {reviewable && field && item.severity === "blocking" && (
+                    {reviewable && field && (
                       <div className="field-controls">
                         {editButton(field.field)}
                       </div>
@@ -616,6 +724,77 @@ export function ProposalReview({
                   </div>
                 );
               })}
+            </div>
+          )}
+          {reviewable && review.mapping && (
+            <div className="template-correction">
+              <form onSubmit={requestCorrection}>
+                <label>
+                  Describe a correction
+                  <input
+                    value={instruction}
+                    maxLength={500}
+                    placeholder="Use the Position job title"
+                    onChange={(event) =>
+                      setInstruction(event.currentTarget.value)
+                    }
+                  />
+                </label>
+                <button
+                  disabled={
+                    disabled || checkingCorrection || !instruction.trim()
+                  }
+                >
+                  Suggest correction
+                </button>
+              </form>
+              {checkingCorrection && (
+                <p role="status">
+                  {currentCorrection.state === "retry_wait"
+                    ? "Waiting to retry the correction…"
+                    : "Checking your correction…"}
+                </p>
+              )}
+              <ErrorMessage>
+                {correctionError ||
+                  (currentCorrection?.error_code
+                    ? jobError(currentCorrection.error_code)
+                    : "")}
+              </ErrorMessage>
+              {currentCorrection?.state === "succeeded" && !suggestion && (
+                <p role="status">
+                  No valid correction found. Name one field and describe the
+                  change.
+                </p>
+              )}
+              {suggestion && proposedOperation && suggestedField && (
+                <div className="correction-suggestion" aria-live="polite">
+                  <h4>Suggested change to {suggestedField.label}</h4>
+                  <p className="word-context">{suggestion.context}</p>
+                  {proposedOperation.kind === "edit" && (
+                    <CorrectionDetails
+                      change={proposedOperation}
+                      saved={suggestedField}
+                    />
+                  )}
+                  <div className="actions">
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      onClick={applyCorrection}
+                    >
+                      Apply correction
+                    </button>
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => setCorrection(undefined)}
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
           {review.mapping && (
@@ -626,7 +805,7 @@ export function ProposalReview({
                 editable={reviewable}
                 disabled={disabled}
                 open={openField}
-                move={moveField}
+                show={showField}
                 correction={inlineEditor}
               />
               {review.mapping.protected_regions.length > 0 && (

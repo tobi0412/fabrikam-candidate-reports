@@ -5,12 +5,11 @@ import re
 from collections import Counter
 from dataclasses import dataclass
 from hashlib import sha256
-from typing import cast
+from typing import Literal, cast
 
 from pydantic import JsonValue, ValidationError
 
 from fabrikam.analysis_diagnostics import event, schema_failure
-from fabrikam.contracts.base import ContractModel
 from fabrikam.contracts.model import ModelExecutor, ModelRequest
 from fabrikam.contracts.word import (
     BlockTarget,
@@ -19,8 +18,8 @@ from fabrikam.contracts.word import (
     FieldTarget,
     InsertionTarget,
     MappingIssue,
+    MappingReview,
     MappingValidationError,
-    PositionKey,
     PositionSource,
     ProtectedRegion,
     RepeatGroup,
@@ -29,14 +28,44 @@ from fabrikam.contracts.word import (
 )
 
 from .analysis_workflow import AnalysisDraft, RepairProblem
-from .identity import FieldSubject, candidate_name_field
-from .mapping import Placement, _child_index, _contains, _fields, make_review
+from .identity import candidate_name_field
+from .mapping import (
+    MappingCheck,
+    Placement,
+    _child_index,
+    _contains,
+    _fields,
+    _intersects,
+    make_review,
+)
 from .package import LocatorError, Package, Paragraph, W, blank_anchor, heading_level
+from .slot_proposal import (
+    RepeatChoice,
+    RepeatProblem,
+    RepeatRepair,
+    SlotField,
+    SlotGroup,
+    SlotProposal,
+)
 
 _MARKER = re.compile(r"\[[^\[\]\r\n]+\]|\{\{[^{}\r\n]+\}\}|_{3,}")
 _X_COLUMN = re.compile(r"^ *(X{3,4}) *\t")
 _LABEL = re.compile(r"[^a-z0-9]+")
 _LABELED_VALUE = re.compile(r"[^:\t\n]+[:\t][ \t]*(?P<value>\S[^\n]*)$")
+_POSITION_LINE = re.compile(r"^ *For the position of +", re.IGNORECASE)
+_COVER_TITLE = re.compile(
+    r"^ *For the position of +(?P<title>Job Title) *\.? *$", re.IGNORECASE
+)
+_HEADER_NAME_PLACEHOLDER = re.compile(
+    r"(?:sample\s+)?candidate(?:'s)?\s+(?:full\s+)?name", re.IGNORECASE
+)
+_DISPUTED_SAMPLE_MESSAGE = (
+    "The model marked this sample as both fixed wording and an editable value. "
+    "Confirm its Word location."
+)
+_SAMPLE_REVIEW_MESSAGE = (
+    "Choose whether this sample stays as written in Word or receives a value."
+)
 
 
 def _x_column(paragraph: Paragraph) -> TextTarget | None:
@@ -77,16 +106,17 @@ reference IDs without assigning them.
 Omit position for CV facts. Use position job_title for the report assignment title, and
 hiring_company for the hiring client. A candidate's own role and employer are CV facts.
 Set candidate_name_slot to a root CV slot for the candidate's full name, or null.
-Group ownership is about the record represented by the Word block. A candidate's
-school, employer and role facts can repeat. A cover or one-person profile does not
-repeat even when it contains multiple fields. Omit single-occurrence sections from
-groups, or mark them repeats:false. When a section represents a history or list of
-records (for example academic credentials), declare its repeat group even if the
-template shows just one prototype with only one slot. The prototype's first_slot
-and last_slot can be the same. A candidate_name slot must be outside repeating
-blocks. When employment details have separate role title or date slots below them, make an employer group containing a nested role group even if the
-template shows just one role. The parent block includes the nested block. The role block
-starts at the first role slot and ends at the last role slot, excluding employer details.
+Group ownership is about the record represented by the Word block. Education can
+repeat by credential. Professional Experience can repeat by employer or job entry.
+Use one complete prototype per distinct repeat structure, even when the template
+shows only one example or the example has a single slot. Keep section headings
+outside the prototype. Omit singleton sections such as the cover or a one-person
+profile from groups, or mark them repeats:false. The prototype's first_slot and
+last_slot can be the same. A candidate_name slot must be outside repeating blocks.
+When employment details have a separate role block below them, make an employer
+group containing a role group even if the template shows just one role. The parent
+block includes the nested block. The role block starts at the first role slot and
+ends at the last role slot, excluding employer details.
 Use first_slot and last_slot to identify the first and last paragraphs or table rows of
 each prototype. Start and end on fields owned by that record. Stop before fields for
 another section or person. A single contact shown for the whole report stays at the
@@ -99,6 +129,8 @@ value to a field. Assign permanent boilerplate to fixed_samples and leave it out
 fields and alternatives. The sample flag alone never means fixed_samples.
 Before responding, check that no ID occurs twice across field keys, alternatives,
 and fixed_samples. Omit fixed_samples if there is no permanent boilerplate.
+Use only IDs marked sample for fixed_samples. Explicit markers and blank value
+slots are editable, even when the surrounding Word text is permanent.
 Map each example name beneath a standalone Candidate label as a separate candidate name location
 with no alternatives. Designate one as candidate_name_slot.
 The review blocks approval for any slot left unclassified."""
@@ -122,31 +154,6 @@ headings and adjacent details, leave the unclear slot unassigned for Manager rev
 A missing CV fact stays blank. Template examples are never evidence of a CV fact."""
 
 
-class SlotField(ContractModel):
-    label: str
-    description: str
-    alternatives: tuple[int, ...] = ()
-    position: PositionKey | None = None
-    remove_if_missing: bool = False
-    key: str | None = None
-    subject: FieldSubject | None = None
-
-
-class SlotGroup(ContractModel):
-    label: str
-    first_slot: int
-    last_slot: int
-    groups: tuple["SlotGroup", ...] = ()
-    repeats: bool = True
-
-
-class SlotProposal(ContractModel):
-    fields: dict[int, SlotField]
-    groups: tuple[SlotGroup, ...] = ()
-    candidate_name_slot: int | None = None
-    fixed_samples: tuple[int, ...] = ()
-
-
 @dataclass(frozen=True)
 class Slot:
     paragraph: Paragraph
@@ -154,6 +161,7 @@ class Slot:
     valid: bool
     sample: bool = False
     candidate_label: str | None = None
+    cover_field: Literal["candidate_name", "job_title"] | None = None
 
     @property
     def x_column_line(self) -> bool:
@@ -174,6 +182,20 @@ class Slot:
         if isinstance(self.target, TextTarget):
             return self.paragraph.text[self.target.start : self.target.end]
         return ""
+
+
+def _known_editable_sample(slot: Slot) -> bool:
+    return (
+        slot.valid
+        and slot.sample
+        and (
+            slot.x_column_line
+            or (
+                slot.paragraph.path.part.startswith("word/header")
+                and _HEADER_NAME_PLACEHOLDER.fullmatch(slot.marker.strip()) is not None
+            )
+        )
+    )
 
 
 def _line(paragraph: Paragraph) -> BlockTarget:
@@ -204,6 +226,8 @@ def _sample_target(
 ) -> tuple[TextTarget, str | None] | None:
     if heading_level(paragraph.element) is not None:
         return None
+    if _POSITION_LINE.match(paragraph.visible):
+        return None
     candidate_label = None
     match = _LABELED_VALUE.fullmatch(paragraph.visible)
     if match is not None and any(
@@ -233,6 +257,35 @@ def _sample_target(
     return target, candidate_label
 
 
+def _cover_slots(
+    package: Package, paragraph: Paragraph
+) -> tuple[TextTarget, Literal["candidate_name", "job_title"]] | None:
+    if (
+        paragraph.path.part != "word/document.xml"
+        or paragraph.visible != paragraph.text
+    ):
+        return None
+    field: Literal["candidate_name", "job_title"]
+    if title := _COVER_TITLE.fullmatch(paragraph.text):
+        start, end = title.span("title")
+        field = "job_title"
+    elif paragraph.text.strip().casefold() == "candidate name":
+        path = paragraph.path.children
+        following = package.paragraphs.get(
+            (paragraph.path.part, (*path[:-1], path[-1] + 1))
+        )
+        if following is None or not _COVER_TITLE.fullmatch(following.visible):
+            return None
+        start = len(paragraph.text) - len(paragraph.text.lstrip())
+        end = len(paragraph.text.rstrip())
+        field = "candidate_name"
+    else:
+        return None
+    return TextTarget(
+        kind="text", paragraph=paragraph.path, start=start, end=end
+    ), field
+
+
 def _scan(
     package: Package,
     protected: list[ProtectedRegion],
@@ -251,6 +304,7 @@ def _scan(
         *,
         sample: bool = False,
         candidate_label: str | None = None,
+        cover_field: Literal["candidate_name", "job_title"] | None = None,
     ) -> Slot:
         try:
             if isinstance(target, TextTarget):
@@ -261,7 +315,7 @@ def _scan(
             valid = False
         else:
             valid = True
-        return Slot(paragraph, target, valid, sample, candidate_label)
+        return Slot(paragraph, target, valid, sample, candidate_label, cover_field)
 
     for paragraph in package.paragraphs.values():
         if any(
@@ -269,6 +323,10 @@ def _scan(
             and block.start <= index < block.end
             for block in protected_blocks
         ):
+            continue
+        if cover := _cover_slots(package, paragraph):
+            target, field = cover
+            slots.append(located(paragraph, target, cover_field=field))
             continue
         if (x_column := _x_column(paragraph)) is not None:
             slots.append(located(paragraph, x_column))
@@ -415,6 +473,72 @@ def _block(
     return None
 
 
+def _repeat_block(
+    package: Package, first: Slot, last: Slot, parent: BlockTarget | None
+) -> BlockTarget | None:
+    block = _block(package, first, last, editable=False)
+    if block is not None and block == parent:
+        return _block(package, first, last, editable=False, inside_cell=True) or block
+    return block
+
+
+def _repeat_choices(
+    package: Package,
+    slots: list[Slot],
+    protected: list[ProtectedRegion],
+    item: SlotGroup,
+    parent: BlockTarget,
+) -> tuple[RepeatChoice, ...]:
+    anchors = [
+        index
+        for index in range(item.first_slot, item.last_slot + 1)
+        if slots[index].valid and _contains(parent, slots[index].target)
+    ]
+    # Walk the nearest boundary pairs first and bound both search and model input.
+    pairs = sorted(
+        (first - last, first, last)
+        for first in anchors[:8]
+        for last in anchors[-8:]
+        if first <= last
+    )
+    choices: list[RepeatChoice] = []
+    blocks: set[tuple[tuple[int, ...], int, int]] = set()
+
+    def context(index: int) -> str:
+        slot = slots[index]
+        return f"{slot.context[:80]} | {slot.paragraph.visible[:80]}"
+
+    for _, first, last in pairs:
+        block = _repeat_block(package, slots[first], slots[last], parent)
+        if (
+            block is None
+            or block == parent
+            or not _contains(parent, block)
+            or any(_intersects(block, region.region) for region in protected)
+        ):
+            continue
+        key = (block.container.children, block.start, block.end)
+        if key in blocks:
+            continue
+        blocks.add(key)
+        try:
+            package.block(block)
+        except LocatorError:
+            continue
+        choices.append(
+            RepeatChoice(
+                id=f"block-{len(choices) + 1}",
+                first_slot=first,
+                last_slot=last,
+                first_context=context(first),
+                last_context=context(last),
+            )
+        )
+        if len(choices) == 12:
+            break
+    return tuple(choices)
+
+
 def _removable(package: Package, slot: Slot, slots: list[Slot]) -> BlockTarget | None:
     text = slot.paragraph.text
     target = slot.target
@@ -456,7 +580,7 @@ async def analyze_slots(
             **({"sample": True} if slot.sample else {}),
         }
         for index, slot in enumerate(slots)
-        if slot.valid
+        if slot.valid and slot.cover_field is None
     ]
     assignments = SlotProposal(fields={})
     if source:
@@ -489,14 +613,56 @@ async def analyze_slots(
             raise MappingValidationError(
                 "The model returned an invalid Word mapping."
             ) from None
+    cover_fields = {
+        index: SlotField(
+            label="Candidate name"
+            if slot.cover_field == "candidate_name"
+            else "Job title",
+            description="Candidate name"
+            if slot.cover_field == "candidate_name"
+            else "Position job title",
+            subject="candidate_name" if slot.cover_field == "candidate_name" else None,
+            position="job_title" if slot.cover_field == "job_title" else None,
+        )
+        for index, slot in enumerate(slots)
+        if slot.valid and slot.cover_field is not None
+    }
+    assignments = assignments.model_copy(
+        update={"fields": {**assignments.fields, **cover_fields}}
+    )
+    return _review_slots(
+        package, slots, protected, assignments, offer_repeat_repair=True
+    )
+
+
+def _review_slots(
+    package: Package,
+    slots: list[Slot],
+    protected: list[ProtectedRegion],
+    assignments: SlotProposal,
+    *,
+    offer_repeat_repair: bool,
+) -> AnalysisDraft:
     proposals: dict[str, tuple[Placement, ...]] = {}
     failures: dict[str, MappingIssue] = {}
     problems: list[RepairProblem] = []
+    repeat_problems: list[RepeatProblem] = []
     unlocated: dict[str, set[str]] = {}
     fields_by_group: dict[str | None, list[Field]] = {None: []}
     used_slots: set[int] = set()
     used_ids: set[str] = set()
     independent = {i for i, slot in enumerate(slots) if slot.x_column_line}
+    fixed_samples = {
+        index
+        for index in assignments.fixed_samples
+        if 0 <= index < len(slots)
+        and slots[index].valid
+        and slots[index].sample
+        and slots[index].candidate_label is None
+        and not _known_editable_sample(slots[index])
+    }
+    if len(fixed_samples) != len(assignments.fixed_samples):
+        event("slot_validation", "invalid_fixed_sample")
 
     def indexes_for(index: int, item: SlotField) -> tuple[int, ...]:
         if index in independent:
@@ -587,6 +753,7 @@ async def analyze_slots(
                 or (item.subject == "candidate_name" and bool(item.alternatives))
             )
         )
+        disputed_sample = next((i for i in indexes if i in fixed_samples), None)
         duplicate_ids = tuple(sorted({id_ for id_ in indexes if mentions[id_] > 1}))
         unknown_ids = tuple(
             sorted({id_ for id_ in indexes if not 0 <= id_ < len(slots)})
@@ -607,6 +774,27 @@ async def analyze_slots(
                 field_id=field_id,
                 group_id=group_id,
                 location=slots[index].context if 0 <= index < len(slots) else None,
+                choices=(),
+            )
+        elif disputed_sample is not None:
+            event("slot_validation", "invalid_fixed_sample")
+            if len(options) == 1:
+                problems.append(
+                    RepairProblem(
+                        code="fixed_or_editable",
+                        field_id=field_id,
+                        location_ids=(disputed_sample,),
+                    )
+                )
+            failures[field_id] = MappingIssue(
+                code="fixed_or_editable" if len(options) == 1 else "target_not_found",
+                severity="blocking",
+                message=_SAMPLE_REVIEW_MESSAGE
+                if len(options) == 1
+                else _DISPUTED_SAMPLE_MESSAGE,
+                field_id=field_id,
+                group_id=group_id,
+                location=slots[disputed_sample].paragraph.context,
                 choices=(),
             )
         elif duplicate_ids or unknown_ids:
@@ -644,7 +832,15 @@ async def analyze_slots(
             required_target=(
                 options[0].target
                 if options
-                and (index in identity_slots or (ambiguous and len(options) == 1))
+                and (
+                    index in identity_slots
+                    or (
+                        0 <= index < len(slots) and slots[index].cover_field is not None
+                    )
+                    or (
+                        (ambiguous or disputed_sample is not None) and len(options) == 1
+                    )
+                )
                 else None
             ),
             target=None,
@@ -668,31 +864,42 @@ async def analyze_slots(
                 return owner(placements, group.groups) or group.id
         return None
 
-    def group(item: SlotGroup, parent: BlockTarget | None = None) -> RepeatGroup:
+    def group(
+        item: SlotGroup, path: tuple[int, ...], parent: BlockTarget | None = None
+    ) -> RepeatGroup:
         first, last = slot_at(item.first_slot), slot_at(item.last_slot)
-        block = _block(package, first, last, editable=False)
-        matches_parent = block is not None and block == parent
-        if matches_parent:
-            block = _block(package, first, last, editable=False, inside_cell=True)
-        if block is None or block == parent:
+        block = _repeat_block(package, first, last, parent)
+        if block is None:
             first_path, last_path = first.paragraph.path, last.paragraph.path
             if first_path.part != last_path.part:
                 reason = "repeat_cross_story"
             elif first_path.children > last_path.children:
                 reason = "repeat_reversed"
-            elif matches_parent:
-                reason = "repeat_matches_parent"
             else:
                 reason = "repeat_unresolved"
             event("slot_validation", reason)
             raise MappingValidationError(
                 "The model did not select a valid repeat block."
             )
+        group_id = identifier(item.label, "group")
+        if block == parent:
+            event("slot_validation", "repeat_matches_parent")
+            if offer_repeat_repair:
+                repeat_problems.append(
+                    RepeatProblem(
+                        group_id=group_id,
+                        path=path,
+                        choices=_repeat_choices(package, slots, protected, item, block),
+                    )
+                )
         return RepeatGroup(
-            id=identifier(item.label, "group"),
+            id=group_id,
             block=block,
             fields=(),
-            groups=tuple(group(entry, block) for entry in repeating(item.groups)),
+            groups=tuple(
+                group(entry, (*path, index), block)
+                for index, entry in repeating(item.groups)
+            ),
         )
 
     def attach_fields(group: RepeatGroup) -> RepeatGroup:
@@ -703,7 +910,7 @@ async def analyze_slots(
             }
         )
 
-    def repeating(items: tuple[SlotGroup, ...]) -> tuple[SlotGroup, ...]:
+    def repeating(items: tuple[SlotGroup, ...]) -> list[tuple[int, SlotGroup]]:
         for item in items:
             if not item.repeats and (
                 item.groups
@@ -718,19 +925,15 @@ async def analyze_slots(
                 raise MappingValidationError(
                     "The model did not select a valid record block."
                 )
-        return tuple(item for item in items if item.repeats)
+        return [(index, item) for index, item in enumerate(items) if item.repeats]
 
-    groups = tuple(group(item) for item in repeating(assignments.groups))
+    groups = tuple(
+        group(item, (index,)) for index, item in repeating(assignments.groups)
+    )
     for index, item in sorted(assignments.fields.items()):
         add_field(index, item, groups)
-    for index in assignments.fixed_samples:
-        slot = slot_at(index)
-        if not slot.sample or index in used_slots:
-            raise MappingValidationError(
-                "The model used an invalid fixed sample location."
-            )
-        if slot.candidate_label:
-            continue
+    for index in sorted(fixed_samples - used_slots):
+        slot = slots[index]
         used_slots.add(index)
         protected.append(
             ProtectedRegion(
@@ -848,5 +1051,62 @@ async def analyze_slots(
             proposals,
             failures,
         ),
-        problems=tuple(problems),
+        problems=() if repeat_problems else tuple(problems),
+        repeat_repair=(
+            RepeatRepair(proposal=assignments, problems=tuple(repeat_problems))
+            if 0 < len(repeat_problems) <= 4
+            and all(problem.choices for problem in repeat_problems)
+            else None
+        ),
     )
+
+
+def apply_repeat_repair(
+    package: Package, repair: RepeatRepair, selections: dict[str, str]
+) -> MappingReview | None:
+    if selections.keys() != {problem.group_id for problem in repair.problems}:
+        return None
+    replacements: dict[tuple[int, ...], RepeatChoice] = {}
+    for problem in repair.problems:
+        choice = next(
+            (
+                item
+                for item in problem.choices
+                if item.id == selections[problem.group_id]
+            ),
+            None,
+        )
+        if choice is None:
+            return None
+        replacements[problem.path] = choice
+
+    def update(
+        items: tuple[SlotGroup, ...], parent: tuple[int, ...] = ()
+    ) -> tuple[SlotGroup, ...]:
+        groups = []
+        for index, group in enumerate(items):
+            path = (*parent, index)
+            choice = replacements.get(path)
+            groups.append(
+                SlotGroup(
+                    label=group.label,
+                    first_slot=choice.first_slot if choice else group.first_slot,
+                    last_slot=choice.last_slot if choice else group.last_slot,
+                    groups=update(group.groups, path),
+                    repeats=group.repeats,
+                )
+            )
+        return tuple(groups)
+
+    assignments = repair.proposal.model_copy(
+        update={"groups": update(repair.proposal.groups)}
+    )
+    protected = list(package.comments_regions())
+    slots = _scan(package, protected)
+    try:
+        review = _review_slots(
+            package, slots, protected, assignments, offer_repeat_repair=False
+        ).review
+    except MappingValidationError:
+        return None
+    return None if MappingCheck(package, review.mapping).structure_issues() else review

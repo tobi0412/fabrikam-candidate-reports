@@ -1,10 +1,13 @@
 import json
 from collections.abc import Callable
+from hashlib import sha256
+from importlib import import_module
 from io import BytesIO
 from typing import Literal
 
 import pytest
 from docx import Document
+from docx.shared import Inches
 from fabrikam.contracts.extraction import (
     ExtractionResult,
     ResultItem,
@@ -13,16 +16,233 @@ from fabrikam.contracts.extraction import (
 )
 from fabrikam.contracts.model import ModelRequest, ModelResponse
 from fabrikam.contracts.render import PositionValues
-from fabrikam.contracts.word import MappingReview, MappingValidationError, TextTarget
+from fabrikam.contracts.word import (
+    CVSource,
+    Field,
+    MappingIssue,
+    MappingReview,
+    MappingValidationError,
+    TemplateMapping,
+    TextTarget,
+)
 from fabrikam.docx import (
     analyze_template,
+    editable_targets,
+    render_mapping_preview,
     render_report,
     select_mapping_target,
     validate_approved_mapping,
 )
 from fabrikam.docx.package import Package
+from fabrikam.docx.slots import _DISPUTED_SAMPLE_MESSAGE
 
 from evals.template_cases import CASES, Layout, generate_template
+
+
+async def test_cover_selects_the_name_and_replaces_only_the_position_placeholder() -> (
+    None
+):
+    doc = Document()
+    heading = doc.add_heading("", level=1)
+    heading.add_run("Candidate ").bold = True
+    heading.add_run("Name").bold = True
+    title = doc.add_paragraph("For the position of ")
+    title.add_run("Job Title").italic = True
+    stream = BytesIO()
+    doc.save(stream)
+    source = stream.getvalue()
+
+    def unexpected_call(_slots: list[int]) -> dict[str, object]:
+        pytest.fail("The authored cover placeholders have known sources.")
+
+    fresh = await analyze_template(source, executor=Executor(unexpected_call))
+    package = Package(source)
+    assignment = next(p for p in package.paragraphs.values() if p.text == title.text)
+    old_target = TextTarget(
+        kind="text", paragraph=assignment.path, start=0, end=len(assignment.text)
+    )
+    legacy = MappingReview(
+        mapping=TemplateMapping(
+            docx_sha256=sha256(source).hexdigest(),
+            fields=(
+                Field(
+                    id="candidate_name",
+                    label="Candidate Name",
+                    description="Candidate Name",
+                    source=CVSource(kind="cv"),
+                    target=None,
+                    removable_block=None,
+                    required_target=old_target,
+                ),
+            ),
+            groups=(),
+            protected_regions=(),
+            candidate_name_field_id=None,
+        ),
+        issues=(
+            MappingIssue(
+                severity="blocking",
+                code="target_not_found",
+                message="Select this sample location.",
+                field_id="candidate_name",
+                group_id=None,
+                location="Candidate Name",
+                choices=(),
+            ),
+        ),
+    )
+    repair = import_module("fabrikam.migrations.008_cover_name_and_title").repair_cover
+    repaired = repair(source, legacy)
+    assert repaired is not None
+    assert repair(source, repaired) is None
+    for review in (fresh, repaired):
+        assert not any(issue.severity == "blocking" for issue in review.issues)
+        assert review.mapping.candidate_name_field_id == "candidate_name"
+        output = Document(BytesIO(render_mapping_preview(source, review)))
+        assert [p.text for p in output.paragraphs] == [
+            "Sample Candidate",
+            "For the position of Sample Job Title",
+        ]
+        assert output.paragraphs[0].style.name == "Heading 1"
+        assert output.paragraphs[1].runs[1].italic
+
+
+async def test_invalid_fixed_claims_yield_a_review_with_only_safe_fixed_text() -> None:
+    doc = Document()
+    doc.add_paragraph("Assignment: [TITLE]")
+    doc.add_paragraph("Level: [LEVEL]")
+    doc.add_paragraph("Classification: Example sector")
+    doc.add_paragraph("Policy: Keep this wording.")
+    stream = BytesIO()
+    doc.save(stream)
+    source = stream.getvalue()
+
+    class Model:
+        async def execute(self, request: ModelRequest) -> ModelResponse:
+            payload = json.loads(request.input_text)
+            if "issues" in payload:
+                return ModelResponse(output_json='{"assignments":{}}')
+            slots = {slot["marker"]: slot["id"] for slot in payload["slots"]}
+            title = slots["[TITLE]"]
+            disputed = slots["Example sector"]
+            fixed = slots["Keep this wording."]
+            return ModelResponse(
+                output_json=json.dumps(
+                    {
+                        "fields": {
+                            title: {
+                                "label": "Assignment",
+                                "description": "Position job title",
+                                "position": "job_title",
+                            },
+                            disputed: {"label": "Sector", "description": "Sector"},
+                        },
+                        "fixed_samples": [
+                            title,
+                            slots["[LEVEL]"],
+                            disputed,
+                            fixed,
+                            fixed,
+                            10000,
+                        ],
+                    }
+                )
+            )
+
+    review = await analyze_template(source, executor=Model())
+    assert review.mapping.fields[0].target is not None
+    assert len(review.mapping.protected_regions) == 1
+    assert {
+        issue.field_id for issue in review.issues if issue.severity == "blocking"
+    } == {"sector", "level"}
+    sector = next(field for field in review.mapping.fields if field.id == "sector")
+    assert sector.target is None and sector.required_target is not None
+
+
+async def test_known_word_values_bypass_fixed_claims_and_repair_saved_drafts() -> None:
+    doc = Document()
+    doc.add_paragraph("Candidate: [NAME]")
+    doc.add_heading("Professional Career", level=1)
+    doc.add_paragraph("XXXX\tExample Company")
+    header = doc.sections[0].header.add_table(rows=1, cols=2, width=Inches(5))
+    header.cell(0, 0).text = "CANDIDATE REPORT"
+    header.cell(0, 1).text = "Sample Candidate name"
+    stream = BytesIO()
+    doc.save(stream)
+    source = stream.getvalue()
+
+    class Model:
+        async def execute(self, request: ModelRequest) -> ModelResponse:
+            slots = {
+                slot["marker"]: slot["id"]
+                for slot in json.loads(request.input_text)["slots"]
+            }
+            name = slots["[NAME]"]
+            header_name = slots["Sample Candidate name"]
+            employer = slots["Example Company"]
+            return ModelResponse(
+                output_json=json.dumps(
+                    {
+                        "candidate_name_slot": name,
+                        "fields": {
+                            name: {
+                                "label": "Candidate",
+                                "description": "Candidate name",
+                            },
+                            header_name: {
+                                "label": "Header name",
+                                "description": "Candidate name",
+                                "subject": "candidate_name",
+                            },
+                            slots["XXXX"]: {"label": "Period", "description": "Period"},
+                            employer: {"label": "Employer", "description": "Employer"},
+                        },
+                        "fixed_samples": [header_name, employer],
+                    }
+                )
+            )
+
+    fresh = await analyze_template(source, executor=Model())
+    assert not any(issue.severity == "blocking" for issue in fresh.issues)
+    assert fresh.mapping.protected_regions == ()
+    disputed = {"header_name", "employer"}
+    saved = fresh.model_copy(
+        update={
+            "mapping": fresh.mapping.model_copy(
+                update={
+                    "fields": tuple(
+                        field.model_copy(
+                            update={"target": None, "required_target": field.target}
+                        )
+                        if field.id in disputed
+                        else field
+                        for field in fresh.mapping.fields
+                    )
+                }
+            ),
+            "issues": tuple(
+                MappingIssue(
+                    severity="blocking",
+                    code="target_not_found",
+                    message=_DISPUTED_SAMPLE_MESSAGE,
+                    field_id=field_id,
+                    group_id=None,
+                    location=None,
+                    choices=(),
+                )
+                for field_id in sorted(disputed)
+            ),
+        }
+    )
+    repair = import_module(
+        "fabrikam.migrations.009_resolve_known_sample_conflicts"
+    ).repair_saved_samples
+    repaired = repair(source, saved)
+    assert repair(source, repaired) is repaired
+    assert not any(issue.severity == "blocking" for issue in repaired.issues)
+    assert {field.id: field.target for field in repaired.mapping.fields} == {
+        field.id: field.target for field in fresh.mapping.fields
+    }
 
 
 class Executor:
@@ -127,7 +347,10 @@ async def test_a_slot_cannot_belong_to_two_fields() -> None:
         validate_approved_mapping(source, review.mapping)
 
 
-async def test_a_sample_cannot_be_both_fillable_and_protected() -> None:
+@pytest.mark.parametrize("decision", ["editable", "fixed", "unclear"])
+async def test_ordinary_sample_conflict_gets_a_classification_repair(
+    decision: str,
+) -> None:
     doc = Document()
     doc.add_paragraph("Candidate: [NAME]")
     doc.add_paragraph("Employer: Example Logistics")
@@ -136,7 +359,23 @@ async def test_a_sample_cannot_be_both_fillable_and_protected() -> None:
 
     class ConflictingExecutor:
         async def execute(self, request: ModelRequest) -> ModelResponse:
-            _, sample = json.loads(request.input_text)["slots"]
+            payload = json.loads(request.input_text)
+            if "issues" in payload:
+                (issue,) = payload["issues"]
+                assert issue["code"] == "fixed_or_editable"
+                assert issue["sample"] == "Example Logistics"
+                assert issue["paragraph"] == "Employer: Example Logistics"
+                editable, fixed = issue["choices"]
+                assert fixed["id"] == "keep-fixed"
+                assignments = {
+                    "editable": {"employer": editable["id"]},
+                    "fixed": {"employer": fixed["id"]},
+                    "unclear": {},
+                }
+                return ModelResponse(
+                    output_json=json.dumps({"assignments": assignments[decision]})
+                )
+            _, sample = payload["slots"]
             return ModelResponse(
                 output_json=json.dumps(
                     {
@@ -151,8 +390,32 @@ async def test_a_sample_cannot_be_both_fillable_and_protected() -> None:
                 )
             )
 
-    with pytest.raises(MappingValidationError, match="invalid fixed sample"):
-        await analyze_template(stream.getvalue(), executor=ConflictingExecutor())
+    review = await analyze_template(stream.getvalue(), executor=ConflictingExecutor())
+    employer = next(
+        (field for field in review.mapping.fields if field.id == "employer"), None
+    )
+    if decision == "fixed":
+        assert employer is None
+        assert len(review.mapping.protected_regions) == 1
+    elif decision == "editable":
+        assert employer is not None and employer.target is not None
+        assert not review.mapping.protected_regions
+    else:
+        assert employer is not None and employer.target is None
+        assert any(
+            issue.field_id == employer.id and issue.code == "fixed_or_editable"
+            for issue in review.issues
+        )
+        choices = next(
+            entry.choices
+            for entry in editable_targets(stream.getvalue(), review)
+            if entry.field_id == employer.id
+        )
+        assert len(choices) == 2
+        saved = select_mapping_target(
+            stream.getvalue(), review, field_id=employer.id, choice_id=choices[1].id
+        )
+        assert len(saved.mapping.protected_regions) == 1
 
 
 async def test_blank_after_tab_can_be_mapped_and_filled() -> None:

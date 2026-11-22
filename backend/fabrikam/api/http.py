@@ -101,6 +101,10 @@ class FieldMutation(TemplateRevision):
     change: FieldChange
 
 
+class CorrectionRequest(TemplateRevision):
+    instruction: TrimmedText = Field(max_length=500)
+
+
 class DocumentViewRequest(TemplateRevision):
     mode: Literal["original", "draft", "field", "location"]
     change: FieldChange | None = None

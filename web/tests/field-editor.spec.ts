@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("a Manager moves, adds, edits and removes fields against saved Word", async ({
+test("a Manager adds, edits and removes fields against saved Word", async ({
   page,
 }, testInfo) => {
   test.skip(
@@ -21,9 +21,6 @@ test("a Manager moves, adds, edits and removes fields against saved Word", async
   const section = dialog.getByLabel("Belongs to section");
   const location = dialog.getByLabel("Word location");
   const save = dialog.getByRole("button", { name: "Save field" });
-  const blocker = card
-    .locator(".issues")
-    .getByRole("button", { name: "Edit field Job title" });
   const documentPane = card.getByRole("complementary", {
     name: "Word document",
   });
@@ -37,8 +34,8 @@ test("a Manager moves, adds, edits and removes fields against saved Word", async
       name: "Move Candidate name",
       exact: true,
     })
-  ).toBeVisible();
-  await expect(wordPage).toContainText("[ROLE]");
+  ).toHaveCount(0);
+  await expect(wordPage).toContainText("Sample Job title");
   await expect(wordPage).toContainText("Candidate: Sample Candidate name");
   await expect(wordPage.locator("img")).toHaveAttribute("width", "540");
   await expect(wordPage.locator("img")).toHaveAttribute("height", "756");
@@ -77,101 +74,27 @@ test("a Manager moves, adds, edits and removes fields against saved Word", async
   await expect(
     documentPane.getByText("Candidate name on page 1")
   ).toBeVisible();
-  await expect(card.getByText(/its label stays in Word/)).toBeVisible();
-  await blocker.click();
+  await expect(card.getByText(/its label stays in Word/)).toHaveCount(0);
+  const career = card.getByRole("region", { name: /Career history/ });
+  await expect(career.getByText("Repeats for each entry")).toBeVisible();
+  await career.getByRole("button", { name: "Edit field Job title" }).click();
   await expect(
     dialog.getByRole("heading", { name: "Edit Job title" })
   ).toBeFocused();
-  await expect(section).toBeEnabled();
-  await expect(editorPage.locator("[data-active]")).toBeVisible();
-  await expect(editorPage).toContainText("[ROLE]");
-  await section.focus();
-  await page.keyboard.press("Shift+Tab");
-  await page.keyboard.press("Tab");
-  await expect(section).toBeFocused();
-  await expect(section).toHaveValue("");
-  await expect(location).toBeDisabled();
-  await expect(
-    dialog.getByText("No eligible Word locations in this section.", {
-      exact: false,
-    })
-  ).toBeVisible();
-  await page.screenshot({
-    path: testInfo.outputPath("field-editor-1440-wrong-scope.png"),
-  });
-  await dialog.getByRole("button", { name: "Cancel" }).click();
-  const draftSection = card.locator('[data-field-section="career_history"]');
-  const grip = card.getByRole("button", {
-    name: "Move Job title",
-    exact: true,
-  });
-  await grip.focus();
-  await page.keyboard.press("Enter");
-  await expect(
-    dialog.getByRole("heading", { name: "Move Job title" })
-  ).toBeVisible();
-  await section.selectOption("career_history");
+  await expect(section).toHaveCount(0);
   await expect(location).toBeEnabled();
-  await expect(dialog.getByRole("blockquote")).toHaveText("[ROLE]");
+  await expect(editorPage).toContainText("Sample Job title");
   await dialog.getByRole("button", { name: "Cancel" }).click();
-  await card.locator(".field-outline").scrollIntoViewIfNeeded();
-  await page.screenshot({
-    path: testInfo.outputPath("field-outline-desktop.png"),
-  });
-  const dropHeader = draftSection.locator(":scope > header");
-  const protectedGrip = card.getByRole("button", {
-    name: "Move Candidate name",
-    exact: true,
-  });
-  await protectedGrip.dragTo(dropHeader);
-  await expect(card.getByRole("alert")).toContainText(
-    "Candidate name cannot move"
-  );
-  await expect(protectedGrip).toBeEnabled();
 
-  // Exercise an ambiguous drop without changing the persisted template fixture.
-  await page.route(
-    "**/templates/legacy-field-draft/field-editor",
-    async (route) => {
-      const response = await route.fetch();
-      const body = await response.json();
-      const group = body.sections.find(
-        (entry: { group_id: string | null }) =>
-          entry.group_id === "career_history"
-      );
-      group.choices.push({
-        ...group.choices[0],
-        id: "second-synthetic-location",
-        context: "Second Word row",
-      });
-      await route.fulfill({ response, json: body });
-    }
-  );
-  await grip.dragTo(dropHeader);
-  await expect(
-    dialog.getByRole("heading", { name: "Move Job title" })
-  ).toBeVisible();
-  await expect(section).toHaveValue("career_history");
-  await expect(location).toHaveValue("");
-  await expect(
-    dialog.getByRole("button", { name: "Move field" })
-  ).toBeDisabled();
-  await dialog.getByRole("button", { name: "Cancel" }).click();
-  await expect(grip).toBeVisible();
-  await page.unroute("**/templates/legacy-field-draft/field-editor");
-  await grip.dragTo(draftSection.locator(":scope > header"));
-  await expect(
-    draftSection.getByRole("button", { name: "Move Job title", exact: true })
-  ).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
-  await draftSection.scrollIntoViewIfNeeded();
+  await career.scrollIntoViewIfNeeded();
   await page.screenshot({
     path: testInfo.outputPath("field-outline-mobile.png"),
   });
-  await draftSection.getByRole("button", { name: /Add field to/ }).click();
-  await expect(section).toHaveValue("career_history");
+  await career.getByRole("button", { name: /Add field to/ }).click();
+  await expect(section).toHaveCount(0);
+  await expect(location).toBeEnabled();
   await dialog.getByRole("button", { name: "Cancel" }).click();
-  await page.reload();
 
   const [preview] = await Promise.all([
     page.waitForEvent("download"),
@@ -256,31 +179,9 @@ test("a Manager moves, adds, edits and removes fields against saved Word", async
     "Recruiter note: Sample Recruiter note (verified)"
   );
   await candidateDetails
-    .getByRole("button", { name: "Move Recruiter note", exact: true })
-    .focus();
-  await page.keyboard.press("Enter");
-  await section.selectOption({ label: "Recruiting Context" });
-  await expect(dialog.getByRole("blockquote")).toHaveText(
-    "Interview note: [INTERVIEW]"
-  );
-  await dialog.getByRole("button", { name: "Move field" }).click();
-  const recruiting = card.getByRole("region", { name: "Recruiting Context" });
-  const noteGrip = recruiting.getByRole("button", {
-    name: "Move Recruiter note",
-    exact: true,
-  });
-  await expect(noteGrip).toBeVisible();
-  const candidateHeader = candidateDetails.locator(":scope > header");
-  await page.setViewportSize({ width: 1440, height: 1000 });
-  await noteGrip.dragTo(candidateHeader);
-  await expect(
-    candidateDetails.getByRole("button", {
-      name: "Move Recruiter note",
-      exact: true,
-    })
-  ).toBeVisible();
-  await page.setViewportSize({ width: 390, height: 844 });
-  await card.getByRole("button", { name: "Edit field Recruiter note" }).click();
+    .getByRole("button", { name: "Edit field Recruiter note" })
+    .click();
+  await expect(section).toHaveCount(0);
   await expect(save).toBeEnabled();
 
   const resource = "/api/v1/templates/legacy-field-draft";

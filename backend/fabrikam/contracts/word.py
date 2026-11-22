@@ -16,6 +16,7 @@ type PositionKey = Literal["job_title", "hiring_company"]
 type MappingIssueCode = Literal[
     "ambiguous_target",
     "target_not_found",
+    "fixed_or_editable",
     "overlapping_targets",
     "unsupported_structure",
     "no_removable_block",
@@ -221,6 +222,24 @@ class RemoveField(ContractModel):
 type FieldChange = Annotated[
     AddField | EditField | RemoveField, PydanticField(discriminator="kind")
 ]
+
+
+class LocationCorrection(ContractModel):
+    kind: Literal["location"] = "location"
+    field_id: str
+    choice_id: str
+
+
+class CorrectionSuggestion(ContractModel):
+    operation: Annotated[
+        LocationCorrection | EditField, PydanticField(discriminator="kind")
+    ]
+    context: str
+    paragraph_id: str
+
+
+class CorrectionResult(ContractModel):
+    suggestion: CorrectionSuggestion | None = None
 
 
 class InvalidMappingChoice(ValueError):

@@ -581,6 +581,13 @@ async def test_migration_preserves_history_and_reselects_eligible_downloads(
         migrated = await fetch(connection, "SELECT * FROM jobs WHERE id = 'waiting'")
         assert migrated is not None
         assert migrated.pop("template_analysis_progress") is None
+        for column in (
+            "correction_proposal_id",
+            "correction_revision",
+            "correction_instruction",
+            "correction_result",
+        ):
+            assert migrated.pop(column) is None
         assert migrated == waiting
         assert await fetch(connection, "SELECT COUNT(*) AS n FROM jobs") == {"n": 6}
         assert await fetch(connection, "SELECT COUNT(*) AS n FROM candidates") == {

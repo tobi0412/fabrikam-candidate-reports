@@ -1065,6 +1065,137 @@
         ]
       }
     },
+    "/templates/{id}/corrections": {
+      "post": {
+        "summary": "Request Correction",
+        "operationId": "request_correction_api_v1_templates__id__corrections_post",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Id"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateCorrection"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Workflow error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "expected_revision": {
+                    "minimum": 0,
+                    "title": "Expected Revision",
+                    "type": "integer"
+                  },
+                  "instruction": {
+                    "$ref": "#/components/schemas/TrimmedText",
+                    "maxLength": 500
+                  }
+                },
+                "required": ["expected_revision", "instruction"],
+                "title": "CorrectionRequest",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "x-access": "Manager",
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/templates/{id}/corrections/{job_id}": {
+      "get": {
+        "summary": "Get Correction",
+        "operationId": "get_correction_api_v1_templates__id__corrections__job_id__get",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Id"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateCorrection"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Workflow error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-access": "Manager",
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/templates/{id}/document-view": {
       "post": {
         "summary": "View Document",
@@ -2064,6 +2195,7 @@
         "enum": [
           "ambiguous_target",
           "target_not_found",
+          "fixed_or_editable",
           "overlapping_targets",
           "unsupported_structure",
           "no_removable_block"
@@ -3005,6 +3137,100 @@
         "type": "object",
         "required": ["order", "headings"],
         "title": "ReviewPosition"
+      },
+      "CorrectionSuggestion": {
+        "properties": {
+          "operation": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LocationCorrection"
+              },
+              {
+                "$ref": "#/components/schemas/EditField"
+              }
+            ],
+            "title": "Operation",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "edit": "#/components/schemas/EditField",
+                "location": "#/components/schemas/LocationCorrection"
+              }
+            }
+          },
+          "context": {
+            "type": "string",
+            "title": "Context"
+          },
+          "paragraph_id": {
+            "type": "string",
+            "title": "Paragraph Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["operation", "context", "paragraph_id"],
+        "title": "CorrectionSuggestion"
+      },
+      "LocationCorrection": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "location",
+            "title": "Kind",
+            "default": "location"
+          },
+          "field_id": {
+            "type": "string",
+            "title": "Field Id"
+          },
+          "choice_id": {
+            "type": "string",
+            "title": "Choice Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["field_id", "choice_id"],
+        "title": "LocationCorrection"
+      },
+      "TemplateCorrection": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "state": {
+            "$ref": "#/components/schemas/JobState"
+          },
+          "suggestion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CorrectionSuggestion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": ["job_id", "revision", "state"],
+        "title": "TemplateCorrection"
       }
     },
     "securitySchemes": {

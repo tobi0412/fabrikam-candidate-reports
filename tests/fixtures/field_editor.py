@@ -64,7 +64,10 @@ def studio_mark() -> BytesIO:
 
 
 def field_editor_source(
-    *, authored_role: bool = False, extra_heading: bool = False
+    *,
+    authored_role: bool = False,
+    extra_heading: bool = False,
+    role_in_career: bool = False,
 ) -> tuple[bytes, MappingReview]:
     doc = Document()
     section = doc.sections[0]
@@ -137,11 +140,12 @@ def field_editor_source(
 
     name, title = target("[NAME]"), target(role_value)
     row_path = title.paragraph.children[:-2]
+    role = field("role_title", "Job title", required=None if authored_role else title)
     mapping = TemplateMapping(
         docx_sha256=sha256(source).hexdigest(),
         fields=(
             field("candidate_name", "Candidate name"),
-            field("role_title", "Job title", required=None if authored_role else title),
+            *((role,) if not role_in_career else ()),
         ),
         groups=(
             RepeatGroup(
@@ -154,7 +158,7 @@ def field_editor_source(
                     start=row_path[-1],
                     end=row_path[-1] + 1,
                 ),
-                fields=(),
+                fields=(role,) if role_in_career else (),
                 groups=(),
             ),
         ),
@@ -178,8 +182,11 @@ async def seed_field_editor_draft(
     proposal_id: str = "legacy-field-draft",
     *,
     extra_heading: bool = False,
+    role_in_career: bool = False,
 ) -> tuple[bytes, MappingReview]:
-    source, review = field_editor_source(extra_heading=extra_heading)
+    source, review = field_editor_source(
+        extra_heading=extra_heading, role_in_career=role_in_career
+    )
     payload = review.model_dump(mode="json")
     del payload["mapping"]["cleared_markers"]
     summary = describe_mapping(source, review).model_dump(mode="json")
@@ -209,7 +216,7 @@ async def browser_fixture() -> None:
     url = database_url()
     await migrate(url)
     await seed_account(url, BROWSER_MANAGER, BROWSER_PASSWORD, "Manager")
-    await seed_field_editor_draft(url, extra_heading=True)
+    await seed_field_editor_draft(url, extra_heading=True, role_in_career=True)
 
 
 if __name__ == "__main__":

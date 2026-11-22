@@ -177,12 +177,36 @@ const fieldDetails = {
   choice_id: id,
 };
 
+const editField = z.object({
+  kind: z.literal("edit"),
+  field_id: id,
+  ...fieldDetails,
+});
+
 const fieldChange = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("add"), ...fieldDetails }),
-  z.object({ kind: z.literal("edit"), field_id: id, ...fieldDetails }),
+  editField,
   z.object({ kind: z.literal("remove"), field_id: id }),
 ]);
 
+export const templateCorrection = z.object({
+  job_id: id,
+  revision: z.number(),
+  state: z.enum(["queued", "running", "retry_wait", "succeeded", "failed"]),
+  suggestion: z.nullable(
+    z.object({
+      operation: z.discriminatedUnion("kind", [
+        editField,
+        z.object({ kind: z.literal("location"), field_id: id, choice_id: id }),
+      ]),
+      context: z.string(),
+      paragraph_id: z.string(),
+    })
+  ),
+  error_code: z.nullable(z.string()),
+});
+
+export type TemplateCorrection = z.infer<typeof templateCorrection>;
 export type FieldEditorOptions = z.infer<typeof fieldEditorOptions>;
 export type FieldChange = z.infer<typeof fieldChange>;
 export type FieldSource = z.infer<typeof fieldSource>;

@@ -476,7 +476,7 @@ Removing a field from a Word marker clears exactly the marker in each rendered c
 
 Create drafts from confirmed or active versions with their exact saved source. For versions with a complete mapping, copy the review and summary into a separate proposal at revision zero with a completed analysis record. Confirming and activating a new version stay separate, and report jobs resolve their already pinned version. Preview uses two synthetic records for each top-level repeat and one nested record per parent, with distinct numbered CV values. Field editing, copying a complete mapping and preview use no model calls.
 
-The Manager moves a field between existing sections using its drag handle or keyboard move action. A drop uses the current revision and the Word engine's destination choices. Save immediately when exactly one location is eligible and ask the Manager to choose when several qualify. Word determines the order of fields within a section.
+The Manager adds a field from the relevant section of the outline and edits existing fields in their current section. The review has no drag or section-move control. Word determines the order of fields within a section.
 
 The Manager workspace renders the saved source locally with LibreOfficeKit and serves numbered page rasters with extracted text. Invisible Word bookmarks in a disposable copy export as PDF destinations, so choosing a field can follow its paragraph through pagination and reflow. The original view preserves authored values. The saved and pending views project illustrative values into valid slots, keep one copy of each repeat region and leave unresolved slots visible. The separate Word download applies production repeat expansion and report rules. Extraction instructions have no visual effect. The viewer makes zero model calls.
 
@@ -517,3 +517,23 @@ If a confirmed version has an uncovered tab-separated marker, **Create draft** q
 ### Interpret adjacent title and description columns
 
 Template analysis supplies the template model with the slot IDs on each side of a tab-separated XXX or XXXX row, its section, and any adjacent two-column text that may label the columns. In an educational record a course description can identify its institution as the corresponding title, just as a role can identify its employer in career history. Explicit headings such as Year take precedence. Keep both editable values in the same repeating record, keep column headings fixed, and leave unsupported CV values blank.
+
+### Repair nested Word repeat boundaries
+
+When slot analysis maps a child repeat to its parent's Word block and cannot resolve a separate block within a table cell, keep the draft with a blocker that identifies the child. Derive editable Word blocks from slots in the proposed range. Each choice must fit strictly inside the parent and avoid protected Comments. Offer up to 12 choices per repeat for up to four affected repeats.
+
+Use the existing LangGraph repair attempt and checkpoint. Accept only offered choices for every affected repeat. Rebuild field ownership from the selected boundaries and validate the entire mapping. Any remaining field issues go to Manager review. If no valid correction is available, show the blocking repeat issue in Manager review.
+
+### Template review and corrections
+
+Show only blockers in the mapping issues panel. For a missing CV value, the report still clears the value and retains the surrounding wording unless the mapping has a validated removable line. Keep one prototype per repeat group in the interactive document and label mapped groups in the outline. Education and Professional Experience can define a repeat with a single authored example. A section that shows only once in the report stays outside the repeat.
+
+Recognize the paired cover placeholders Candidate Name and For the position of Job Title. Bind the heading to the canonical CV name. Replace only the job title value in the next paragraph using the Position job title. Migrate reviewable drafts whose historical fallback pinned Candidate Name to that whole assignment line when both new targets pass Word validation. Keep the saved Word source and other placements.
+
+A Manager can describe a change to one existing field. The worker shares the deployment's token budget and rate-limit retries with analysis and report generation. It receives the instruction and relevant mapping text without CV data. It may suggest an eligible Word location within the field's mapping scope or changes to the field name, extraction instruction or source. The Word engine validates the suggestion on the saved revision. Reviewers see the proposed change and can preview and apply it through the existing mapping or field save. Applying validates the revision again. Clear the submitted instruction when the job finishes. Use the updated worker when exposing the correction action.
+
+Ignore model claims that mark an explicit value slot, unavailable ID, or duplicate fixed sample as fixed wording. A genuine sample that the model assigns as both editable and fixed stays unresolved for Manager review. Retain the valid part of the template mapping and allow confirmation only after its blockers are resolved.
+
+Word value slots beside an explicit tab-separated X marker and explicit candidate-name placeholders in the running header take precedence over conflicting model claims that they are fixed. Reviewable drafts may resolve these older conflicts at their pinned target when the Word validator offers exactly that target. A named header field must already be linked to the canonical candidate name for this draft repair.
+
+For a sample with competing fixed and editable claims and one validated Word span, the normal analysis repair pass asks the model to review that classification using the sample and surrounding paragraph. The model chooses an offered action or leaves the sample for Manager review. When the classification stays open, the review offers filling the value or preserving the authored wording where Word validation permits both. Either action uses the existing revision check and preserves unrelated placements. Repeat-boundary conflicts retain priority in the bounded repair pass.

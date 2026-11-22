@@ -15,7 +15,7 @@ from fabrikam.contracts.word import (
     TemplateMapping,
 )
 from fabrikam.docx import validate_approved_mapping, validate_docx_upload
-from fabrikam.docx.slots import SlotField, SlotGroup, SlotProposal
+from fabrikam.docx.slot_proposal import SlotField, SlotGroup, SlotProposal
 
 from evals import run_templates
 from evals.run_live import CallCounts

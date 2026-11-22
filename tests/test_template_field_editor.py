@@ -7,7 +7,7 @@ import pytest
 from docx import Document
 from fabrikam.accounts import seed_account
 from fabrikam.api.app import create_app
-from fabrikam.contracts.model import ModelResponse
+from fabrikam.contracts.model import ModelRateLimited, ModelResponse
 from fabrikam.contracts.word import (
     AddField,
     CVSource,
@@ -41,7 +41,7 @@ from tests.fixtures.model_responses import (
     cv_response,
     selection_response,
 )
-from tests.fixtures.portal import Clock
+from tests.fixtures.portal import Clock, Provider
 from tests.test_portal import (
     AUTH,
     ORIGIN,
@@ -56,6 +56,78 @@ from tests.test_portal import (
 )
 
 __all__ = ["database"]
+
+
+async def test_correction_suggests_one_valid_edit_and_waits_for_manager_apply(
+    database: str,
+) -> None:
+    await seed_account(database, "manager", USER_PASSWORD, "Manager")
+    await seed_account(database, "consultant", USER_PASSWORD, "Consultant")
+    await seed_field_editor_draft(database)
+    clock, provider = Clock(), Provider()
+    word, pdf = default_word(), default_pdf()
+    api = create_app(url=database, origin=ORIGIN, clock=clock, word=word, pdf=pdf)
+    path = "/templates/legacy-field-draft"
+    request = {
+        "expected_revision": 4,
+        "instruction": "Use the full professional name shown on the CV for Candidate name.",
+    }
+    provider.outcomes.extend(
+        [
+            ModelRateLimited(clock()),
+            ModelResponse(
+                output_json=json.dumps(
+                    {
+                        "field_id": "candidate_name",
+                        "description": "Full professional name",
+                    }
+                )
+            ),
+        ]
+    )
+    async with (
+        api.router.lifespan_context(api),
+        AsyncClient(
+            transport=ASGITransport(app=api), base_url=ORIGIN + "/api/v1", headers=AUTH
+        ) as client,
+    ):
+        await sign_in(client, "consultant")
+        assert (
+            await client.post(path + "/corrections", json=request)
+        ).status_code == 403
+        await sign_in(client, "manager")
+        original = (await client.get(path)).json()
+        queued = await client.post(path + "/corrections", json=request)
+        assert queued.status_code == 202
+        job = queued.json()["job_id"]
+        status = f"{path}/corrections/{job}"
+        assert (await client.post(path + "/corrections", json=request)).json()[
+            "job_id"
+        ] == job
+        async with worker_lease(database) as connection:
+            assert connection is not None
+            worker = Worker(
+                Queue(connection, clock, clock.sleep, lambda: 0), word, pdf, provider
+            )
+            assert await worker.run_once()
+            assert (await client.get(status)).json()["state"] == "retry_wait"
+            clock.advance(5)
+            assert await worker.run_once()
+        suggested = (await client.get(status)).json()
+        assert suggested["state"] == "succeeded"
+        assert (await client.get(path)).json() == original
+        operation = suggested["suggestion"]["operation"]
+        assert operation["description"] == "Full professional name"
+        assert operation["group_id"] is None
+        applied = await client.patch(
+            path + "/fields", json={"expected_revision": 4, "change": operation}
+        )
+        assert applied.status_code == 200
+        assert (
+            applied.json()["mapping"]["fields"][0]["description"]
+            == operation["description"]
+        )
+        assert (await client.get(status)).status_code == 409
 
 
 def assert_word_parts_equal(before: bytes, after: bytes) -> None:

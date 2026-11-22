@@ -21,7 +21,7 @@ from fabrikam.contracts.model import (
     ModelResponse,
 )
 from fabrikam.contracts.render import RenderedReport
-from fabrikam.contracts.word import MappingReview, MappingSummary
+from fabrikam.contracts.word import CorrectionResult, MappingReview, MappingSummary
 from fabrikam.database import (
     WORKER_LOCK,
     Connection,
@@ -133,11 +133,13 @@ class Queue:
         row = await fetch(
             self.connection,
             """
-            SELECT j.*, p.docx AS source_docx, p.review, cv.pdf, cv.cv_selection
+            SELECT j.*, p.docx AS source_docx, p.review, p.revision AS draft_revision,
+                p.state AS draft_state, cv.pdf, cv.cv_selection
             FROM jobs j
             LEFT JOIN cv_revisions cv ON cv.id = j.cv_revision_id
             LEFT JOIN template_versions v ON v.id = j.version_id
-            JOIN template_proposals p ON p.id = COALESCE(j.proposal_id, v.proposal_id)
+            JOIN template_proposals p ON p.id =
+                COALESCE(j.proposal_id, j.correction_proposal_id, v.proposal_id)
             WHERE j.id = %s AND j.state = 'running' AND j.claim_token = %s
             """,
             (claim.job_id, claim.token),
@@ -169,10 +171,22 @@ class Queue:
                 (Jsonb(progress.model_dump(mode="json")), claim.job_id),
             )
 
-    async def succeed(self, claim: Claim, outcome: Analysis | Report) -> None:
+    async def succeed(
+        self, claim: Claim, outcome: Analysis | Report | CorrectionResult
+    ) -> None:
         async with self.connection.transaction():
             await write_lock(self.connection)
             row = await self.current(claim)
+            if isinstance(outcome, CorrectionResult):
+                await self.connection.execute(
+                    """
+                    UPDATE jobs SET state = 'succeeded', claim_token = NULL,
+                        correction_instruction = NULL, correction_result = %s
+                    WHERE id = %s
+                    """,
+                    (Jsonb(outcome.model_dump(mode="json")), claim.job_id),
+                )
+                return
             if isinstance(outcome, Analysis):
                 await self.connection.execute(
                     """
@@ -231,7 +245,8 @@ class Queue:
             await self.connection.execute(
                 """
                 UPDATE jobs SET state = 'failed', claim_token = NULL, error_code = %s,
-                    template_analysis_progress = NULL WHERE id = %s
+                    template_analysis_progress = NULL, correction_instruction = NULL
+                WHERE id = %s
                 """,
                 (code, claim.job_id),
             )
@@ -256,7 +271,8 @@ class Queue:
                 await self.connection.execute(
                     """
                     UPDATE jobs SET state = 'failed', claim_token = NULL,
-                        error_code = 'model_rate_limited', template_analysis_progress = NULL
+                        error_code = 'model_rate_limited', template_analysis_progress = NULL,
+                        correction_instruction = NULL
                     WHERE id = %s
                     """,
                     (claim.job_id,),
