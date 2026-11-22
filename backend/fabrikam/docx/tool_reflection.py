@@ -90,8 +90,9 @@ outside its parent, call expand_repeat with the offered IDs first. No field edit
 available until the repeat is valid. If a blocker includes scope_evidence, compare the
 section and its fields. Use its offered flatten_repeat action only when those values
 occur once per person or assignment. Preserve repeat groups for genuinely repeated
-entries. Use an offered use_cv_role action for the candidate's current employment
-title; the assignment job title names the new role the candidate is being considered for.
+entries. Use offered use_cv_employment actions for a candidate's current title or employer,
+including when the draft already has a value there. Assignment values describe
+the new role and the hiring client.
 If two fields share a line, use retain_shared_line
 with the offered IDs before assigning the second value. For located samples with
 offered fill or keep-fixed actions, call resolve_samples on the clear cases together.
@@ -331,6 +332,7 @@ def _turn_input(
     remaining: int,
     draft: DraftTools,
     state: ToolProgress,
+    status: dict[str, JsonValue],
 ) -> str:
     source = _source_page(MappingCheck(draft.package, draft.review.mapping), page)
     results = list(state.results)
@@ -339,7 +341,7 @@ def _turn_input(
         "pages": page_count,
         "turns_remaining": remaining,
         "excerpts": source,
-        "status": draft.status(),
+        "status": status,
         "last_results": results,
     }
 
@@ -358,7 +360,9 @@ def _turn_input(
         record["covered"] = bool(record["covered"])
     if len((encoded := encode()).encode()) <= 14500:
         return encoded
-    payload["status"] = {"blocker_count": draft.status()["blocker_count"]}
+    payload["status"] = {
+        key: status[key] for key in ("blocker_count", "next_action") if key in status
+    }
     if len((encoded := encode()).encode()) <= 14500:
         return encoded
     results[:] = [{"error": "result_too_large_request_one_inspection_at_a_time"}]
@@ -384,14 +388,18 @@ async def run_tool_reflection(
     while state.turns < max_turns:
         page = pages[state.page]
         unavailable = {"next_page" if state.page + 1 == len(pages) else "finish_review"}
-        if not any(issue.severity == "blocking" for issue in draft.review.issues):
+        status = draft.status()
+        if not status["blocker_count"]:
             unavailable.update(tool.name for tool in TOOLS)
+            action = status.get("next_action")
+            if isinstance(action, dict) and action.get("name") == "use_cv_employment":
+                unavailable.discard("use_cv_employment")
         response = await executor.execute(
             ModelRequest(
                 purpose="template_analysis",
                 system_prompt=_PROMPT,
                 input_text=_turn_input(
-                    page, len(pages), max_turns - state.turns, draft, state
+                    page, len(pages), max_turns - state.turns, draft, state, status
                 ),
                 response_schema={},
                 tools=tuple(t for t in _REFLECTION_TOOLS if t.name not in unavailable),
