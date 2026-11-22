@@ -1,6 +1,7 @@
 """Validated tools for repairing blockers in a Word mapping draft."""
 
 import json
+import re
 from collections.abc import Iterator
 from hashlib import sha256
 from typing import Annotated, Literal
@@ -12,16 +13,21 @@ from fabrikam.contracts.base import ContractModel
 from fabrikam.contracts.model import ModelTool
 from fabrikam.contracts.word import (
     CVSource,
+    EditField,
     Field,
+    FieldEditError,
+    FieldTarget,
     InvalidMappingChoice,
     MappingIssue,
     MappingReview,
     MappingValidationError,
+    PositionSource,
     RepeatGroup,
     TargetChoice,
     TextTarget,
 )
 
+from .field_editor import change_mapping_field
 from .mapping import (
     KEEP_FIXED_CHOICE,
     MappingCheck,
@@ -35,6 +41,7 @@ from .mapping import (
     select_mapping_target,
     target_owner,
 )
+from .slots import _scan
 
 type Identifier = Annotated[str, Constraint(min_length=1, max_length=512)]
 type Offset = Annotated[int, Constraint(ge=0)]
@@ -69,6 +76,15 @@ class ResolveSamples(ContractModel):
 class Expand(ContractModel):
     parent_id: Identifier
     child_id: Identifier
+
+
+class CandidateRole(ContractModel):
+    field_id: Identifier
+
+
+class Flatten(ContractModel):
+    group_id: Identifier
+    blocked_field_id: Identifier
 
 
 class Retain(ContractModel):
@@ -109,6 +125,16 @@ TOOLS = (
         Expand,
     ),
     _tool(
+        "use_cv_role",
+        "For an offered current/latest employment role field, use the candidate's CV rather than the assignment job title. Bind the same evidenced Word location.",
+        CandidateRole,
+    ),
+    _tool(
+        "flatten_repeat",
+        "Convert a mistakenly repeating section into ordinary fields. Use only when the shown section and its fields occur once per parent. Preserve genuine repeatable records. Accepts only the exact group/field pair offered by status.",
+        Flatten,
+    ),
+    _tool(
         "retain_shared_line",
         "Disable whole-line deletion for field_id so a separate blocked_field_id can share its line. Inspect the blocked field again after this edit.",
         Retain,
@@ -147,7 +173,7 @@ def _choice_handle(
 def _pinned_choices(
     field: Field, choices: tuple[TargetChoice, ...]
 ) -> dict[Disposition, TargetChoice]:
-    if not isinstance(field.required_target, TextTarget):
+    if field.required_target is None:
         return {}
     result: dict[Disposition, TargetChoice] = {}
     for disposition in ("fill_this_sample", "keep_fixed"):
@@ -232,6 +258,17 @@ class DraftTools:
             item["choice_count"] = len(offered)
             exact = _pinned_choices(field, offered)
             target = field.required_target
+            if exact and self._candidate_role(check, field):
+                item["location"] = (check.context(target) or "")[:140]
+                item["source"] = field.source.model_dump(mode="json")
+                item["next_action"] = {
+                    "name": "use_cv_role",
+                    "arguments": {"field_id": field.id},
+                }
+                item["reason"] = (
+                    "The Word section asks for the candidate’s current employment, but this draft would insert the assignment's target role."
+                )
+                continue
             if exact and isinstance(target, TextTarget):
                 paragraph = self.package.text_target(target)
                 item.update(
@@ -239,7 +276,15 @@ class DraftTools:
                     dispositions=list(exact),
                 )
                 continue
+            if exact:
+                item.update(
+                    location=(issue.location or "")[:100], dispositions=list(exact)
+                )
+                continue
             item["reason"] = issue.message[:160]
+            evidence = self._scope_evidence(check, issue)
+            if evidence is not None:
+                item["scope_evidence"] = evidence
             if "next_action" not in status:
                 for other in self._removal_conflicts(field.id, check):
                     retain = Retain(field_id=other, blocked_field_id=field.id)
@@ -279,6 +324,10 @@ class DraftTools:
                 ),
                 (),
             )
+            if self._candidate_role(check, field):
+                raise InvalidMappingChoice(
+                    "Use the offered CV role correction before binding the employment slot."
+                )
             choice = _pinned_choices(field, choices).get(selection.disposition)
             if choice is None:
                 raise InvalidMappingChoice(
@@ -305,7 +354,8 @@ class DraftTools:
 
     def _inspect(self, args: Inspect, check: MappingCheck) -> dict[str, JsonValue]:
         field_id = args.field_id
-        if not any(issue.field_id == field_id for issue in self._blocked()):
+        issue = next((i for i in self._blocked() if i.field_id == field_id), None)
+        if issue is None:
             return {"ok": False, "error": "field_not_blocked"}
         if field_id not in check.fields:
             return {"ok": False, "error": "field_unavailable"}
@@ -335,6 +385,16 @@ class DraftTools:
             "next_offset": args.offset + 8 if args.offset + 8 < len(choices) else None,
             "conflicting_removal_fields": self._removal_conflicts(field_id, check)[:8],
         }
+        evidence = self._scope_evidence(check, issue)
+        if evidence is not None:
+            result["scope_evidence"] = evidence
+        if _pinned_choices(field, choices) and self._candidate_role(check, field):
+            result["choices"] = []
+            result["next_action"] = {
+                "name": "use_cv_role",
+                "arguments": {"field_id": field_id},
+            }
+            result["expected_source"] = "candidate CV"
         if isinstance(target, TextTarget):
             paragraph = self.package.paragraphs.get(
                 (target.paragraph.part, target.paragraph.children)
@@ -436,6 +496,243 @@ class DraftTools:
             self.package, previous, mapping, _accepted(mapping), changed_field=""
         )
 
+    def _candidate_role(self, check: MappingCheck, field: Field) -> bool:
+        # Require source-document evidence. Model-authored labels and descriptions
+        # alone cannot override assignment data or candidate identity.
+        target = field.required_target
+        if (
+            target is None
+            or field.target is not None
+            or field.candidate_name_copy
+            or field.id == check.mapping.candidate_name_field_id
+            or not isinstance(field.source, PositionSource)
+            or field.source.key != "job_title"
+            or any(
+                _intersects(region.region, target) for region in check.protected_regions
+            )
+        ):
+            return False
+        paragraph = self.package.paragraphs.get(
+            (target.paragraph.part, target.paragraph.children)
+        )
+        if paragraph is None:
+            return False
+        heading = set(re.findall(r"[a-z]+", paragraph.section.casefold()))
+        if not (
+            heading & {"current", "latest", "recent", "present"}
+            and heading & {"employment", "position", "role", "job"}
+            and not heading
+            & {
+                "target",
+                "client",
+                "assignment",
+                "hiring",
+                "desired",
+                "sought",
+                "vacancy",
+            }
+        ):
+            return False
+        caption = paragraph.context.rsplit(" / ", 1)[-1].casefold()
+        if caption not in {
+            "position",
+            "role",
+            "title",
+            "job title",
+            "position title",
+            "job role",
+        }:
+            return False
+        return not any(
+            slot.target == target
+            and (slot.cover_field is not None or slot.candidate_label)
+            for slot in _scan(
+                self.package,
+                list(check.protected_regions),
+                include_standalone_samples=True,
+            )
+        )
+
+    def _use_cv_role(self, args: CandidateRole, check: MappingCheck) -> MappingReview:
+        if args.field_id not in check.fields or not any(
+            i.field_id == args.field_id for i in self._blocked()
+        ):
+            raise InvalidMappingChoice("field_not_blocked")
+        field, owner = check.fields[args.field_id]
+        if not self._candidate_role(check, field):
+            raise InvalidMappingChoice(
+                "Word source does not identify this slot as the candidate’s current employment role."
+            )
+        entries = _editable_targets(
+            check, self.review, scopes_requested=((field, owner),)
+        )
+        exact = _pinned_choices(field, entries[0].choices).get("fill_this_sample")
+        if exact is None:
+            raise InvalidMappingChoice(
+                "No exact legal location for this source correction."
+            )
+        return change_mapping_field(
+            self.docx,
+            self.review,
+            EditField(
+                kind="edit",
+                field_id=field.id,
+                label=field.label,
+                description=field.description,
+                group_id=owner.id if owner else None,
+                source=CVSource(kind="cv"),
+                choice_id=exact.id,
+            ),
+        )
+
+    def _scope_conflict(
+        self, check: MappingCheck, issue: MappingIssue
+    ) -> tuple[RepeatGroup, FieldTarget] | None:
+        if (
+            issue.code != "overlapping_targets"
+            or issue.field_id not in check.fields
+            or not issue.location
+        ):
+            return None
+        field, owner = check.fields[issue.field_id]
+        if field.target is not None:
+            return None
+        target = field.required_target
+        if target is None:
+            # Failed initial assignments can lose their placement but retain the
+            # validator's location. Recover only a unique scanned Word slot.
+            matches = [
+                s.target
+                for s in _scan(
+                    self.package,
+                    list(check.protected_regions),
+                    include_standalone_samples=True,
+                )
+                if s.valid and s.context == issue.location
+            ]
+            if len(matches) != 1:
+                return None
+            target = matches[0]
+        problem = check.placement_issue(field.id, Placement(target, None))
+        if problem != issue or any(
+            _intersects(p.region, target) for p in check.protected_regions
+        ):
+            return None
+        children = owner.groups if owner else check.mapping.groups
+        for group in children:
+            if (
+                _contains(group.block, target)
+                and target_owner(group.groups, target) is None
+            ):
+                return group, target
+        return None
+
+    def _scope_evidence(
+        self, check: MappingCheck, issue: MappingIssue
+    ) -> dict[str, JsonValue] | None:
+        conflict = self._scope_conflict(check, issue)
+        if conflict is None or issue.field_id is None:
+            return None
+        group, target = conflict
+        field, _ = check.fields[issue.field_id]
+        args = Flatten(group_id=group.id, blocked_field_id=field.id)
+        try:
+            self._flatten(args, check)
+        except (InvalidMappingChoice, MappingValidationError):
+            return None
+        return {
+            "field": field.label[:100],
+            "field_source": field.source.model_dump(mode="json"),
+            "word_location": (check.context(target) or "")[:140],
+            "group": group.id,
+            "group_fields": [f.label[:48] for f in group.fields[:6]],
+            "child_repeat_count": len(group.groups),
+            "optional_edit": {
+                "name": "flatten_repeat",
+                "arguments": args.model_dump(mode="json"),
+            },
+            "when": "Use only if this is one section per parent, not a list of repeatable records.",
+        }
+
+    def _flatten(self, args: Flatten, check: MappingCheck) -> MappingReview:
+        issue = next(
+            (i for i in self._blocked() if i.field_id == args.blocked_field_id), None
+        )
+        conflict = self._scope_conflict(check, issue) if issue else None
+        if conflict is None or conflict[0].id != args.group_id:
+            raise InvalidMappingChoice(
+                "There is no verified scope conflict for this group and field."
+            )
+        group, target = conflict
+        field, owner = check.fields[args.blocked_field_id]
+
+        def promote(
+            fields: tuple[Field, ...],
+            groups: tuple[RepeatGroup, ...],
+        ) -> tuple[tuple[Field, ...], tuple[RepeatGroup, ...]]:
+            updated_fields = list(fields)
+            updated_groups = []
+            for other in groups:
+                if other.id == group.id:
+                    updated_fields.extend(group.fields)
+                    updated_groups.extend(group.groups)
+                else:
+                    fs, children = promote(other.fields, other.groups)
+                    updated_groups.append(
+                        other.model_copy(update={"fields": fs, "groups": children})
+                    )
+            return tuple(
+                f.model_copy(update={"required_target": target})
+                if f.id == field.id
+                else f
+                for f in updated_fields
+            ), tuple(updated_groups)
+
+        fields, groups = promote(self.review.mapping.fields, self.review.mapping.groups)
+        mapping = self.review.mapping.model_copy(
+            update={"groups": groups, "fields": fields}
+        )
+        after = MappingCheck(self.package, mapping)
+        if after.structure_issues() or after.placement_issue(
+            field.id, Placement(target, None)
+        ):
+            raise InvalidMappingChoice(
+                "Flattening would leave an invalid Word location."
+            )
+        refreshed_issues = []
+        promoted = {f.id for f in group.fields}
+        for i in self.review.issues:
+            if i == issue:
+                i = i.model_copy(
+                    update={
+                        "code": "target_not_found",
+                        "message": "Select the verified Word location for this field.",
+                        "choices": (),
+                    }
+                )
+            elif i.field_id in promoted:
+                i = i.model_copy(update={"group_id": owner.id if owner else None})
+            refreshed_issues.append(i)
+        previous = self.review.model_copy(update={"issues": tuple(refreshed_issues)})
+        updated = refresh_review(
+            self.package, previous, mapping, _accepted(mapping), changed_field=""
+        )
+        offered = next(
+            (
+                e.choices
+                for e in _editable_targets(
+                    MappingCheck(self.package, updated.mapping), updated
+                )
+                if e.field_id == field.id
+            ),
+            (),
+        )
+        if not any(c.target == target for c in offered):
+            raise InvalidMappingChoice(
+                "Flattening would not restore the field's original Word choice."
+            )
+        return updated
+
     def _retain(self, args: Retain, check: MappingCheck) -> MappingReview:
         if args.blocked_field_id not in check.fields or not any(
             i.field_id == args.blocked_field_id for i in self._blocked()
@@ -464,7 +761,11 @@ class DraftTools:
                 choice = Choose.model_validate(args)
                 if not any(i.field_id == choice.field_id for i in self._blocked()):
                     return {"ok": False, "error": "field_not_blocked"}
-                _, owner = check.fields[choice.field_id]
+                field, owner = check.fields[choice.field_id]
+                if self._candidate_role(check, field):
+                    raise InvalidMappingChoice(
+                        "Use the offered CV role correction before binding the employment slot."
+                    )
                 selected = next(
                     (
                         x
@@ -487,13 +788,17 @@ class DraftTools:
                 updated = self._resolve_samples(ResolveSamples.model_validate(args))
             elif name == "expand_repeat":
                 updated = self._expand(Expand.model_validate(args), check)
+            elif name == "use_cv_role":
+                updated = self._use_cv_role(CandidateRole.model_validate(args), check)
+            elif name == "flatten_repeat":
+                updated = self._flatten(Flatten.model_validate(args), check)
             elif name == "retain_shared_line":
                 updated = self._retain(Retain.model_validate(args), check)
             else:
                 return {"ok": False, "error": "unknown_tool"}
         except ValidationError:
             return {"ok": False, "error": "invalid_tool_arguments"}
-        except (InvalidMappingChoice, MappingValidationError) as error:
+        except (FieldEditError, InvalidMappingChoice, MappingValidationError) as error:
             # The Word validator raises authored explanations. Never include
             # input-validation payloads or provider exceptions in a result.
             return {

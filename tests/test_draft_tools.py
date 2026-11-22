@@ -6,8 +6,10 @@ from fabrikam.contracts.word import (
     BlockTarget,
     CVSource,
     Field,
+    FieldTarget,
     MappingIssue,
     MappingReview,
+    PositionSource,
     ProtectedRegion,
     RepeatGroup,
     TargetChoice,
@@ -18,9 +20,11 @@ from fabrikam.docx.draft_tools import DraftTools
 from fabrikam.docx.mapping import (
     KEEP_FIXED_CHOICE,
     MappingCheck,
+    Placement,
     validate_approved_mapping,
 )
 from fabrikam.docx.package import Package
+from fabrikam.docx.slots import _scan
 
 
 def document(*lines: str) -> tuple[bytes, list[TextTarget]]:
@@ -38,7 +42,7 @@ def document(*lines: str) -> tuple[bytes, list[TextTarget]]:
     ]
 
 
-def block(target: TextTarget, count: int = 1) -> BlockTarget:
+def block(target: FieldTarget, count: int = 1) -> BlockTarget:
     children = target.paragraph.children
     return BlockTarget(
         kind="block",
@@ -263,3 +267,147 @@ def test_resolve_samples_applies_only_currently_offered_dispositions_atomically(
     assert tools.review.mapping.fields[0].target == employer.required_target
     assert tools.review.mapping.protected_regions[0].region == heading.required_target
     validate_approved_mapping(doc, tools.review.mapping)
+
+
+def test_flatten_singleton_section_then_bind_current_role_to_cv() -> None:
+    doc = Document()
+    doc.add_paragraph("Candidate name")
+    doc.add_heading("Current (Latest) Position", 1)
+    doc.add_paragraph("Position:\t")
+    doc.add_paragraph("Company:\t")
+    doc.add_paragraph("Other:\t")
+    output = BytesIO()
+    doc.save(output)
+    data = output.getvalue()
+    package = Package(data)
+    slots = _scan(
+        package, list(package.comments_regions()), include_standalone_samples=True
+    )
+    role, company, other = [
+        next(s.target for s in slots if s.context.endswith(" / " + label))
+        for label in ("Position", "Company", "Other")
+    ]
+    candidate = next(
+        p for p in package.paragraphs.values() if p.text == "Candidate name"
+    )
+    identity = field(
+        "candidate_name",
+        TextTarget(
+            kind="text", paragraph=candidate.path, start=0, end=len(candidate.text)
+        ),
+        accepted=True,
+    )
+    role_field = Field(
+        id="latest_role",
+        label="Position",
+        description="Latest role",
+        source=PositionSource(kind="position", key="job_title"),
+        target=None,
+        removable_block=None,
+    )
+    employer = Field(
+        id="employer",
+        label="Current employer",
+        description="Current employer",
+        source=CVSource(kind="cv"),
+        target=company,
+        removable_block=None,
+    )
+    child = RepeatGroup(id="other_records", block=block(other), fields=(), groups=())
+    group = RepeatGroup(
+        id="current_section", block=block(role, 3), fields=(employer,), groups=(child,)
+    )
+    m = mapping(data, (identity, role_field), (group,)).model_copy(
+        update={"candidate_name_field_id": "candidate_name"}
+    )
+    check = MappingCheck(package, m)
+    problem = check.placement_issue(role_field.id, Placement(role, None))
+    assert problem is not None
+    original = MappingReview(mapping=m, issues=(problem,))
+    tools = DraftTools(data, original)
+    evidence = tools.status()["blockers"][0]["scope_evidence"]
+    assert evidence["word_location"] == "Current (Latest) Position / Position"
+    assert evidence["group_fields"] == ["Current employer"]
+    repair = evidence["optional_edit"]
+    assert not tools.apply(
+        "flatten_repeat", {"group_id": child.id, "blocked_field_id": role_field.id}
+    )["ok"]
+    assert tools.review == original
+    assert tools.apply(repair["name"], repair["arguments"])["ok"]
+    assert tools.review.mapping.groups == (child,)
+    assigned = {f.id: f for f in tools.review.mapping.fields}
+    assert assigned["candidate_name"] == identity
+    assert assigned["employer"] == employer
+    assert assigned["latest_role"].required_target == role
+    assert assigned["latest_role"].target is None
+    correction = tools.status()["blockers"][0]["next_action"]
+    assert not tools.apply(
+        "resolve_samples",
+        {
+            "selections": [
+                {"field_id": role_field.id, "disposition": "fill_this_sample"}
+            ]
+        },
+    )["ok"]
+    assert (
+        tools.apply(correction["name"], correction["arguments"])["blocker_count"] == 0
+    )
+    bound = next(f for f in tools.review.mapping.fields if f.id == role_field.id)
+    assert bound.target == role and bound.source == CVSource(kind="cv")
+    validate_approved_mapping(data, tools.review.mapping)
+
+
+def test_assignment_role_and_candidate_identity_cannot_be_overridden() -> None:
+    doc, (name, title) = document("Jane Example", "For the position of Job Title")
+    candidate = field("candidate_name", name)
+    cover = field("assignment_role", title).model_copy(
+        update={"source": PositionSource(kind="position", key="job_title")}
+    )
+    m = mapping(doc, (candidate, cover)).model_copy(
+        update={"candidate_name_field_id": candidate.id}
+    )
+    review = MappingReview(mapping=m, issues=(unresolved(candidate), unresolved(cover)))
+    tools = DraftTools(doc, review)
+    for f in (candidate, cover):
+        assert not tools.apply("use_cv_role", {"field_id": f.id})["ok"]
+    assert tools.review == review
+
+
+def test_scope_edit_does_not_guess_between_two_matching_word_locations() -> None:
+    doc = Document()
+    doc.add_heading("Personal Details", 1)
+    doc.add_paragraph("Name:\t")
+    doc.add_paragraph("Name:\t")
+    output = BytesIO()
+    doc.save(output)
+    data = output.getvalue()
+    package = Package(data)
+    slots = [
+        s
+        for s in _scan(package, [], include_standalone_samples=True)
+        if s.context == "Personal Details / Name"
+    ]
+    assert len(slots) == 2
+    candidate = Field(
+        id="candidate_name",
+        label="Candidate name",
+        description="Candidate name",
+        target=None,
+        source=CVSource(kind="cv"),
+        removable_block=None,
+    )
+    group = RepeatGroup(
+        id="details", block=block(slots[0].target, 2), groups=(), fields=()
+    )
+    m = mapping(data, (candidate,), (group,))
+    problem = MappingCheck(package, m).placement_issue(
+        candidate.id, Placement(slots[0].target, None)
+    )
+    assert problem is not None
+    review = MappingReview(mapping=m, issues=(problem,))
+    tools = DraftTools(data, review)
+    assert "scope_evidence" not in tools.status()["blockers"][0]
+    assert not tools.apply(
+        "flatten_repeat", {"group_id": group.id, "blocked_field_id": candidate.id}
+    )["ok"]
+    assert tools.review == review
