@@ -37,7 +37,7 @@ type InsertionAnchor = Literal["after_tab", "empty_cell"]
 type FieldTarget = Annotated[
 	TextTarget | InsertionTarget, PydanticField(discriminator="kind")
 ]
-type PositionKey = Literal["job_title", "hiring_company"]
+type PositionKey = Literal["job_title", "hiring_company", "report_date"]
 type MappingIssueCode = Literal[
 	"ambiguous_target", "target_not_found", "overlapping_targets",
 	"unsupported_structure", "no_removable_block",
@@ -377,13 +377,14 @@ async def extract_cv(
 ### Rendering
 
 The Word engine owns `contracts/render.py` and implements `render_report`
-under `fabrikam.docx`. Position values come from the worker's snapshot
-and use the same names as the API request.
+under `fabrikam.docx`. The worker supplies the saved job title and hiring company
+and derives the report date from the generation job’s creation timestamp in UTC.
 
 ```python
 class PositionValues(ContractModel):
 	job_title: str
 	hiring_company: str
+	report_date: date
 
 class RenderedReport(ContractModel):
 	docx_bytes: bytes

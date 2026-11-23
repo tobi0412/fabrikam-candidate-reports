@@ -528,6 +528,7 @@ class DraftTools:
             or field.candidate_name_copy
             or field.id == check.mapping.candidate_name_field_id
             or not isinstance(field.source, PositionSource)
+            or field.source.key == "report_date"
             or any(
                 _intersects(region.region, target) for region in check.protected_regions
             )

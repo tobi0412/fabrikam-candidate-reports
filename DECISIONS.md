@@ -581,3 +581,7 @@ During tool reflection, Word titles and outline headings retain their authored w
 Report extraction uses a shared schema definition for a supported or null CV fact. Empty field and group maps accept only an empty object. This reduces the reservation for templates with many fields while retaining each field description, evidence rules, output allowance, and the worker's existing token budget.
 
 When Azure explicitly ends a CV extraction at its completion limit, the worker can make one compact JSON retry using the same selected CV regions, field schema, and output allowance. Each request goes through the usual token reservation. Both responses are subject to output validation, and a truncated response supplies no report data.
+
+### Cover report date
+
+A standalone Date or Report date immediately beneath the Word cover’s Private & Confidential notice is an assignment field. New mappings bind the full placeholder to the UTC creation date of the report generation job and render it as YYYY-MM-DD. Retries reuse that date. The Manager can also select Report date in the field editor. Published mappings retain their saved field definitions.

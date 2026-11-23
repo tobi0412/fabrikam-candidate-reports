@@ -255,7 +255,7 @@ async def extract_cv(
             ),
             (
                 "--- Report assignment metadata ---\n"
-                f"position: {position.model_dump_json() if position is not None else 'null'}\n"
+                f"position: {position.model_dump_json(exclude={'report_date'}) if position is not None else 'null'}\n"
                 f"template_version_id: {request.template_version_id}\n"
                 f"report_date: {(report_date or date.today()).isoformat()}"
             ),

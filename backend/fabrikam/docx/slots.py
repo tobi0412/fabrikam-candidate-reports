@@ -142,7 +142,7 @@ mutually exclusive locations for the same value. An alternative ID cannot have a
 entry or appear in any other alternatives list. Group boundaries and candidate_name_slot
 reference IDs without assigning them.
 Omit position for CV facts. Use position job_title for the report assignment title, and
-hiring_company for the hiring client. A candidate's own role and employer are CV facts.
+hiring_company for the hiring client. Use report_date only for the report's own date. Dates in employment or education are CV facts. A candidate's own role and employer are CV facts.
 Set candidate_name_slot to a root CV slot for the candidate's full name, or null.
 Group ownership is about the record represented by the Word block. Education can
 repeat by credential. Professional Experience can repeat by employer or job entry.
@@ -195,7 +195,9 @@ headings and adjacent details, leave the unclear slot unassigned for Manager rev
 A missing CV fact stays blank. Template examples are never evidence of a CV fact."""
 
 
-type CoverField = Literal["candidate_name", "job_title", "hiring_company"]
+type CoverField = Literal[
+    "candidate_name", "job_title", "hiring_company", "report_date"
+]
 
 
 @dataclass(frozen=True)
@@ -315,6 +317,18 @@ def _cover_slots(
     if title := _COVER_TITLE.fullmatch(paragraph.text):
         start, end = title.span("title")
         field = "job_title"
+    elif placeholder in {"date", "report date", "[date]", "[report date]"}:
+        above = package.paragraphs.get(
+            (paragraph.path.part, (*path[:-1], path[-1] - 1))
+        )
+        if above is None or " ".join(above.visible.casefold().split()) not in {
+            "private & confidential",
+            "private and confidential",
+        }:
+            return None
+        start = len(paragraph.text) - len(paragraph.text.lstrip())
+        end = len(paragraph.text.rstrip())
+        field = "report_date"
     elif placeholder in {"candidate name", "client"}:
         field = (
             "candidate_name" if placeholder == "candidate name" else "hiring_company"
@@ -752,6 +766,11 @@ async def analyze_slots(
         if getattr(executor, "supports_tool_calls", False) is True:
             assignments = _bind_employment_rows(paired_rows, assignments)
     cover_definitions = {
+        "report_date": SlotField(
+            label="Report date",
+            description="Date the report generation was requested (UTC).",
+            position="report_date",
+        ),
         "candidate_name": SlotField(
             label="Candidate name",
             description="Candidate name",

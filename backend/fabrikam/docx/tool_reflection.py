@@ -19,6 +19,7 @@ from fabrikam.contracts.word import (
     InvalidMappingChoice,
     MappingIssue,
     MappingReview,
+    PositionKey,
     PositionSource,
     RepeatGroup,
     TargetChoice,
@@ -52,7 +53,7 @@ class QuoteField(ContractModel):
     quote: Annotated[str, Limit(min_length=1, max_length=600)]
     label: FieldText
     description: FieldText
-    source: Literal["cv", "job_title", "hiring_company"]
+    source: Literal["cv"] | PositionKey
 
 
 class AddFields(ContractModel):
@@ -102,7 +103,7 @@ location is clear. Batch up to eight independent inspect_blocker calls together 
 Then batch their choose_field calls together in the next response. For a shared line preserve its
 other fields when a missing value would remove the line. Each turn already includes status.
 Review the displayed source for missed editable values. Use add_fields for genuine
-candidate or assignment data. Copy the exact words from one excerpt, including their
+candidate or assignment data. Use report_date only for the report's own date. Copy the exact words from one excerpt, including their
 case and punctuation. Exclude labels; for "Client: Acme", quote "Acme". Skip text
 already mapped. Leave authored section headings, report titles, confidentiality text,
 Fabrikam branding, and instructions fixed. Example employer, role and year values

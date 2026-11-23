@@ -56,6 +56,7 @@ Examples (illustrative records only):
   in the Acme record using its own id. Offsets start over for every record.
 - If [8,12) is already covered in "Client: Acme", return no omission.
 
+Use report_date for the date the report is prepared. Keep candidate dates sourced from the CV.
 Use position job_title for the assignment's target role and hiring_company for the
 hiring client. Omit position for the candidate's own CV facts. Give each finding a
 short label and description. Return an empty omissions array when no uncovered

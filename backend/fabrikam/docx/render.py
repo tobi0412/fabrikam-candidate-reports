@@ -181,7 +181,7 @@ class Renderer:
                 raise RenderError("The mapping has an unresolved target.")
             self.changed_parts.add(target.paragraph.part)
             if isinstance(field.source, PositionSource):
-                value = getattr(self.position, field.source.key)
+                value = self.position.field_value(field.source.key)
             elif extracted := result.fields.get(
                 (self.candidate_name_field_id or "")
                 if field.candidate_name_copy
