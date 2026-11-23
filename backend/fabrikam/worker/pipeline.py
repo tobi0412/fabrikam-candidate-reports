@@ -96,7 +96,9 @@ class Worker:
         mapping = MappingReview.model_validate_json(json.dumps(row["review"])).mapping
         request = self.word.build_extraction_request(row["version_id"], mapping)
         position = PositionValues(
-            job_title=row["job_title"], hiring_company=row["hiring_company"]
+            job_title=row["job_title"],
+            hiring_company=row["hiring_company"],
+            report_date=row["created_at"].astimezone(UTC).date(),
         )
         saved = row["cv_selection"]
         try:
@@ -116,7 +118,7 @@ class Worker:
             request,
             executor=executor,
             position=position,
-            report_date=row["created_at"].astimezone(UTC).date(),
+            report_date=position.report_date,
             selection=selection,
             save_selection=save_selection,
         )

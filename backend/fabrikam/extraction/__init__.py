@@ -1,4 +1,5 @@
 from collections.abc import Iterator, Sequence
+from datetime import UTC, datetime
 from json import dumps
 
 from pydantic import JsonValue
@@ -104,7 +105,28 @@ def _response_schema(
         "anyOf": [{"$ref": "#/$defs/SupportedValue"}, {"type": "null"}]
     }
     schema["properties"]["root"] = _item_schema(request.fields, request.groups)
+    if request.report_dates:
+        dates = _closed_object(
+            {
+                field.id: {
+                    "type": "string",
+                    "description": f"{field.description} Format: {field.style.pattern} ({field.style.locale}).",
+                }
+                for field in request.report_dates
+            }
+        )
+        schema["properties"]["report_dates"] = dates
+        if not include_selection:
+            dates["required"] = [field.id for field in request.report_dates]
+            schema["required"].append("report_dates")
     return schema
+
+
+_DATE_OUTPUT = (
+    "Also return the top-level JSON object report_dates when the source is a CV. "
+    "Fill each mapped report-date ID from the supplied report_date metadata using its specified calendar format and locale. "
+    "Return plain strings there. CV dates still require evidence in root."
+)
 
 
 def _mapping_items(
@@ -128,9 +150,15 @@ async def extract_cv(
 ) -> ExtractionResult:
     pages = read_pages(pdf_bytes)
     schema = _response_schema(request)
+    report_date = datetime.now(UTC).date()
     prompt = "\n".join(
         (
             _SYSTEM_PROMPT,
+            *(
+                [f"{_DATE_OUTPUT} report_date: {report_date.isoformat()}"]
+                if request.report_dates
+                else []
+            ),
             "",
             "When is_cv is true, start from these JSON objects for root and each repeated item.",
             _POPULATE_MAPPING,
@@ -167,6 +195,7 @@ async def extract_cv(
             request,
             pages.text,
             pages.image_lines if images else {},
+            report_date=report_date,
         )
 
     text_result = await extract(text) if pages.text else None

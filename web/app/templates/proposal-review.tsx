@@ -10,6 +10,7 @@ import {
   remove,
 } from "../../lib/api";
 import {
+  sourceName,
   proposal,
   templateCorrection,
   version,
@@ -166,13 +167,6 @@ function correctionPreview(
   if (operation.kind === "edit") return { mode: "field", change: operation };
   const { field_id, choice_id } = operation;
   return { mode: "location", field_id, choice_id };
-}
-
-function sourceName(source: ReviewField["source"]) {
-  if (source.kind === "cv") return "CV";
-  return source.key === "job_title"
-    ? "Position job title"
-    : "Position hiring company";
 }
 
 function CorrectionDetails({

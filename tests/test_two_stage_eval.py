@@ -8,6 +8,7 @@ from fabrikam.contracts.extraction import (
     CvSelection,
     ExtractionError,
     ImageEvidence,
+    RequestedReportDate,
     TextEvidence,
 )
 from fabrikam.contracts.model import (
@@ -17,6 +18,7 @@ from fabrikam.contracts.model import (
     ModelResponse,
 )
 from fabrikam.contracts.render import PositionValues
+from fabrikam.contracts.report_dates import ReportDateStyle
 from fabrikam.extraction import two_stage
 from fabrikam.model import AzureOpenAIProvider
 
@@ -299,6 +301,34 @@ async def test_invalid_extraction_recovers_with_a_targeted_repair(
     assert repair.response_schema == first.response_schema
     assert repair.max_output_tokens == first.max_output_tokens
     assert len(repair.system_prompt.encode()) <= len(first.system_prompt.encode())
+
+
+async def test_repair_returns_the_approved_date_in_its_template_format() -> None:
+    request = await run_live.build_request()
+    date_field = RequestedReportDate(
+        id="issued",
+        description="Report issue date",
+        style=ReportDateStyle(pattern="dd/MM/yyyy", locale="en_GB"),
+    )
+    request = request.model_copy(update={"report_dates": (date_field,)})
+    scripted = cv_response("sparse")
+    valid = json.loads(extraction_response(scripted).output_json)
+    valid["report_dates"] = {"issued": "03/02/2027"}
+    provider = ScriptedModelProvider(
+        selection_response(scripted), _response({"root": {}}), _response(valid)
+    )
+    result = await two_stage.extract_cv(
+        pdf_bytes("sparse"),
+        request,
+        executor=run_live.LiveExecutor(provider),
+        report_date=date(2027, 2, 3),
+    )
+
+    _, first, repair = provider.requests
+    assert repair.response_schema == first.response_schema
+    assert "the top-level keys root and report_dates" in repair.system_prompt
+    assert "report_date: 2027-02-03" in repair.input_text
+    assert result.report_dates == {"issued": "03/02/2027"}
 
 
 async def test_scan_crops_are_scoped_and_boxes_return_to_original_page() -> None:

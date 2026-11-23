@@ -37,7 +37,7 @@ type InsertionAnchor = Literal["after_tab", "empty_cell"]
 type FieldTarget = Annotated[
 	TextTarget | InsertionTarget, PydanticField(discriminator="kind")
 ]
-type PositionKey = Literal["job_title", "hiring_company"]
+type PositionKey = Literal["job_title", "hiring_company", "report_date"]
 type MappingIssueCode = Literal[
 	"ambiguous_target", "target_not_found", "overlapping_targets",
 	"unsupported_structure", "no_removable_block",
@@ -67,9 +67,14 @@ class BlockTarget(ContractModel):
 class CVSource(ContractModel):
 	kind: Literal["cv"]
 
+class ReportDateStyle(ContractModel):
+	pattern: str = "yyyy-MM-dd"
+	locale: str = "en"
+
 class PositionSource(ContractModel):
 	kind: Literal["position"]
 	key: PositionKey
+	date_style: ReportDateStyle | None = None
 
 class Field(ContractModel):
 	id: str
@@ -275,8 +280,12 @@ class RequestedGroup(ContractModel):
 	fields: tuple[RequestedField, ...]
 	groups: tuple[RequestedGroup, ...]
 
+class RequestedReportDate(RequestedField):
+	style: ReportDateStyle
+
 class ExtractionRequest(ContractModel):
 	template_version_id: str
+	report_dates: tuple[RequestedReportDate, ...] = ()
 	fields: tuple[RequestedField, ...]
 	groups: tuple[RequestedGroup, ...]
 
@@ -304,6 +313,7 @@ class ResultItem(ContractModel):
 class ExtractionResult(ContractModel):
 	is_cv: bool
 	root: ResultItem
+	report_dates: dict[str, str] = Field(default_factory=dict)
 
 def build_extraction_request(
 	template_version_id: str, mapping: TemplateMapping
@@ -320,7 +330,10 @@ async def extract_cv(
 ```
 
 - The request includes every CV field ID and description at its owning
-  scope and excludes Position fields. Retain the recursive group tree.
+  scope. Approved report-date fields are sent separately in report_dates with their
+  descriptions, calendar patterns, and locales. The generator returns their formatted
+  values using the UTC job date. Job title and hiring company come from the saved
+  assignment. Retain the recursive CV group tree.
   Extract into that tree. Keep items in source order, including concurrent
   roles and roles that continue on a later page. Preserve partial dates
   as strings. Keep an employer and its roles in the same item subtree.
@@ -377,13 +390,14 @@ async def extract_cv(
 ### Rendering
 
 The Word engine owns `contracts/render.py` and implements `render_report`
-under `fabrikam.docx`. Position values come from the worker's snapshot
-and use the same names as the API request.
+under `fabrikam.docx`. The worker supplies the saved job title and hiring company
+and derives the report date from the generation job’s creation timestamp in UTC.
 
 ```python
 class PositionValues(ContractModel):
 	job_title: str
 	hiring_company: str
+	report_date: date
 
 class RenderedReport(ContractModel):
 	docx_bytes: bytes

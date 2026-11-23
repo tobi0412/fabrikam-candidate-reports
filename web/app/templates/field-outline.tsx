@@ -1,11 +1,12 @@
 "use client";
 
 import type { ReactNode } from "react";
-import type {
-  Proposal,
-  ReviewField,
-  ReviewGroup,
-  ReviewHeading,
+import {
+  sourceName,
+  type Proposal,
+  type ReviewField,
+  type ReviewGroup,
+  type ReviewHeading,
 } from "../../lib/contract";
 import { Icon } from "../../lib/ui";
 import type { FieldEdit } from "./field-editor";
@@ -160,9 +161,7 @@ export function FieldOutline({
               <dd className="source-key">
                 {field.source.kind === "cv"
                   ? "From the CV"
-                  : field.source.key === "job_title"
-                    ? "From Position job title"
-                    : "From Position hiring company"}
+                  : `From ${sourceName(field.source)}`}
               </dd>
               {field.target_context && (
                 <dd className="word-context">

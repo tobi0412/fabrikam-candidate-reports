@@ -208,7 +208,8 @@ async def test_revised_template_download_traces_to_revision(database: str) -> No
     for username, role in (("manager", "Manager"), ("consultant", "Consultant")):
         await seed_account(database, username, USER_PASSWORD, role)
     clock = Clock()
-    clock.advance(12 * 3600 - 60)  # Queue the first report a minute before UTC midnight.
+    # Queue the first report a minute before UTC midnight.
+    clock.advance(12 * 3600 - 60)
     api = create_app(url=database, origin=ORIGIN, secure_cookie=True, clock=clock)
     versions: tuple[Literal["v1", "v2"], ...] = ("v1", "v2")
     provider = WorkflowProvider()

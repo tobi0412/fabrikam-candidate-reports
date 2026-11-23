@@ -1,10 +1,13 @@
 """Render a reviewable mapping with synthetic report values."""
 
+from datetime import date
+
 from fabrikam.contracts.extraction import (
     ExtractionResult,
     ResultItem,
     SupportedValue,
     TextEvidence,
+    formatted_report_dates,
 )
 from fabrikam.contracts.render import PositionValues
 from fabrikam.contracts.word import (
@@ -15,7 +18,13 @@ from fabrikam.contracts.word import (
     RepeatGroup,
 )
 
-from .render import render_report
+from .render import mapped_report_dates, render_report
+
+SAMPLE_POSITION = PositionValues(
+    job_title="Sample Job Title",
+    hiring_company="Sample Hiring Company",
+    report_date=date(2030, 1, 15),
+)
 
 
 def render_mapping_preview(docx_bytes: bytes, review: MappingReview) -> bytes:
@@ -65,8 +74,12 @@ def render_mapping_preview(docx_bytes: bytes, review: MappingReview) -> bytes:
     return render_report(
         docx_bytes,
         mapping,
-        PositionValues(
-            job_title="Sample Job Title", hiring_company="Sample Hiring Company"
+        SAMPLE_POSITION,
+        ExtractionResult(
+            is_cv=True,
+            root=sample_item(mapping.fields, mapping.groups),
+            report_dates=formatted_report_dates(
+                mapped_report_dates(mapping), SAMPLE_POSITION.report_date
+            ),
         ),
-        ExtractionResult(is_cv=True, root=sample_item(mapping.fields, mapping.groups)),
     ).docx_bytes

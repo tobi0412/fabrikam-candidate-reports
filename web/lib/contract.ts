@@ -92,7 +92,10 @@ const fieldSource = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("cv") }),
   z.object({
     kind: z.literal("position"),
-    key: z.enum(["job_title", "hiring_company"]),
+    key: z.enum(["job_title", "hiring_company", "report_date"]),
+    date_style: z.optional(
+      z.nullable(z.object({ pattern: z.string(), locale: z.string() }))
+    ),
   }),
 ]);
 
@@ -211,6 +214,18 @@ export type TemplateCorrection = z.infer<typeof templateCorrection>;
 export type FieldEditorOptions = z.infer<typeof fieldEditorOptions>;
 export type FieldChange = z.infer<typeof fieldChange>;
 export type FieldSource = z.infer<typeof fieldSource>;
+
+export function sourceName(source: FieldSource): string {
+  if (source.kind === "cv") return "CV";
+  if (source.key === "report_date" && source.date_style) {
+    return `Report date (${source.date_style.pattern}, ${source.date_style.locale})`;
+  }
+  return {
+    job_title: "Position job title",
+    hiring_company: "Position hiring company",
+    report_date: "Report date",
+  }[source.key];
+}
 
 export const proposal = z.object({
   proposal_id: id,

@@ -5,6 +5,7 @@ import re
 from bisect import bisect_right
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import date
 from itertools import accumulate
 from json import dumps
 from typing import Annotated, Literal
@@ -28,6 +29,7 @@ from fabrikam.contracts.extraction import (
     SupportedValue,
     TextEvidence,
     TextRegion,
+    formatted_report_dates,
 )
 
 from .pdf import comparable_text
@@ -70,6 +72,7 @@ class _RawItem(ContractModel):
 
 class _RawRoot(ContractModel):
     root: _RawItem
+    report_dates: dict[str, str] = Field(default_factory=dict)
 
 
 class _RawResult(CvSelection, _RawRoot):
@@ -178,6 +181,7 @@ def validate_result(
     image_lines: dict[int, tuple[PageBox, ...]],
     *,
     selection: CvSelection | None = None,
+    report_date: date | None = None,
     map_image: _MapImage | None = None,
 ) -> ExtractionResult:
     try:
@@ -201,7 +205,18 @@ def validate_result(
         selection.cv_regions,
         map_image,
     )
-    return ExtractionResult(is_cv=True, root=_in_context(located))
+    if request.report_dates and report_date is None:
+        raise ExtractionError("invalid_report_date")
+    expected_dates = (
+        formatted_report_dates(request.report_dates, report_date)
+        if report_date is not None
+        else {}
+    )
+    if draft.report_dates != expected_dates:
+        raise ExtractionError("invalid_report_date")
+    return ExtractionResult(
+        is_cv=True, root=_in_context(located), report_dates=draft.report_dates
+    )
 
 
 def parse_selection(
