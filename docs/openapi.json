@@ -2329,8 +2329,7 @@
         "title": "PositionDetail"
       },
       "PositionKey": {
-        "enum": ["job_title", "hiring_company",
-          "report_date"],
+        "enum": ["job_title", "hiring_company", "report_date"],
         "type": "string"
       },
       "PositionList": {
@@ -2357,6 +2356,16 @@
           },
           "key": {
             "$ref": "#/components/schemas/PositionKey"
+          },
+          "date_style": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReportDateStyle"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": ["kind", "key"],
@@ -3251,6 +3260,27 @@
         "type": "object",
         "required": ["job_id", "revision", "state"],
         "title": "TemplateCorrection"
+      },
+      "ReportDateStyle": {
+        "additionalProperties": false,
+        "properties": {
+          "pattern": {
+            "default": "yyyy-MM-dd",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Pattern",
+            "type": "string"
+          },
+          "locale": {
+            "default": "en",
+            "maxLength": 32,
+            "minLength": 2,
+            "title": "Locale",
+            "type": "string"
+          }
+        },
+        "title": "ReportDateStyle",
+        "type": "object"
       }
     },
     "securitySchemes": {

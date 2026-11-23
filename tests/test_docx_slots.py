@@ -1,6 +1,5 @@
 import json
 from collections.abc import Callable
-from datetime import date
 from hashlib import sha256
 from importlib import import_module
 from io import BytesIO
@@ -1559,43 +1558,3 @@ async def test_paired_entry_columns_preserve_the_facts_of_each_record() -> None:
         "Comments",
         "XXX\tKeep this prompt",
     ]
-
-
-async def test_confidential_cover_date_is_filled_from_report_metadata() -> None:
-    doc = Document()
-    doc.add_paragraph("PRIVATE & CONFIDENTIAL")
-    cover = doc.add_paragraph()
-    cover.add_run("Da").bold = True
-    cover.add_run("te").italic = True
-    doc.add_heading("Employment", level=1)
-    doc.add_paragraph("Date")
-    stream = BytesIO()
-    doc.save(stream)
-    raw = stream.getvalue()
-
-    class NoModel:
-        async def execute(self, request: ModelRequest) -> ModelResponse:
-            raise AssertionError("The cover date needs no model assignment")
-
-    review = await analyze_template(raw, executor=NoModel())
-    (field,) = review.mapping.fields
-    assert field.source.kind == "position" and field.source.key == "report_date"
-    assert build_extraction_request("pilot", review.mapping).fields == ()
-    preview = Document(BytesIO(render_mapping_preview(raw, review)))
-    assert preview.paragraphs[1].text == "2030-01-15"
-    report = render_report(
-        raw,
-        review.mapping,
-        PositionValues(
-            job_title="Director", hiring_company="Client", report_date=date(2027, 2, 3)
-        ),
-        ExtractionResult(is_cv=True, root=ResultItem(fields={}, groups={})),
-    )
-    paragraphs = Document(BytesIO(report.docx_bytes)).paragraphs
-    assert [p.text for p in paragraphs] == [
-        "PRIVATE & CONFIDENTIAL",
-        "2027-02-03",
-        "Employment",
-        "Date",
-    ]
-    assert paragraphs[1].runs[0].bold

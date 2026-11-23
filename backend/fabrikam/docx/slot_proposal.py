@@ -1,6 +1,7 @@
 """Model proposals and checkpoint data for slot-based Word analysis."""
 
 from fabrikam.contracts.base import ContractModel
+from fabrikam.contracts.report_dates import ReportDateStyle
 from fabrikam.contracts.word import PositionKey
 
 from .identity import FieldSubject
@@ -11,6 +12,7 @@ class SlotField(ContractModel):
     description: str
     alternatives: tuple[int, ...] = ()
     position: PositionKey | None = None
+    date_style: ReportDateStyle | None = None
     remove_if_missing: bool = False
     key: str | None = None
     subject: FieldSubject | None = None

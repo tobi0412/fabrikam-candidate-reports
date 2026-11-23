@@ -93,6 +93,9 @@ const fieldSource = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("position"),
     key: z.enum(["job_title", "hiring_company", "report_date"]),
+    date_style: z.optional(
+      z.nullable(z.object({ pattern: z.string(), locale: z.string() }))
+    ),
   }),
 ]);
 
@@ -214,6 +217,9 @@ export type FieldSource = z.infer<typeof fieldSource>;
 
 export function sourceName(source: FieldSource): string {
   if (source.kind === "cv") return "CV";
+  if (source.key === "report_date" && source.date_style) {
+    return `Report date (${source.date_style.pattern}, ${source.date_style.locale})`;
+  }
   return {
     job_title: "Position job title",
     hiring_company: "Position hiring company",

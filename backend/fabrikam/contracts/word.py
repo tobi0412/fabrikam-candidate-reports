@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
 from pydantic import Field as PydanticField
-from pydantic import StringConstraints
+from pydantic import StringConstraints, model_validator
+
+from fabrikam.contracts.report_dates import ReportDateStyle
 
 from .base import ContractModel
 
@@ -55,6 +57,18 @@ class CVSource(ContractModel):
 class PositionSource(ContractModel):
     kind: Literal["position"]
     key: PositionKey
+    date_style: ReportDateStyle | None = PydanticField(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def validate_style_source(self) -> Self:
+        if self.date_style is not None and self.key != "report_date":
+            raise ValueError("Only a report date can have a calendar format.")
+        return self
+
+    def report_date_style(self) -> ReportDateStyle:
+        return self.date_style or ReportDateStyle()
 
 
 class Field(ContractModel):

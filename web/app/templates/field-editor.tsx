@@ -111,7 +111,10 @@ function FieldForm({
   const [sourceValue, setSourceValue] = useState(initialSource);
   const section = sections.find(({ id }) => id === sectionId);
   const location = section?.choices.find(({ id }) => id === choiceId);
-  const source = sources.find(({ value }) => value === sourceValue)?.source;
+  const source =
+    field && sourceValue === initialSource
+      ? field.source
+      : sources.find(({ value }) => value === sourceValue)?.source;
   const removal = options.removal;
   const locationId = location?.target_id ?? location?.paragraph_id;
   const wordLocation =

@@ -201,11 +201,14 @@ def _prepare(
                 if field.id not in blocked:
                     selected_target = field.target
         if field.target is not None and field.id not in blocked:
-            value = (
-                SAMPLE_POSITION.field_value(field.source.key)
-                if field.source.kind == "position"
-                else f"Sample {field.label}"
-            )
+            if field.source.kind == "cv":
+                value = f"Sample {field.label}"
+            elif field.source.key == "report_date":
+                value = field.source.report_date_style().display(
+                    SAMPLE_POSITION.report_date
+                )
+            else:
+                value = SAMPLE_POSITION.field_value(field.source.key)
             edit_targets.append((field.target, value))
     highlighted = None
     if original and isinstance(selected_target, TextTarget):

@@ -585,3 +585,9 @@ When Azure explicitly ends a CV extraction at its completion limit, the worker c
 ### Cover report date
 
 A standalone Date or Report date immediately beneath the Word cover’s Private & Confidential notice is an assignment field. New mappings bind the full placeholder to the UTC creation date of the report generation job and render it as YYYY-MM-DD. Retries reuse that date. The Manager can also select Report date in the field editor. Published mappings retain their saved field definitions.
+
+### Model-discovered report dates
+
+Template analysis interprets report-date fields from the surrounding Word text, including masks, sample values, headers and footers. This supersedes the special case for the Date line after the confidentiality notice. When the template demonstrates a date format, the mapping stores its calendar pattern and locale. A bare date placeholder or an older approved mapping without format information uses yyyy-MM-dd.
+
+Report generation sends the approved report-date field IDs, descriptions, formats, and the job’s UTC date to the model together with the selected CV. The model returns the formatted strings under report_dates. Generation validates these against the job date and the approved formats before inserting the returned values into Word. CV facts, including birth dates and employment periods, still require CV evidence. Preview uses the same formats with a sample date.

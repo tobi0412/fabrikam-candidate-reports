@@ -29,6 +29,7 @@ from fabrikam.contracts.render import PositionValues
 
 from . import (
     _CV_CLASSIFICATION,
+    _DATE_OUTPUT,
     _FIELD_GROUNDING,
     _MAPPED_KEYS_ONLY,
     _OUTPUT_ALLOWANCE,
@@ -67,9 +68,9 @@ inclusive one-based line numbers. Use [0, 0, 1, 1] for a wholly CV image. For a 
 use [left, top, right, bottom] fractions from the top-left of the full raster and leave room
 around characters without including unrelated content."""
 
-_STANDARD_JSON = "Return a JSON object with the single\ntop-level key root."
+_STANDARD_JSON = "Return a JSON object with {keys}."
 _COMPACT_JSON = (
-    "Return compact JSON on a single line\nwith the single top-level key root. "
+    "Return compact JSON on a single line\nwith {keys}. "
     "Close every array and object and end the response\nimmediately after the final brace."
 )
 
@@ -239,6 +240,7 @@ async def extract_cv(
     if sources is None:
         return ExtractionResult(is_cv=False, root=ResultItem(fields={}, groups={}))
 
+    report_date = report_date or (position.report_date if position else date.today())
     text, crops = sources
     input_text = "\n\n".join(
         part
@@ -257,7 +259,7 @@ async def extract_cv(
                 "--- Report assignment metadata ---\n"
                 f"position: {position.model_dump_json(exclude={'report_date'}) if position is not None else 'null'}\n"
                 f"template_version_id: {request.template_version_id}\n"
-                f"report_date: {(report_date or date.today()).isoformat()}"
+                f"report_date: {report_date.isoformat()}"
             ),
         )
         if part
@@ -268,6 +270,14 @@ async def extract_cv(
         return crop.map_evidence(entry) if crop is not None else None
 
     def extraction_call(output_instruction: str) -> ModelRequest:
+        keys = (
+            "the top-level keys root and report_dates"
+            if request.report_dates
+            else "the single top-level key root"
+        )
+        output_instruction = output_instruction.format(keys=keys)
+        if request.report_dates:
+            output_instruction += " " + _DATE_OUTPUT
         return ModelRequest(
             purpose="cv_extraction",
             system_prompt="\n".join(
@@ -294,5 +304,6 @@ async def extract_cv(
         pages.text,
         pages.image_lines,
         selection=selection,
+        report_date=report_date,
         map_image=map_image,
     )

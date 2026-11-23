@@ -13,7 +13,9 @@ from fabrikam.contracts.extraction import (
     ExtractionResult,
     RequestedField,
     RequestedGroup,
+    RequestedReportDate,
     ResultItem,
+    formatted_report_dates,
 )
 from fabrikam.contracts.render import (
     PositionValues,
@@ -32,7 +34,7 @@ from fabrikam.contracts.word import (
     TextTarget,
 )
 
-from .mapping import check_approved, target_owner
+from .mapping import _fields, check_approved, target_owner
 from .package import (
     XML_SPACE,
     Element,
@@ -51,6 +53,19 @@ _DRAWING_PROPERTIES = (
 
 def _unused_ids(used: set[int]) -> Iterator[int]:
     return (id_ for id_ in count(1) if id_ not in used)
+
+
+def mapped_report_dates(mapping: TemplateMapping) -> tuple[RequestedReportDate, ...]:
+    return tuple(
+        RequestedReportDate(
+            id=field.id,
+            description=field.description,
+            style=field.source.report_date_style(),
+        )
+        for field, _ in _fields(mapping)
+        if isinstance(field.source, PositionSource)
+        and field.source.key == "report_date"
+    )
 
 
 def build_extraction_request(
@@ -72,6 +87,7 @@ def build_extraction_request(
 
     return ExtractionRequest(
         template_version_id=template_version_id,
+        report_dates=mapped_report_dates(mapping),
         fields=request_fields(mapping.fields),
         groups=tuple(request_group(group) for group in mapping.groups),
     )
@@ -149,6 +165,7 @@ def _remove(elements: tuple[Element, ...]) -> None:
 class Renderer:
     package: Package
     position: PositionValues
+    report_dates: dict[str, str]
     changed_parts: set[str]
     candidate_name_field_id: str | None
 
@@ -181,7 +198,11 @@ class Renderer:
                 raise RenderError("The mapping has an unresolved target.")
             self.changed_parts.add(target.paragraph.part)
             if isinstance(field.source, PositionSource):
-                value = self.position.field_value(field.source.key)
+                value = (
+                    self.report_dates[field.id]
+                    if field.source.key == "report_date"
+                    else self.position.field_value(field.source.key)
+                )
             elif extracted := result.fields.get(
                 (self.candidate_name_field_id or "")
                 if field.candidate_name_copy
@@ -297,7 +318,20 @@ def render_report(
         package = Package(docx_bytes)
         check_approved(package, mapping)
         _check_result(extraction.root, mapping.fields, mapping.groups)
-        renderer = Renderer(package, position, set(), mapping.candidate_name_field_id)
+        expected_dates = formatted_report_dates(
+            mapped_report_dates(mapping), position.report_date
+        )
+        if extraction.report_dates != expected_dates:
+            raise RenderError(
+                "The generated report dates do not match the approved date fields."
+            )
+        renderer = Renderer(
+            package,
+            position,
+            extraction.report_dates,
+            set(),
+            mapping.candidate_name_field_id,
+        )
         renderer.prepare(mapping)
         renderer.apply(
             mapping.fields, mapping.groups, extraction.root, lambda element: element

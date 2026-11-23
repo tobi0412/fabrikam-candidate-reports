@@ -8,6 +8,7 @@ from starlette.concurrency import run_in_threadpool
 
 from fabrikam.contracts.base import ContractModel
 from fabrikam.contracts.model import ModelExecutor, ModelRequest
+from fabrikam.contracts.report_dates import ReportDateStyle
 from fabrikam.contracts.word import (
     CorrectionResult,
     CorrectionSuggestion,
@@ -44,6 +45,7 @@ class ProposedCorrection(ContractModel):
     label: FieldText | None = None
     description: FieldText | None = None
     source: Literal["cv"] | PositionKey | None = None
+    date_style: ReportDateStyle | None = None
 
 
 async def suggest_correction(
@@ -101,7 +103,12 @@ async def suggest_correction(
             choice = locations.get(field.id, {}).get(proposed.choice_id)
             if choice is None or any(
                 value is not None
-                for value in (proposed.label, proposed.description, proposed.source)
+                for value in (
+                    proposed.label,
+                    proposed.description,
+                    proposed.source,
+                    proposed.date_style,
+                )
             ):
                 return CorrectionResult()
             await run_in_threadpool(
@@ -143,8 +150,14 @@ async def suggest_correction(
         source = field.source
         if proposed.source == "cv":
             source = CVSource(kind="cv")
-        elif proposed.source is not None:
+        elif proposed.source is not None and (
+            not isinstance(source, PositionSource) or source.key != proposed.source
+        ):
             source = PositionSource(kind="position", key=proposed.source)
+        if proposed.date_style is not None:
+            if not isinstance(source, PositionSource) or source.key != "report_date":
+                return CorrectionResult()
+            source = source.model_copy(update={"date_style": proposed.date_style})
         change = EditField(
             kind="edit",
             field_id=field.id,

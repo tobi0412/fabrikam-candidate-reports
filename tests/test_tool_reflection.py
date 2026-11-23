@@ -289,3 +289,34 @@ async def test_word_headings_only_allow_their_explicit_slots() -> None:
     (field,) = result.mapping.fields
     assert isinstance(field.target, TextTarget)
     assert (field.target.start, field.target.end) == (12, 18)
+
+
+async def test_report_date_can_be_found_inside_otherwise_authored_text() -> None:
+    docx, review = source("Private & Confidential    March 2025")
+
+    def select_date(request: ModelRequest) -> ModelResponse:
+        (excerpt,) = json.loads(request.input_text)["excerpts"]
+        assert excerpt["text"] == "Private & Confidential    March 2025"
+        return call(
+            "add_fields",
+            fields=[
+                {
+                    "excerpt": excerpt["id"],
+                    "quote": "March 2025",
+                    "source": "report_date",
+                    "label": "Issue date",
+                    "description": "Issue date of the report",
+                    "date_style": {"pattern": "MMMM yyyy", "locale": "en"},
+                }
+            ],
+        )
+
+    result = await run_tool_reflection(
+        docx, review, Script(select_date, lambda _: call("finish_review"))
+    )
+    (field,) = result.mapping.fields
+    assert field.source.kind == "position" and field.source.key == "report_date"
+    assert field.source.report_date_style().pattern == "MMMM yyyy"
+    assert isinstance(field.target, TextTarget) and field.target.start == len(
+        "Private & Confidential    "
+    )

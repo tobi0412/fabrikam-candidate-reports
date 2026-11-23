@@ -180,3 +180,15 @@ A separate trial used compact JSON for the first extraction call on every templa
 All four final mapping drafts had zero blockers. All warnings indicated that a missing value could leave the surrounding line in place. These counts do not capture leftover sample wording. The current template initially required a reservation of 9,515 tokens for the extraction request on the pilot CV. The final first-attempt request requires 8,906, including the same 3,072-token output allowance. Longer CVs can require larger reservations.
 
 To check saved reports generated from this synthetic CV, run `python -m evals.check_career_preview path/to/report.docx`. The command exits with a failure if either expected employer is missing, repeated, or paired with the wrong period. It checks tab-separated body paragraphs. Heading preservation and leftover template wording were checked separately.
+
+### Report-date handoff
+
+A live template-analysis call started from each original Word document. A separate report-generation call received the approved fields, a synthetic CV and a fixed job date of 3 February 2027.
+
+| Word input | Field selected by the template model | Date returned by the generation model |
+| --- | --- | --- |
+| Current reference | Standalone cover placeholder `Date` | `2027-02-03` |
+| Previous reference | Only `March 2025` on the confidentiality line | `February 2027` |
+| Synthetic header | Only `DD/MM/YYYY` after `Issued:` | `03/02/2027` |
+
+All three mapping drafts had zero blockers. The first generation run on the current reference failed extraction validation. A fresh generation call using the same approved fields returned the expected date. The header test also preserved the fixed copyright year in the footer.
