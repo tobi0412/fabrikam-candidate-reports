@@ -14,6 +14,7 @@ from pydantic import Field, JsonValue, TypeAdapter, ValidationError
 from fabrikam.contracts.base import ContractModel
 from fabrikam.contracts.extraction import (
     CvRegion,
+    CvRepairReason,
     CvSelection,
     Evidence,
     ExtractionError,
@@ -80,6 +81,12 @@ type _Position = tuple[int, float, float]
 type _MapImage = Callable[[ImageEvidence | _ImageLineEvidence], ImageEvidence | None]
 
 _evidence_adapter = TypeAdapter(_ModelEvidence)
+
+
+class InvalidModelExtraction(ExtractionError):
+    def __init__(self, reason: CvRepairReason) -> None:
+        self.reason = reason
+        super().__init__("invalid_extraction_result")
 
 
 def model_response_schema(*, include_selection: bool = True) -> dict[str, JsonValue]:
@@ -180,7 +187,7 @@ def validate_result(
         else:
             draft = _RawRoot.model_validate_json(output_json)
     except ValidationError:
-        raise ExtractionError("invalid_extraction_result") from None
+        raise InvalidModelExtraction("response_shape") from None
 
     comparable_pages = _validate_selection(selection, text, image_lines)
     if not selection.is_cv:
@@ -261,7 +268,7 @@ def _locate_item(
     if draft.fields.keys() - {field.id for field in scope.fields} or (
         draft.groups.keys() - {group.id for group in scope.groups}
     ):
-        raise ExtractionError("invalid_extraction_result")
+        raise InvalidModelExtraction("mapping_keys")
     return _LocatedItem(
         fields={
             field.id: _locate_value(

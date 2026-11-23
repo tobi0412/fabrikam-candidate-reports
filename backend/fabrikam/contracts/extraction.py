@@ -87,3 +87,11 @@ class ExtractionResult(ContractModel):
 
 class ExtractionError(ValueError):
     pass
+
+
+type CvRepairReason = Literal["response_shape", "mapping_keys"]
+
+
+class CvExtractionRepair(ContractModel):
+    status: Literal["repair_ready", "repair_started"]
+    reason: CvRepairReason

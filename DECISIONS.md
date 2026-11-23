@@ -581,3 +581,9 @@ During tool reflection, Word titles and outline headings retain their authored w
 Report extraction uses a shared schema definition for a supported or null CV fact. Empty field and group maps accept only an empty object. This reduces the reservation for templates with many fields while retaining each field description, evidence rules, output allowance, and the worker's existing token budget.
 
 When Azure explicitly ends a CV extraction at its completion limit, the worker can make one compact JSON retry using the same selected CV regions, field schema, and output allowance. Each request goes through the usual token reservation. Both responses are subject to output validation, and a truncated response supplies no report data.
+
+### Repair invalid CV extraction responses
+
+After the CV classification is saved, allow one targeted repair for a structured extraction response with invalid JSON, an invalid shape, or keys outside the approved mapping. Request fresh compact JSON from the same selected CV regions and pinned schema. Give the model a short instruction based on the validation failure. Validate the repaired response and its source evidence before rendering. If validation still fails, retain the existing generation error.
+
+Follow template analysis by checkpointing the repair before dispatch and marking it started in the token reservation transaction. Persist only the repair status and a fixed reason code. Use the saved CV classification and job snapshot when resuming. An HTTP 429 follows the shared retry policy and resumes the same repair. An interrupted dispatch with an unknown outcome spends the repair.

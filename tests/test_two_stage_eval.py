@@ -257,6 +257,7 @@ async def test_extraction_rejects_output_outside_the_mapping_and_scope(
             }
         ),
         _response(raw),
+        _response(raw),
     )
     with pytest.raises(ExtractionError, match="^invalid_extraction_result$"):
         await two_stage.extract_cv(
@@ -264,7 +265,40 @@ async def test_extraction_rejects_output_outside_the_mapping_and_scope(
             await run_live.build_request(),
             executor=run_live.LiveExecutor(provider),
         )
-    assert len(provider.requests) == 2
+    assert len(provider.requests) == 3
+
+
+@pytest.mark.parametrize(
+    ("invalid", "hint"),
+    [
+        ({"root": {"fields": {}}}, "include both fields and groups"),
+        (
+            {"root": {"fields": {"unmapped": None}, "groups": {}}},
+            "use only the exact field and group keys",
+        ),
+    ],
+)
+async def test_invalid_extraction_recovers_with_a_targeted_repair(
+    invalid: dict[str, object], hint: str
+) -> None:
+    scripted = cv_response("sparse")
+    provider = ScriptedModelProvider(
+        selection_response(scripted), _response(invalid), extraction_response(scripted)
+    )
+    result = await two_stage.extract_cv(
+        pdf_bytes("sparse"),
+        await run_live.build_request(),
+        executor=run_live.LiveExecutor(provider),
+    )
+
+    assert result.is_cv
+    assert result.root.fields["candidate_name"] is not None
+    _, first, repair = provider.requests
+    assert hint in repair.system_prompt.lower()
+    assert repair.input_text == first.input_text
+    assert repair.response_schema == first.response_schema
+    assert repair.max_output_tokens == first.max_output_tokens
+    assert len(repair.system_prompt.encode()) <= len(first.system_prompt.encode())
 
 
 async def test_scan_crops_are_scoped_and_boxes_return_to_original_page() -> None:
