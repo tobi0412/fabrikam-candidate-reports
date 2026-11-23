@@ -7,6 +7,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from time import monotonic
+from typing import Literal
 
 import httpx
 from pydantic import BaseModel, ConfigDict, JsonValue
@@ -14,9 +15,11 @@ from pydantic import BaseModel, ConfigDict, JsonValue
 from fabrikam.analysis_diagnostics import active, elapsed_ms, event
 from fabrikam.contracts.model import (
     ModelExecutionError,
+    ModelOutputTruncated,
     ModelRateLimited,
     ModelRequest,
     ModelResponse,
+    ModelToolCall,
 )
 
 _DELAY = re.compile(r"[0-9]+(?:\.[0-9]+)?", re.ASCII)
@@ -36,9 +39,16 @@ _NETWORK_PHASES = {
 }
 
 
+class _ToolCall(BaseModel):
+    model_config = ConfigDict(strict=True, hide_input_in_errors=True)
+    type: Literal["function"]
+    function: ModelToolCall
+
+
 class _Message(BaseModel):
     model_config = ConfigDict(strict=True, hide_input_in_errors=True)
-    content: str
+    content: str | None = None
+    tool_calls: tuple[_ToolCall, ...] | None = None
 
 
 class _Choice(BaseModel):
@@ -71,11 +81,20 @@ def _retry_at(header: str | None, rejected_at: datetime) -> datetime | None:
         return None
 
 
-def _schema_prompt(request: ModelRequest) -> str:
+def _system_prompt(request: ModelRequest) -> str:
+    if request.tools:
+        return request.system_prompt
     schema = json.dumps(
         request.response_schema, ensure_ascii=False, separators=(",", ":")
     )
     return f"{request.system_prompt}\n\nReturn one JSON object matching this schema:\n{schema}"
+
+
+def _tool_definitions(request: ModelRequest) -> list[JsonValue]:
+    return [
+        {"type": "function", "function": tool.model_dump(mode="json")}
+        for tool in request.tools
+    ]
 
 
 def _image_label(page: int) -> str:
@@ -104,6 +123,8 @@ def _check_request(request: ModelRequest) -> None:
 
 
 class AzureOpenAIProvider:
+    supports_tool_calls = True
+
     def __init__(
         self,
         *,
@@ -141,7 +162,9 @@ class AzureOpenAIProvider:
 
     def estimate_input_tokens(self, request: ModelRequest) -> int:
         _check_request(request)
-        text = [_schema_prompt(request), request.input_text, self._deployment]
+        text = [_system_prompt(request), request.input_text, self._deployment]
+        if request.tools:
+            text.append(json.dumps(_tool_definitions(request), ensure_ascii=False))
         text.extend(_image_label(image.page) for image in request.images)
         return (
             32
@@ -169,15 +192,19 @@ class AzureOpenAIProvider:
                     ]
                 )
             user_content = parts
-        payload = {
+        payload: dict[str, JsonValue] = {
             "model": self._deployment,
             "messages": [
-                {"role": "system", "content": _schema_prompt(request)},
+                {"role": "system", "content": _system_prompt(request)},
                 {"role": "user", "content": user_content},
             ],
-            "response_format": {"type": "json_object"},
             "max_completion_tokens": request.max_output_tokens,
         }
+        if request.tools:
+            payload["tools"] = _tool_definitions(request)
+            payload["tool_choice"] = "required"
+        else:
+            payload["response_format"] = {"type": "json_object"}
         start = monotonic()
         network_starts: dict[str, float] = {}
         timings: dict[str, int] = {}
@@ -224,11 +251,22 @@ class AzureOpenAIProvider:
                 finish if finish in _FINISH_REASONS else "other_finish",
                 **timings,
             )
-            if finish != "stop" or not choice.message.content.strip():
+            if request.tools:
+                if finish != "tool_calls" or not choice.message.tool_calls:
+                    raise ModelExecutionError("model_call_failed")
+                offered = {tool.name for tool in request.tools}
+                calls = tuple(call.function for call in choice.message.tool_calls)
+                if any(call.name not in offered for call in calls):
+                    raise ModelExecutionError("model_call_failed")
+                return ModelResponse(tool_calls=calls)
+            if finish == "length":
+                raise ModelOutputTruncated()
+            content = choice.message.content
+            if finish != "stop" or content is None or not content.strip():
                 if finish == "stop":
                     event("azure", "empty_content")
                 raise ModelExecutionError("model_call_failed")
-            return ModelResponse(output_json=choice.message.content)
+            return ModelResponse(output_json=content)
         except (httpx.HTTPError, ValueError, IndexError) as error:
             if isinstance(error, httpx.HTTPStatusError):
                 reason = "http_error"

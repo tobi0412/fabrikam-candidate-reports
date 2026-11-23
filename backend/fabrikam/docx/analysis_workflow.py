@@ -78,6 +78,7 @@ class AnalysisProgress(ContractModel):
     draft: AnalysisDraft
     reflection_repairs: int = 0
     completed_batches: CompletedBatches = ()
+    tool_progress: dict[str, JsonValue] | None = None
 
 
 @runtime_checkable
@@ -334,6 +335,37 @@ async def run_analysis(
                 reflection_repairs=progress.reflection_repairs,
             )
         previous = progress.draft.review
+
+        if progress.tool_progress is not None or (
+            getattr(executor, "supports_tool_calls", False) is True
+            and not progress.completed_batches
+        ):
+            from .tool_reflection import ToolProgress, run_tool_reflection
+
+            async def save_tools(review: MappingReview, cursor: ToolProgress) -> None:
+                await save(
+                    AnalysisProgress(
+                        status="reflection_ready",
+                        draft=AnalysisDraft(review=review),
+                        tool_progress=cursor.model_dump(mode="json"),
+                    )
+                )
+
+            cursor = (
+                ToolProgress.model_validate_json(json.dumps(progress.tool_progress))
+                if progress.tool_progress is not None
+                else None
+            )
+            review = await run_tool_reflection(
+                docx_bytes,
+                previous,
+                executor,
+                progress=cursor,
+                save_progress=save_tools if checkpoint is not None else None,
+            )
+            return await save(
+                AnalysisProgress(status="reflected", draft=AnalysisDraft(review=review))
+            )
 
         async def save_batches(batches: CompletedBatches) -> None:
             await save(

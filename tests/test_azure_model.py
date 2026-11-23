@@ -11,8 +11,11 @@ from fabrikam.analysis_diagnostics import template_trace
 from fabrikam.contracts.model import (
     ModelExecutionError,
     ModelImage,
+    ModelOutputTruncated,
     ModelRateLimited,
     ModelRequest,
+    ModelTool,
+    ModelToolCall,
 )
 from fabrikam.model import AzureOpenAIProvider
 
@@ -218,12 +221,12 @@ async def test_429_uses_provider_retry_after_without_retrying(
 
 
 @pytest.mark.parametrize(
-    ("status", "payload"),
+    ("status", "payload", "error_type"),
     [
-        (403, {"error": "synthetic raw provider body"}),
-        (500, {"error": "synthetic raw provider body"}),
-        (307, {}),
-        (200, {"choices": []}),
+        (403, {"error": "synthetic raw provider body"}, ModelExecutionError),
+        (500, {"error": "synthetic raw provider body"}, ModelExecutionError),
+        (307, {}, ModelExecutionError),
+        (200, {"choices": []}, ModelExecutionError),
         (
             200,
             {
@@ -231,6 +234,7 @@ async def test_429_uses_provider_retry_after_without_retrying(
                     {"finish_reason": "length", "message": {"content": "{partial"}}
                 ]
             },
+            ModelOutputTruncated,
         ),
         (
             200,
@@ -239,11 +243,15 @@ async def test_429_uses_provider_retry_after_without_retrying(
                     {"finish_reason": "content_filter", "message": {"content": None}}
                 ]
             },
+            ModelExecutionError,
         ),
     ],
 )
 async def test_provider_failures_are_typed_and_sanitized(
-    status: int, payload: dict[str, object], caplog: pytest.LogCaptureFixture
+    status: int,
+    payload: dict[str, object],
+    error_type: type[ModelExecutionError],
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     history: list[httpx.Request] = []
 
@@ -257,6 +265,7 @@ async def test_provider_failures_are_typed_and_sanitized(
     with pytest.raises(ModelExecutionError, match="^model_call_failed$") as error:
         await provider.send(_request())
     assert error.value.code == "model_call_failed"
+    assert type(error.value) is error_type
     assert len(history) == 1
     assert "synthetic raw provider body" not in caplog.text
 
@@ -284,3 +293,102 @@ async def test_invalid_request_fails_before_send(invalid: str) -> None:
         provider.estimate_input_tokens(request)
     with pytest.raises(ModelExecutionError, match="^model_call_failed$"):
         await provider.send(request)
+
+
+def _reflection_tool(name: str) -> ModelTool:
+    return ModelTool(
+        name=name,
+        description="Inspect one part of the draft",
+        parameters={
+            "type": "object",
+            "properties": {"id": {"type": "integer"}},
+            "required": ["id"],
+        },
+    )
+
+
+async def test_round_trip_native_tool_calls_and_reserve_schema_tokens() -> None:
+    tools = (_reflection_tool("inspect"), _reflection_tool("get_status"))
+    reflection = _request("template_analysis").model_copy(update={"tools": tools})
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        assert payload["tools"] == [
+            {"type": "function", "function": tool.model_dump()} for tool in tools
+        ]
+        assert payload["tool_choice"] == "required"
+        assert "response_format" not in payload
+        assert payload["messages"][0]["content"] == reflection.system_prompt
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "tool_calls",
+                        "message": {
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": f"call_{i}",
+                                    "type": "function",
+                                    "function": {
+                                        "name": tool.name,
+                                        "arguments": json.dumps({"id": i}),
+                                    },
+                                }
+                                for i, tool in enumerate(tools)
+                            ],
+                        },
+                    }
+                ]
+            },
+        )
+
+    provider = _provider(httpx.MockTransport(handle))
+    bigger = tools[0].model_copy(update={"description": "long schema " * 100})
+    assert provider.estimate_input_tokens(
+        reflection.model_copy(update={"tools": (bigger, tools[1])})
+    ) > provider.estimate_input_tokens(reflection)
+    result = await provider.send(reflection)
+    assert result.output_json == ""
+    assert result.tool_calls == (
+        ModelToolCall(name="inspect", arguments='{"id": 0}'),
+        ModelToolCall(name="get_status", arguments='{"id": 1}'),
+    )
+
+
+@pytest.mark.parametrize(
+    ("finish", "calls"),
+    [
+        ("stop", []),
+        (
+            "length",
+            [{"type": "function", "function": {"name": "inspect", "arguments": "{}"}}],
+        ),
+        ("tool_calls", []),
+        (
+            "tool_calls",
+            [{"type": "function", "function": {"name": "other", "arguments": "{}"}}],
+        ),
+        (
+            "tool_calls",
+            [{"type": "function", "function": {"name": "inspect", "arguments": {}}}],
+        ),
+    ],
+)
+async def test_rejects_incomplete_and_unoffered_calls(
+    finish: str, calls: list[dict[str, object]]
+) -> None:
+    reflection = _request("template_analysis").model_copy(
+        update={"tools": (_reflection_tool("inspect"),)}
+    )
+    message = {"content": "private", "tool_calls": calls}
+    provider = _provider(
+        httpx.MockTransport(
+            lambda _: httpx.Response(
+                200, json={"choices": [{"finish_reason": finish, "message": message}]}
+            )
+        )
+    )
+    with pytest.raises(ModelExecutionError, match="^model_call_failed$"):
+        await provider.send(reflection)

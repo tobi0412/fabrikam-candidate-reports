@@ -26,6 +26,7 @@ from fabrikam.contracts.word import (
 
 from .mapping import _fields
 from .package import XML_SPACE, Element, LocatorError, Package, W, text_slices
+from .preview import SAMPLE_POSITION
 from .render import _insert, _replace
 
 _RENDER_SLOTS = BoundedSemaphore(2)
@@ -201,10 +202,7 @@ def _prepare(
                     selected_target = field.target
         if field.target is not None and field.id not in blocked:
             value = (
-                {
-                    "job_title": "Sample Job Title",
-                    "hiring_company": "Sample Hiring Company",
-                }[field.source.key]
+                SAMPLE_POSITION.field_value(field.source.key)
                 if field.source.kind == "position"
                 else f"Sample {field.label}"
             )

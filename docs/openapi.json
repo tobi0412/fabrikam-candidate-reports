@@ -2329,7 +2329,8 @@
         "title": "PositionDetail"
       },
       "PositionKey": {
-        "enum": ["job_title", "hiring_company"],
+        "enum": ["job_title", "hiring_company",
+          "report_date"],
         "type": "string"
       },
       "PositionList": {

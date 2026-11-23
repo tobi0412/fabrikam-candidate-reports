@@ -24,7 +24,8 @@ from fabrikam.contracts.model import (
     ModelResponse,
 )
 from fabrikam.contracts.uploads import UploadFormatError
-from fabrikam.extraction import extract_cv, validate_pdf_upload
+from fabrikam.extraction import _response_schema, extract_cv, validate_pdf_upload
+from jsonschema import Draft202012Validator
 
 from tests.fixtures.documents import CvVariant, pdf_bytes
 from tests.fixtures.model_responses import ScriptedModelProvider, cv_response
@@ -760,3 +761,37 @@ async def test_429_from_image_call_preserves_retry_metadata_for_worker() -> None
         await extract_cv(pdf_bytes("scan"), _request(), executor=_Executor(provider))
     assert raised.value is error
     assert len(provider.requests) == 2
+
+
+def test_extraction_schema_keeps_evidence_and_scope_constraints() -> None:
+    request = ExtractionRequest(
+        template_version_id="pilot",
+        fields=(RequestedField(id="employer", description="Employer name"),),
+        groups=(),
+    )
+    schema = _response_schema(request, include_selection=False)
+    Draft202012Validator.check_schema(schema)
+    validator = Draft202012Validator(schema)
+    assert validator.is_valid({"root": {"fields": {"employer": None}, "groups": {}}})
+    assert validator.is_valid(
+        {
+            "root": {
+                "fields": {
+                    "employer": {
+                        "value": "Example Ltd",
+                        "evidence": [
+                            {"kind": "text", "page": 1, "quote": "Example Ltd"}
+                        ],
+                    }
+                },
+                "groups": {},
+            }
+        }
+    )
+    for root in (
+        {"fields": {"employer": "Example Ltd"}, "groups": {}},
+        {"fields": {"employer": {"value": "Example Ltd"}}, "groups": {}},
+        {"fields": {"other": None}, "groups": {}},
+        {"fields": {}, "groups": {"jobs": []}},
+    ):
+        assert not validator.is_valid({"root": root})

@@ -12,7 +12,7 @@ type InsertionAnchor = Literal["after_tab", "empty_cell"]
 type FieldTarget = Annotated[
     TextTarget | InsertionTarget, PydanticField(discriminator="kind")
 ]
-type PositionKey = Literal["job_title", "hiring_company"]
+type PositionKey = Literal["job_title", "hiring_company", "report_date"]
 type MappingIssueCode = Literal[
     "ambiguous_target",
     "target_not_found",

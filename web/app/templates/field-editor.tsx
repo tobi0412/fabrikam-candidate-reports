@@ -24,6 +24,11 @@ export type FieldEdit =
 const sources: { label: string; value: string; source: FieldSource }[] = [
   { label: "CV", value: "cv", source: { kind: "cv" } },
   {
+    label: "Report date",
+    value: "report_date",
+    source: { kind: "position", key: "report_date" },
+  },
+  {
     label: "Position job title",
     value: "job_title",
     source: { kind: "position", key: "job_title" },
