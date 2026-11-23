@@ -591,3 +591,11 @@ A standalone Date or Report date immediately beneath the Word cover’s Private 
 Template analysis interprets report-date fields from the surrounding Word text, including masks, sample values, headers and footers. This supersedes the special case for the Date line after the confidentiality notice. When the template demonstrates a date format, the mapping stores its calendar pattern and locale. A bare date placeholder or an older approved mapping without format information uses yyyy-MM-dd.
 
 Report generation sends the approved report-date field IDs, descriptions, formats, and the job’s UTC date to the model together with the selected CV. The model returns the formatted strings under report_dates. Generation validates these against the job date and the approved formats before inserting the returned values into Word. CV facts, including birth dates and employment periods, still require CV evidence. Preview uses the same formats with a sample date.
+
+### Repair invalid CV extraction responses
+
+After the CV classification is saved, allow one targeted repair for a structured extraction response with invalid JSON, an invalid shape, or keys outside the approved mapping. Request fresh compact JSON from the same selected CV regions and pinned schema. Give the model a short instruction based on the validation failure. Validate the repaired response and its source evidence before rendering. If validation still fails, retain the existing generation error.
+
+Follow template analysis by checkpointing the repair before dispatch and marking it started in the token reservation transaction. Persist only the repair status and a fixed reason code. Use the saved CV classification and job snapshot when resuming. An HTTP 429 follows the shared retry policy and resumes the same repair. An interrupted dispatch with an unknown outcome spends the repair.
+
+If the approved template includes report dates, the repair request includes the same date fields, formats and pinned job date as the initial extraction.

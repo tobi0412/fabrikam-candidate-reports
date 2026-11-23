@@ -7,12 +7,19 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from secrets import randbelow
+from typing import Literal
 
+from psycopg import sql
 from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
 from pydantic import JsonValue
 
-from fabrikam.contracts.extraction import CvSelection, ExtractionResult
+from fabrikam.contracts.extraction import (
+    CvExtractionRepair,
+    CvRepairReason,
+    CvSelection,
+    ExtractionResult,
+)
 from fabrikam.contracts.model import (
     ModelExecutionError,
     ModelProvider,
@@ -36,6 +43,7 @@ from fabrikam.docx.analysis_workflow import AnalysisProgress
 
 BUDGET = 9000
 WINDOW = timedelta(seconds=60)
+type RepairColumn = Literal["template_analysis_progress", "cv_extraction_repair"]
 
 
 class ClaimLost(Exception):
@@ -160,6 +168,18 @@ class Queue:
                 (Jsonb(selection.model_dump(mode="json")), row["cv_revision_id"]),
             )
 
+    async def save_cv_extraction_repair(
+        self, claim: Claim, reason: CvRepairReason
+    ) -> None:
+        repair = CvExtractionRepair(status="repair_ready", reason=reason)
+        async with self.connection.transaction():
+            await write_lock(self.connection)
+            await self.current(claim)
+            await self.connection.execute(
+                "UPDATE jobs SET cv_extraction_repair = %s WHERE id = %s",
+                (Jsonb(repair.model_dump(mode="json")), claim.job_id),
+            )
+
     async def save_template_progress(
         self, claim: Claim, progress: AnalysisProgress
     ) -> None:
@@ -233,7 +253,8 @@ class Queue:
             await self.connection.execute(
                 """
                 UPDATE jobs SET state = 'succeeded', claim_token = NULL,
-                    template_analysis_progress = NULL WHERE id = %s
+                    template_analysis_progress = NULL, cv_extraction_repair = NULL
+                WHERE id = %s
                 """,
                 (claim.job_id,),
             )
@@ -245,7 +266,8 @@ class Queue:
             await self.connection.execute(
                 """
                 UPDATE jobs SET state = 'failed', claim_token = NULL, error_code = %s,
-                    template_analysis_progress = NULL, correction_instruction = NULL
+                    template_analysis_progress = NULL, cv_extraction_repair = NULL,
+                    correction_instruction = NULL
                 WHERE id = %s
                 """,
                 (code, claim.job_id),
@@ -272,7 +294,7 @@ class Queue:
                     """
                     UPDATE jobs SET state = 'failed', claim_token = NULL,
                         error_code = 'model_rate_limited', template_analysis_progress = NULL,
-                        correction_instruction = NULL
+                        cv_extraction_repair = NULL, correction_instruction = NULL
                     WHERE id = %s
                     """,
                     (claim.job_id,),
@@ -292,13 +314,20 @@ class Queue:
                       WHEN template_analysis_progress->>'status' = 'repair_started'
                       THEN jsonb_set(template_analysis_progress, '{status}', '"repair_ready"')
                       ELSE template_analysis_progress
+                    END,
+                    cv_extraction_repair = CASE
+                      WHEN cv_extraction_repair->>'status' = 'repair_started'
+                      THEN jsonb_set(cv_extraction_repair, '{status}', '"repair_ready"')
+                      ELSE cv_extraction_repair
                     END
                 WHERE id = %s
                 """,
                 (retry, due, claim.job_id),
             )
 
-    async def reserve(self, claim: Claim, tokens: int, *, repair: bool = False) -> None:
+    async def reserve(
+        self, claim: Claim, tokens: int, *, repair: RepairColumn | None = None
+    ) -> None:
         while True:
             async with self.connection.transaction():
                 await write_lock(self.connection)
@@ -310,13 +339,13 @@ class Queue:
                         "INSERT INTO model_reservations (reserved_at, tokens) VALUES (%s, %s)",
                         (now, tokens),
                     )
-                    if repair:
+                    if repair is not None:
                         updated = await self.connection.execute(
-                            """
-                            UPDATE jobs SET template_analysis_progress =
-                              jsonb_set(template_analysis_progress, '{status}', '"repair_started"')
-                            WHERE id = %s AND template_analysis_progress->>'status' = 'repair_ready'
-                            """,
+                            sql.SQL("""
+                                UPDATE jobs SET {checkpoint} =
+                                  jsonb_set({checkpoint}, '{{status}}', '"repair_started"')
+                                WHERE id = %s AND {checkpoint}->>'status' = 'repair_ready'
+                                """).format(checkpoint=sql.Identifier(repair)),
                             (claim.job_id,),
                         )
                         if updated.rowcount != 1:
@@ -367,13 +396,26 @@ class Executor:
         await self.queue.save_template_progress(self.claim, progress)
 
     async def execute_template_repair(self, request: ModelRequest) -> ModelResponse:
-        return await self._execute(request, repair=True)
+        return await self._execute(request, repair="template_analysis_progress")
+
+    async def load_cv_extraction_repair(self) -> CvExtractionRepair | None:
+        row = await self.queue.current(self.claim)
+        saved = row["cv_extraction_repair"]
+        return CvExtractionRepair.model_validate(saved) if saved is not None else None
+
+    async def save_cv_extraction_repair(self, reason: CvRepairReason) -> None:
+        await self.queue.save_cv_extraction_repair(self.claim, reason)
+
+    async def execute_cv_extraction_repair(
+        self, request: ModelRequest
+    ) -> ModelResponse:
+        return await self._execute(request, repair="cv_extraction_repair")
 
     async def execute(self, request: ModelRequest) -> ModelResponse:
         return await self._execute(request)
 
     async def _execute(
-        self, request: ModelRequest, *, repair: bool = False
+        self, request: ModelRequest, *, repair: RepairColumn | None = None
     ) -> ModelResponse:
         await self.queue.current(self.claim)
         pages = [image.page for image in request.images]

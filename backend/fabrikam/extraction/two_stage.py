@@ -4,10 +4,13 @@ from dataclasses import dataclass
 from datetime import date
 from json import dumps
 from math import ceil, floor
+from typing import Protocol, runtime_checkable
 
 import pymupdf
 
 from fabrikam.contracts.extraction import (
+    CvExtractionRepair,
+    CvRepairReason,
     CvSelection,
     ExtractionError,
     ExtractionRequest,
@@ -24,6 +27,7 @@ from fabrikam.contracts.model import (
     ModelImage,
     ModelOutputTruncated,
     ModelRequest,
+    ModelResponse,
 )
 from fabrikam.contracts.render import PositionValues
 
@@ -39,6 +43,7 @@ from . import (
     _response_schema,
 )
 from .evidence import (
+    InvalidModelExtraction,
     _ImageLineEvidence,
     _valid_bbox,
     _validate_selection,
@@ -73,6 +78,26 @@ _COMPACT_JSON = (
     "Return compact JSON on a single line\nwith {keys}. "
     "Close every array and object and end the response\nimmediately after the final brace."
 )
+_REPAIR_JSON = "Return compact JSON with {keys}."
+_REPAIR_INSTRUCTIONS: dict[CvRepairReason, str] = {
+    "response_shape": (
+        "The last response had an invalid structure. Include both fields and groups "
+        "in every item, use the listed keys, and match the schema's types."
+    ),
+    "mapping_keys": (
+        "The last response used unmapped keys. Use only the exact field and group keys "
+        "shown for each item."
+    ),
+}
+
+
+@runtime_checkable
+class CvRepairCheckpoint(Protocol):
+    async def load_cv_extraction_repair(self) -> CvExtractionRepair | None: ...
+    async def save_cv_extraction_repair(self, reason: CvRepairReason) -> None: ...
+    async def execute_cv_extraction_repair(
+        self, request: ModelRequest
+    ) -> ModelResponse: ...
 
 
 def _extraction_prompt(output_instruction: str) -> str:
@@ -269,7 +294,11 @@ async def extract_cv(
         crop = crops.get(entry.page)
         return crop.map_evidence(entry) if crop is not None else None
 
-    def extraction_call(output_instruction: str) -> ModelRequest:
+    def extraction_call(
+        output_instruction: str,
+        *,
+        key_instructions: tuple[str, ...] = (_POPULATE_MAPPING, _MAPPED_KEYS_ONLY),
+    ) -> ModelRequest:
         keys = (
             "the top-level keys root and report_dates"
             if request.report_dates
@@ -283,8 +312,7 @@ async def extract_cv(
             system_prompt="\n".join(
                 (
                     _extraction_prompt(output_instruction),
-                    _POPULATE_MAPPING,
-                    _MAPPED_KEYS_ONLY,
+                    *key_instructions,
                     *_mapping_items(request),
                 )
             ),
@@ -294,16 +322,39 @@ async def extract_cv(
             max_output_tokens=_OUTPUT_ALLOWANCE,
         )
 
-    try:
-        extracted = await executor.execute(extraction_call(_STANDARD_JSON))
-    except ModelOutputTruncated:
-        extracted = await executor.execute(extraction_call(_COMPACT_JSON))
-    return validate_result(
-        extracted.output_json,
-        request,
-        pages.text,
-        pages.image_lines,
-        selection=selection,
-        report_date=report_date,
-        map_image=map_image,
+    def validate(response: ModelResponse) -> ExtractionResult:
+        return validate_result(
+            response.output_json,
+            request,
+            pages.text,
+            pages.image_lines,
+            selection=selection,
+            report_date=report_date,
+            map_image=map_image,
+        )
+
+    checkpoint = executor if isinstance(executor, CvRepairCheckpoint) else None
+    repair = await checkpoint.load_cv_extraction_repair() if checkpoint else None
+    if repair is not None:
+        if repair.status == "repair_started":
+            raise InvalidModelExtraction(repair.reason)
+        reason = repair.reason
+    else:
+        try:
+            extracted = await executor.execute(extraction_call(_STANDARD_JSON))
+        except ModelOutputTruncated:
+            extracted = await executor.execute(extraction_call(_COMPACT_JSON))
+        try:
+            return validate(extracted)
+        except InvalidModelExtraction as error:
+            reason = error.reason
+            if checkpoint:
+                await checkpoint.save_cv_extraction_repair(reason)
+
+    repair_request = extraction_call(
+        _REPAIR_JSON, key_instructions=(_REPAIR_INSTRUCTIONS[reason],)
     )
+    execute_repair = (
+        checkpoint.execute_cv_extraction_repair if checkpoint else executor.execute
+    )
+    return validate(await execute_repair(repair_request))
