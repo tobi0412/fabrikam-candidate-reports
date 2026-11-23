@@ -11,6 +11,7 @@ from fabrikam.analysis_diagnostics import template_trace
 from fabrikam.contracts.model import (
     ModelExecutionError,
     ModelImage,
+    ModelOutputTruncated,
     ModelRateLimited,
     ModelRequest,
     ModelTool,
@@ -220,12 +221,12 @@ async def test_429_uses_provider_retry_after_without_retrying(
 
 
 @pytest.mark.parametrize(
-    ("status", "payload"),
+    ("status", "payload", "error_type"),
     [
-        (403, {"error": "synthetic raw provider body"}),
-        (500, {"error": "synthetic raw provider body"}),
-        (307, {}),
-        (200, {"choices": []}),
+        (403, {"error": "synthetic raw provider body"}, ModelExecutionError),
+        (500, {"error": "synthetic raw provider body"}, ModelExecutionError),
+        (307, {}, ModelExecutionError),
+        (200, {"choices": []}, ModelExecutionError),
         (
             200,
             {
@@ -233,6 +234,7 @@ async def test_429_uses_provider_retry_after_without_retrying(
                     {"finish_reason": "length", "message": {"content": "{partial"}}
                 ]
             },
+            ModelOutputTruncated,
         ),
         (
             200,
@@ -241,11 +243,15 @@ async def test_429_uses_provider_retry_after_without_retrying(
                     {"finish_reason": "content_filter", "message": {"content": None}}
                 ]
             },
+            ModelExecutionError,
         ),
     ],
 )
 async def test_provider_failures_are_typed_and_sanitized(
-    status: int, payload: dict[str, object], caplog: pytest.LogCaptureFixture
+    status: int,
+    payload: dict[str, object],
+    error_type: type[ModelExecutionError],
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     history: list[httpx.Request] = []
 
@@ -259,6 +265,7 @@ async def test_provider_failures_are_typed_and_sanitized(
     with pytest.raises(ModelExecutionError, match="^model_call_failed$") as error:
         await provider.send(_request())
     assert error.value.code == "model_call_failed"
+    assert type(error.value) is error_type
     assert len(history) == 1
     assert "synthetic raw provider body" not in caplog.text
 

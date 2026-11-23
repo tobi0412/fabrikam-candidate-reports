@@ -36,7 +36,8 @@ from .mapping import (
     refresh_review,
     target_owner,
 )
-from .package import Package, Paragraph
+from .package import Package, Paragraph, W, heading_level
+from .slots import _scan
 
 
 class ToolProgress(ContractModel):
@@ -120,6 +121,7 @@ class Excerpt:
     paragraph: Paragraph
     start: int
     text: str
+    heading_slots: tuple[TextTarget, ...] | None
 
     def span(self, start: int, end: int) -> TextTarget:
         return TextTarget(
@@ -133,15 +135,39 @@ class Excerpt:
 def _pages(package: Package, review: MappingReview) -> list[list[Excerpt]]:
     check = MappingCheck(package, review.mapping)
     comments = [p.region for p in check.protected_regions if p.kind == "comments"]
+    heading_slots: dict[tuple[str, tuple[int, ...]], list[TextTarget]] = {
+        key: []
+        for key, p in package.paragraphs.items()
+        if heading_level(p.element) is not None
+        or (style := p.element.find(W + "pPr/" + W + "pStyle")) is not None
+        and style.get(W + "val") == "Title"
+    }
+    if heading_slots:
+        for slot in _scan(package, list(check.protected_regions)):
+            path = slot.paragraph.path
+            key = (path.part, path.children)
+            if (
+                key in heading_slots
+                and slot.valid
+                and isinstance(slot.target, TextTarget)
+            ):
+                heading_slots[key].append(slot.target)
     pages: list[list[Excerpt]] = [[]]
     used = 0
     id_ = 0
     for paragraph in package.paragraphs.values():
         if not paragraph.text.strip():
             continue
+        allowed = heading_slots.get((paragraph.path.part, paragraph.path.children))
         for start in range(0, len(paragraph.text), 480):
             text = paragraph.text[start : start + 600]
-            item = Excerpt(id_, paragraph, start, text)
+            item = Excerpt(
+                id_,
+                paragraph,
+                start,
+                text,
+                tuple(allowed) if allowed is not None else None,
+            )
             if not any(
                 _intersects(region, item.span(0, len(text))) for region in comments
             ):
@@ -193,7 +219,19 @@ def _source_page(
                             min(len(item.text), region.end - item.start),
                         ]
                     )
-        source.append({"id": item.id, "text": item.text, "covered": covered})
+        entry: dict[str, JsonValue] = {
+            "id": item.id,
+            "text": item.text,
+            "covered": covered,
+        }
+        if item.heading_slots is not None:
+            entry["word_heading"] = True
+            entry["editable_quotes"] = [
+                item.paragraph.text[t.start : t.end]
+                for t in item.heading_slots
+                if item.start <= t.start and t.end <= item.start + len(item.text)
+            ]
+        source.append(entry)
     return source
 
 
@@ -216,6 +254,8 @@ def _add_field(
     if item.text.find(quote, start + 1) != -1:
         return reject("quote_is_ambiguous")
     target = item.span(start, start + len(quote))
+    if item.heading_slots is not None and target not in item.heading_slots:
+        return reject("fixed_heading_use_only_editable_quotes")
     check = MappingCheck(package, review.mapping)
     if check.structure_issues():
         return reject("repair_repeat_structure_first")

@@ -5,7 +5,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass
 from hashlib import sha256
-from typing import Literal, cast
+from typing import Literal, NotRequired, TypedDict, cast
 
 from pydantic import JsonValue, ValidationError
 
@@ -50,6 +50,32 @@ from .slot_proposal import (
 
 _MARKER = re.compile(r"\[[^\[\]\r\n]+\]|\{\{[^{}\r\n]+\}\}|_{3,}")
 _X_COLUMN = re.compile(r"^ *(X{3,4}) *\t")
+_PERIOD_COLUMN = re.compile(r"^ *((?:X{4}|Y{4}) *[-–—] *(?:X{2,4}|Y{2,4})) *\t")
+_EMPLOYER_CAPTIONS = {
+    "employer",
+    "employer name",
+    "company",
+    "company name",
+    "name of company",
+}
+_CAREER_SECTIONS = {
+    "professional career",
+    "career history",
+    "employment",
+    "employment history",
+    "work history",
+    "work experience",
+    "professional experience",
+}
+_PERIOD_CAPTIONS = {
+    "period",
+    "employment period",
+    "employment dates",
+    "dates",
+    "years",
+    "year",
+}
+
 _LABEL = re.compile(r"[^a-z0-9]+")
 _LABELED_VALUE = re.compile(r"[^:\t\n]+[:\t][ \t]*(?P<value>\S[^\n]*)$")
 _POSITION_LINE = re.compile(r"^ *For the position of +", re.IGNORECASE)
@@ -72,7 +98,16 @@ def _x_column(paragraph: Paragraph) -> TextTarget | None:
     # Word tabs are absent from the text used for replacement offsets.
     match = _X_COLUMN.match(paragraph.visible)
     if match is None:
-        return None
+        # A date mask elsewhere in the document can be authored wording.
+        _, _, right = paragraph.visible.partition("\t")
+        if (
+            right.strip(" []{}").casefold() not in _EMPLOYER_CAPTIONS
+            and paragraph.section.casefold() not in _CAREER_SECTIONS
+        ):
+            return None
+        match = _PERIOD_COLUMN.match(paragraph.visible)
+        if match is None:
+            return None
     start, end = match.span(1)
     return TextTarget(kind="text", paragraph=paragraph.path, start=start, end=end)
 
@@ -143,9 +178,11 @@ Each paired_rows entry identifies a left title slot and its right-hand details i
 Word row. Interpret them together: what entity does the right-hand example describe?
 Name each field for the fact to extract, using human-readable labels. XXX or XXXX is a
 generic title placeholder. In Education, an example course or degree on the right calls
-for its institution on the left. In career history, a role on the right calls for its
-employer on the left. A first-column date requires evidence from the template, such
-as a Year or Period column heading. Explicit column labels override these defaults.
+for its institution on the left. In career history a job title on the right may have its
+employer on the left. A date-range mask or a Period heading indicates dates. When a
+row supplies column_facts, use them in left-to-right order and keep the two fields
+together in a repeating employment record. Name of company is the employer value.
+Explicit column labels override these defaults.
 preceding_columns, when present, is adjacent authored text: distinguish column labels
 from values in another record. When these are column headings, put their
 preceding_sample_slots IDs in fixed_samples. Do not extract a heading.
@@ -172,7 +209,7 @@ class Slot:
 
     @property
     def x_column_line(self) -> bool:
-        return _X_COLUMN.match(self.paragraph.visible) is not None
+        return _x_column(self.paragraph) is not None
 
     @property
     def context(self) -> str:
@@ -380,7 +417,16 @@ def _scan(
     return slots
 
 
-def _paired_rows(package: Package, slots: list[Slot]) -> list[dict[str, JsonValue]]:
+class PairedRow(TypedDict):
+    left_slot: int
+    right_slots: list[int]
+    section: str
+    preceding_columns: NotRequired[list[str]]
+    preceding_sample_slots: NotRequired[list[int]]
+    column_facts: NotRequired[list[str]]
+
+
+def _paired_rows(package: Package, slots: list[Slot]) -> list[PairedRow]:
     by_paragraph: dict[tuple[str, tuple[int, ...]], list[int]] = {}
     sample_ids: dict[tuple[str, tuple[int, ...]], list[int]] = {}
     for index, slot in enumerate(slots):
@@ -391,7 +437,7 @@ def _paired_rows(package: Package, slots: list[Slot]) -> list[dict[str, JsonValu
             path = slot.paragraph.path
             by_paragraph.setdefault((path.part, path.children), []).append(index)
 
-    rows: list[dict[str, JsonValue]] = []
+    rows: list[PairedRow] = []
     for indices in by_paragraph.values():
         paragraph = slots[indices[0]].paragraph
         path = paragraph.path
@@ -399,7 +445,7 @@ def _paired_rows(package: Package, slots: list[Slot]) -> list[dict[str, JsonValu
         left = next((index for index in indices if slots[index].target == marker), None)
         if left is None:
             continue
-        row: dict[str, JsonValue] = {
+        row: PairedRow = {
             "left_slot": left,
             "right_slots": [index for index in indices if index != left],
             "section": paragraph.section,
@@ -418,8 +464,64 @@ def _paired_rows(package: Package, slots: list[Slot]) -> list[dict[str, JsonValu
                 prior = (previous.path.part, previous.path.children)
                 if prior in sample_ids:
                     row["preceding_sample_slots"] = list(sample_ids[prior])
+        if len(row["right_slots"]) == 1:
+            right_slot = slots[row["right_slots"][0]]
+            caption = right_slot.marker.strip(" []{}").casefold()
+            headers = [c.casefold() for c in row.get("preceding_columns", [])]
+            if headers:
+                employment_pair = (
+                    headers[0] in _PERIOD_CAPTIONS and headers[1] in _EMPLOYER_CAPTIONS
+                )
+            else:
+                employment_pair = caption in _EMPLOYER_CAPTIONS and (
+                    _PERIOD_COLUMN.match(paragraph.visible) is not None
+                    or paragraph.section.casefold() in _CAREER_SECTIONS
+                )
+            if employment_pair:
+                row["column_facts"] = ["Employment period", "Employer name"]
         rows.append(row)
     return rows
+
+
+def _bind_employment_rows(
+    rows: list[PairedRow], proposal: SlotProposal
+) -> SlotProposal:
+    fields = dict(proposal.fields)
+    groups = list(proposal.groups)
+    known: set[int] = set()
+    for row in rows:
+        if "column_facts" not in row:
+            continue
+        left = row["left_slot"]
+        (right,) = row["right_slots"]
+        fields[left] = SlotField(
+            label="Employment period",
+            description="Start and end dates or years of this employment record.",
+        )
+        fields[right] = SlotField(
+            label="Employer name",
+            description="Name of the employer for this employment record.",
+        )
+        known.update((left, right))
+        # Either end of a group can reference either slot in the same paragraph.
+        if not any(
+            g.repeats and g.first_slot <= right and left <= g.last_slot for g in groups
+        ):
+            groups.append(
+                SlotGroup(label="Employment", first_slot=left, last_slot=right)
+            )
+    if not known:
+        return proposal
+    return proposal.model_copy(
+        update={
+            "fields": fields,
+            "groups": tuple(groups),
+            "fixed_samples": tuple(i for i in proposal.fixed_samples if i not in known),
+            "candidate_name_slot": None
+            if proposal.candidate_name_slot in known
+            else proposal.candidate_name_slot,
+        }
+    )
 
 
 def _covers_text(region: FieldTarget | BlockTarget, marker: TextTarget) -> bool:
@@ -647,6 +749,8 @@ async def analyze_slots(
             raise MappingValidationError(
                 "The model returned an invalid Word mapping."
             ) from None
+        if getattr(executor, "supports_tool_calls", False) is True:
+            assignments = _bind_employment_rows(paired_rows, assignments)
     cover_definitions = {
         "candidate_name": SlotField(
             label="Candidate name",

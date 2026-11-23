@@ -163,3 +163,20 @@ We tested the tool-reflection branch with live Azure calls on both reference Wor
 | Already mapped previous draft | The draft had no structural blockers, but used assignment values for current title and employer. In four tool turns the model changed both sources to the CV. We checked that the Word placements stayed the same. |
 
 The corrected mappings rendered and reopened as sample Word reports. These are development runs on two files. The final tool set draws on findings from these runs, and the reference files have no exhaustive field-level answer key. Approval validation checks structure and placements. It does not score the semantic accuracy of every mapped field.
+
+### Two-job Word pilot
+
+We uploaded the current and previous reference documents separately and ran the native mapping workflow from each original Word file. We also uploaded two synthetic layouts. A synthetic CV supplied two jobs, 2019–2022 at Example Ltd and 2023–2025 at Pilot Research. The check reopened the generated Word documents and counted the dated rows for each of those employers. A current-employer label and a separate dated job-title row can legitimately contain information about the same job.
+
+| Source | Reopened Word output | Manager review |
+| --- | --- | --- |
+| Current reference | Both employers appeared once with their own period. The titles appeared on separate dated rows. | 39 warnings. Several sample descriptions and writing instructions remained in the output. |
+| Previous reference | Both employers appeared once with their own period. | 12 warnings. Four other career rows still contained sample period masks and wording. |
+| Synthetic placement profile | Both jobs rendered and the report title and employment heading were preserved. | 3 warnings. The first run exposed a tool edit to both headings. We analyzed the original again after restricting edits to authored headings. |
+| Synthetic appointments | Both jobs rendered under the original column headings. | 3 warnings. Three CV extraction attempts reached the output cap before the model finished its JSON. With the single-line JSON prompt, one run rendered both jobs in 213 output tokens. A repeat finished in 220 output tokens, but the extractor rejected the response during validation and produced no report. |
+
+A separate trial used compact JSON for the first extraction call on every template. The extractor rejected responses on repeat runs of both the current reference and appointments layout. The pilot keeps the original first-attempt prompt and tries compact JSON once when Azure reports truncation. On the final appointments run, both the first call and the automatic retry hit the output cap. The mapping and controlled Word preview passed, but that live run produced no report.
+
+All four final mapping drafts had zero blockers. All warnings indicated that a missing value could leave the surrounding line in place. These counts do not capture leftover sample wording. The current template initially required a reservation of 9,515 tokens for the extraction request on the pilot CV. The final first-attempt request requires 8,906, including the same 3,072-token output allowance. Longer CVs can require larger reservations.
+
+To check saved reports generated from this synthetic CV, run `python -m evals.check_career_preview path/to/report.docx`. The command exits with a failure if either expected employer is missing, repeated, or paired with the wrong period. It checks tab-separated body paragraphs. Heading preservation and leftover template wording were checked separately.

@@ -61,6 +61,11 @@ class ModelExecutionError(Exception):
         self.code = code
 
 
+class ModelOutputTruncated(ModelExecutionError):
+    def __init__(self) -> None:
+        super().__init__("model_call_failed")
+
+
 class ModelExecutor(Protocol):
     async def execute(self, request: ModelRequest) -> ModelResponse: ...
 

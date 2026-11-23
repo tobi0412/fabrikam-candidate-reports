@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, JsonValue
 from fabrikam.analysis_diagnostics import active, elapsed_ms, event
 from fabrikam.contracts.model import (
     ModelExecutionError,
+    ModelOutputTruncated,
     ModelRateLimited,
     ModelRequest,
     ModelResponse,
@@ -258,6 +259,8 @@ class AzureOpenAIProvider:
                 if any(call.name not in offered for call in calls):
                     raise ModelExecutionError("model_call_failed")
                 return ModelResponse(tool_calls=calls)
+            if finish == "length":
+                raise ModelOutputTruncated()
             content = choice.message.content
             if finish != "stop" or content is None or not content.strip():
                 if finish == "stop":

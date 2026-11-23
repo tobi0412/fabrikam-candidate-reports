@@ -10,7 +10,12 @@ from fabrikam.contracts.extraction import (
     ImageEvidence,
     TextEvidence,
 )
-from fabrikam.contracts.model import ModelRateLimited, ModelRequest, ModelResponse
+from fabrikam.contracts.model import (
+    ModelOutputTruncated,
+    ModelRateLimited,
+    ModelRequest,
+    ModelResponse,
+)
 from fabrikam.contracts.render import PositionValues
 from fabrikam.extraction import two_stage
 from fabrikam.model import AzureOpenAIProvider
@@ -416,3 +421,29 @@ async def test_assignment_title_cannot_supply_a_candidate_role() -> None:
     roles = result.root.groups["employment"][0].groups["roles"]
     assert roles[0].fields["title"] is not None
     assert roles[1].fields["title"] is None
+
+
+@pytest.mark.parametrize("truncates_again", [False, True])
+async def test_retry_truncated_extraction_once_with_the_same_selection(
+    truncates_again: bool,
+) -> None:
+    response = cv_response()
+    provider = ScriptedModelProvider(
+        selection_response(response),
+        ModelOutputTruncated(),
+        ModelOutputTruncated() if truncates_again else extraction_response(response),
+    )
+    attempt = two_stage.extract_cv(
+        pdf_bytes(),
+        await run_live.build_request(),
+        executor=run_live.LiveExecutor(provider),
+    )
+    if truncates_again:
+        with pytest.raises(ModelOutputTruncated):
+            await attempt
+    else:
+        assert (await attempt).is_cv
+    _, first, second = provider.requests
+    assert "Return compact JSON" not in first.system_prompt
+    assert "Return compact JSON" in second.system_prompt
+    assert second.model_copy(update={"system_prompt": first.system_prompt}) == first

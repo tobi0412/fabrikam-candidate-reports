@@ -63,6 +63,12 @@ If supplied a validated text result, copy its supported values and evidence into
 items. Add supported image facts to the complete tree without duplicating items."""
 
 
+def _closed_object(properties: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    if not properties:
+        return {"type": "object", "maxProperties": 0}
+    return {"type": "object", "additionalProperties": False, "properties": properties}
+
+
 def _item_schema(
     fields: Sequence[RequestedField], groups: Sequence[RequestedGroup]
 ) -> dict[str, JsonValue]:
@@ -71,28 +77,21 @@ def _item_schema(
         "required": ["fields", "groups"],
         "additionalProperties": False,
         "properties": {
-            "fields": {
-                "type": "object",
-                "additionalProperties": False,
-                "properties": {
-                    field.id: {
-                        "description": field.description,
-                        "anyOf": [{"$ref": "#/$defs/SupportedValue"}, {"type": "null"}],
-                    }
+            "fields": _closed_object(
+                {
+                    field.id: {"description": field.description, "$ref": "#/$defs/Fact"}
                     for field in fields
-                },
-            },
-            "groups": {
-                "type": "object",
-                "additionalProperties": False,
-                "properties": {
+                }
+            ),
+            "groups": _closed_object(
+                {
                     group.id: {
                         "type": "array",
                         "items": _item_schema(group.fields, group.groups),
                     }
                     for group in groups
-                },
-            },
+                }
+            ),
         },
     }
 
@@ -101,6 +100,9 @@ def _response_schema(
     request: ExtractionRequest, *, include_selection: bool = True
 ) -> dict[str, JsonValue]:
     schema = model_response_schema(include_selection=include_selection)
+    schema["$defs"]["Fact"] = {
+        "anyOf": [{"$ref": "#/$defs/SupportedValue"}, {"type": "null"}]
+    }
     schema["properties"]["root"] = _item_schema(request.fields, request.groups)
     return schema
 

@@ -569,3 +569,15 @@ On the tool-reflection branch, Azure template analysis uses native function call
 Use the existing worker token reservations and retry queue for every tool turn. Save the draft and tool cursor together after each completed turn so a rate-limited request can resume with its preceding edits. Finish already checkpointed legacy reflection batches through their existing workflow. Keep the structured-response workflow available for providers that only support JSON.
 
 When a singular field is blocked by an enclosing repeat, offer to flatten that group only if a dry run can preserve its fields and child groups and restore the field’s exact Word location. The model uses the section content to distinguish a singleton from a genuine repeat. A candidate’s current or latest employment title and employer are CV values. Check both bound and unresolved fields. Offer a source correction only when the actual Word heading, caption and validated slot identify a candidate employment value and the draft uses the corresponding assignment source. Protect cover fields and candidate identity during source changes.
+
+### Career period and employer in a tab-separated record
+
+When the career row labels the right value as the employer and the left side is a date-range mask, bind the entire left mask to this employment period and the right slot to this employer. Interpret a bare XXX or XXXX this way only with employment-section evidence or an explicit period and employer header. Explicit column labels take precedence. A right-side role alone does not establish a date on the left. Preserve both Word spans and their tab, and source both values from the same repeating CV record. Give these evidenced facts to the tool-based mapper even when the first model response swaps labels or omits the repeat. Existing approved versions retain their saved mappings.
+
+A Manager reviews drafts before activation. The career acceptance check reopens the generated Word report and checks that two distinct employment periods remain paired with their respective employers in separate rows. Structural mapping approval alone does not establish that result.
+
+During tool reflection, Word titles and outline headings retain their authored wording. A model can add a field there only at a text slot identified by the Word scanner. The tool shows these allowed quotes to the model and returns a specific rejection when a proposed edit falls outside them.
+
+Report extraction uses a shared schema definition for a supported or null CV fact. Empty field and group maps accept only an empty object. This reduces the reservation for templates with many fields while retaining each field description, evidence rules, output allowance, and the worker's existing token budget.
+
+When Azure explicitly ends a CV extraction at its completion limit, the worker can make one compact JSON retry using the same selected CV regions, field schema, and output allowance. Each request goes through the usual token reservation. Both responses are subject to output validation, and a truncated response supplies no report data.

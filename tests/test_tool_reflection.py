@@ -240,3 +240,52 @@ async def test_finish_requires_every_page_and_turn_limit_leaves_warning() -> Non
         result.issues[-1].severity == "warning"
         and "page 1 of" in result.issues[-1].message
     )
+
+
+async def test_word_headings_only_allow_their_explicit_slots() -> None:
+    doc = Document()
+    doc.add_heading("Placement profile", level=0)
+    doc.add_heading("Employment history", level=2)
+    doc.add_heading("Profile for [Name]", level=2)
+    data = BytesIO()
+    doc.save(data)
+    docx = data.getvalue()
+    _, empty = source()
+    review = empty.model_copy(
+        update={
+            "mapping": empty.mapping.model_copy(
+                update={"docx_sha256": sha256(docx).hexdigest()}
+            )
+        }
+    )
+
+    def verify_rejections(request: ModelRequest) -> ModelResponse:
+        fields = json.loads(request.input_text)["last_results"][0]["result"]["fields"]
+        assert [f.get("error") for f in fields] == [
+            "fixed_heading_use_only_editable_quotes",
+            "fixed_heading_use_only_editable_quotes",
+            "fixed_heading_use_only_editable_quotes",
+            None,
+        ]
+        return call("finish_review")
+
+    proposals = [
+        {
+            "excerpt": i,
+            "quote": value,
+            "label": "Name",
+            "description": "Name",
+            "source": "cv",
+        }
+        for i, value in [
+            (0, "Placement profile"),
+            (1, "history"),
+            (2, "Profile for"),
+            (2, "[Name]"),
+        ]
+    ]
+    script = Script(lambda _: call("add_fields", fields=proposals), verify_rejections)
+    result = await run_tool_reflection(docx, review, script)
+    (field,) = result.mapping.fields
+    assert isinstance(field.target, TextTarget)
+    assert (field.target.start, field.target.end) == (12, 18)
