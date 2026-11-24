@@ -658,6 +658,11 @@ qualification or course. Explicit column headings take precedence. An earlier
 mapping that treated those rows as independent fields triggers fresh analysis on
 **Create draft**.
 
+For a free-text template correction, send the current mapped source excerpts and
+offered locations, then append the submitted Manager instruction to the model input.
+Continue to validate a proposed edit against the saved draft revision and require
+Manager application.
+
 The worker allows two correction turns for an invalid initial Word slot mapping.
 Each turn uses the same slot inventory, the latest rejection code, and either up
 to five schema issues with property paths and rules or the Word validator's reason
