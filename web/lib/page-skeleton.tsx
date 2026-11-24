@@ -8,7 +8,7 @@ type WorkspacePage = keyof typeof loadingLabels;
 
 export function workspacePage(pathname: string): WorkspacePage {
   if (pathname.startsWith("/positions/")) return "position";
-  if (pathname === "/templates" || pathname === "/templates/")
+  if (pathname === "/templates" || pathname.startsWith("/templates/"))
     return "templates";
   return "positions";
 }
@@ -41,48 +41,33 @@ export function PageSkeleton({ page }: { page: WorkspacePage }) {
             <span className="skeleton skeleton-button" />
           )}
         </div>
-        <ul className="workflow">
-          {[1, 2, 3].map((step) => (
-            <li key={step}>
-              <div>
-                <span className="skeleton skeleton-icon" />
-                <div className="step-text">
-                  <span className="skeleton skeleton-line-short" />
-                  <span className="skeleton skeleton-line" />
-                </div>
-              </div>
-            </li>
-          ))}
-        </ul>
         {page === "templates" ? (
           <>
-            <div className="active-template">
-              <span className="skeleton skeleton-icon" />
-              <div>
-                <span className="skeleton skeleton-line-short" />
-                <span className="skeleton skeleton-line" />
-              </div>
+            <div className="template-nav">
+              <span className="skeleton skeleton-line-short" />
+              <span className="skeleton skeleton-line-short" />
+              <span className="skeleton skeleton-line-short" />
             </div>
-            <div className="template-workspace">
-              <div className="surface template-upload">
-                <span className="skeleton skeleton-line-short" />
-                <span className="skeleton skeleton-button" />
-                <span className="skeleton skeleton-button" />
-              </div>
-              <div className="proposal-list">
-                <span className="skeleton skeleton-line" />
-                <div className="surface table-shell">
-                  <SkeletonRows />
-                </div>
-              </div>
-              <div className="surface history">
-                <span className="skeleton skeleton-line-short" />
-                <span className="skeleton skeleton-line" />
-              </div>
+            <div className="surface template-loading">
+              <span className="skeleton skeleton-line-short" />
+              <span className="skeleton skeleton-line" />
             </div>
           </>
         ) : (
           <>
+            <ul className="workflow">
+              {[1, 2, 3].map((step) => (
+                <li key={step}>
+                  <div>
+                    <span className="skeleton skeleton-icon" />
+                    <div className="step-text">
+                      <span className="skeleton skeleton-line-short" />
+                      <span className="skeleton skeleton-line" />
+                    </div>
+                  </div>
+                </li>
+              ))}
+            </ul>
             {page === "position" && (
               <div className="surface">
                 <span className="skeleton skeleton-line" />

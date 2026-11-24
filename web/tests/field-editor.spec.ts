@@ -9,7 +9,7 @@ test("a Manager adds, edits and removes fields against saved Word", async ({
   );
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.goto("/templates");
+  await page.goto("/templates/drafts");
   await page.getByLabel("Username").fill("editor-manager");
   await page.getByLabel("Password").fill("synthetic-field-editor-password");
   await page.getByRole("button", { name: "Sign in" }).click();
@@ -294,21 +294,40 @@ test("a Manager adds, edits and removes fields against saved Word", async ({
   );
 
   await card.getByRole("button", { name: "Confirm template" }).click();
+  await expect(card).toHaveCount(0);
+  await page.getByRole("link", { name: "View version history" }).click();
   const history = page.getByRole("region", { name: "Version history" });
   await history.getByRole("button", { name: "Activate" }).click();
   await expect(history.getByText("Active", { exact: true })).toBeVisible();
+  await history.getByRole("link", { name: "Review", exact: true }).click();
+  await expect(wordPage).toContainText("Fabrikam template layout fixture");
+  await expect(
+    card.getByRole("button", { name: "Confirmed mapping" })
+  ).toBeVisible();
   await expect(
     card.getByRole("button", { name: "Delete proposal" })
   ).toHaveCount(0);
-  await history.getByRole("button", { name: "Create draft" }).click();
+  await expect(card.getByRole("button", { name: /^Edit field/ })).toHaveCount(
+    0
+  );
+  await page.getByRole("link", { name: "Drafts", exact: true }).click();
+  const confirmedVersion = page.getByRole("combobox", {
+    name: "Confirmed version",
+  });
+  await confirmedVersion.selectOption({ index: 1 });
+  await page.getByRole("button", { name: "Create draft" }).click();
   await expect(
     notifications.getByText("Draft created from the saved Word template.")
   ).toBeVisible();
-  await expect(history.getByText("Active", { exact: true })).toBeVisible();
   await expect(
     card.getByRole("button", {
       name: "Add field to Once in the report",
       exact: true,
     })
-  ).toHaveCount(1);
+  ).toBeVisible();
+  await page
+    .getByRole("link", { name: "Version history", exact: true })
+    .click();
+  await expect(history.getByText("Active", { exact: true })).toBeVisible();
+  await expect(history.getByRole("listitem")).toHaveCount(1);
 });

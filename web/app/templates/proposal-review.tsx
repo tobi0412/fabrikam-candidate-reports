@@ -19,15 +19,16 @@ import {
   type ReviewField,
   type ReviewGroup,
   type TemplateCorrection,
+  type TemplateVersion,
 } from "../../lib/contract";
 import { useToast, type ToastAction } from "../../lib/toast";
 import {
   ConfirmAction,
-  DateLabel,
   ErrorMessage,
   Icon,
+  isPending,
   jobError,
-  Status,
+  JobStatus,
 } from "../../lib/ui";
 import { useSubmit } from "../../lib/use-submit";
 import { FieldEditorDialog, type FieldEdit } from "./field-editor";
@@ -200,13 +201,15 @@ function CorrectionDetails({
 export function ProposalReview({
   review,
   refresh,
-  updateProposal,
-  proposalDeleted,
+  draftActions,
 }: {
   review: Proposal;
   refresh: () => Promise<boolean>;
-  updateProposal: (review: Proposal) => void;
-  proposalDeleted: (id: string) => void;
+  draftActions?: {
+    updateProposal: (review: Proposal) => void;
+    proposalDeleted: (id: string) => void;
+    proposalConfirmed: (version: TemplateVersion) => void;
+  };
 }) {
   const transaction = useSubmit();
   const showToast = useToast();
@@ -253,8 +256,10 @@ export function ProposalReview({
     );
   }
   const path = `/templates/${encodeURIComponent(review.proposal_id)}`;
-  const reviewable = review.review_state === "reviewable";
+  const confirmed = review.review_state === "confirmed";
+  const reviewable = !!draftActions && review.review_state === "reviewable";
   const canRetry =
+    !!draftActions &&
     review.review_state === "pending" &&
     review.analysis_state === "failed" &&
     review.can_retry_analysis;
@@ -267,11 +272,11 @@ export function ProposalReview({
     reviewable && correction?.revision === review.revision
       ? correction
       : undefined;
-  const checkingCorrection =
-    currentCorrection !== undefined &&
-    currentCorrection.state !== "succeeded" &&
-    currentCorrection.state !== "failed";
-  const jobId = checkingCorrection ? currentCorrection.job_id : undefined;
+  const pendingCorrection =
+    currentCorrection && isPending(currentCorrection.state)
+      ? currentCorrection
+      : null;
+  const jobId = pendingCorrection?.job_id;
   const suggestion = currentCorrection?.suggestion;
   const proposedOperation = suggestion?.operation;
   const pending: PendingDocumentChange | undefined = activeChoice
@@ -302,7 +307,7 @@ export function ProposalReview({
             label: result.suggestion.context,
           });
         }
-        if (result.state !== "succeeded" && result.state !== "failed")
+        if (isPending(result.state))
           timer = window.setTimeout(() => void poll(), 1200);
       } catch (failure) {
         if (controller.signal.aborted) return;
@@ -363,7 +368,7 @@ export function ProposalReview({
 
   function requestCorrection(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (disabled || checkingCorrection || !instruction.trim()) return;
+    if (disabled || pendingCorrection || !instruction.trim()) return;
     setCorrectionError("");
     setCorrection(undefined);
     setPendingLocation(undefined);
@@ -398,7 +403,7 @@ export function ProposalReview({
       "Checking mapping…",
       "Mapping correction saved and checked.",
       async () => {
-        updateProposal(
+        draftActions?.updateProposal(
           await mutate(path + route, proposal, { method: "PATCH", body })
         );
         setCorrection(undefined);
@@ -468,7 +473,7 @@ export function ProposalReview({
             "Checking mapping…",
             "Mapping correction saved and checked.",
             async () => {
-              updateProposal(
+              draftActions?.updateProposal(
                 await mutate(path + "/mapping", proposal, {
                   method: "PATCH",
                   body: {
@@ -516,7 +521,15 @@ export function ProposalReview({
         <div className="actions">
           <div role="status">
             {review.review_state === "pending" && review.analysis_state ? (
-              <Status state={review.analysis_state} />
+              <JobStatus
+                job={{
+                  kind: "analysis",
+                  milestone: review.analysis_milestone,
+                  fieldCount: review.analysis_field_count,
+                }}
+                state={review.analysis_state}
+                nextAttemptAt={review.next_attempt_at}
+              />
             ) : (
               <span
                 className={`status ${reviewable && blockers ? "failed" : review.review_state === "confirmed" ? "succeeded" : ""}`}
@@ -531,9 +544,7 @@ export function ProposalReview({
               </span>
             )}
           </div>
-          {review.review_state === "confirmed" ? (
-            <a href="#version-history">View version history</a>
-          ) : (
+          {!confirmed && draftActions && (
             <ConfirmAction
               label="Delete proposal"
               cancelLabel="Keep proposal"
@@ -565,7 +576,9 @@ export function ProposalReview({
                   throw failure;
                 }
               }}
-              afterConfirm={() => proposalDeleted(review.proposal_id)}
+              afterConfirm={() =>
+                draftActions.proposalDeleted(review.proposal_id)
+              }
             />
           )}
         </div>
@@ -581,7 +594,7 @@ export function ProposalReview({
           saved={(updated, confirmation, location) => {
             setViewLocation(location);
             setFieldEdit(undefined);
-            updateProposal(updated);
+            draftActions?.updateProposal(updated);
             setError("");
             showToast(confirmation);
             requestAnimationFrame(() => heading.current?.focus());
@@ -589,11 +602,6 @@ export function ProposalReview({
         />
       )}
       <div role="status">{progress && <p className="muted">{progress}</p>}</div>
-      {review.next_attempt_at && (
-        <p className="muted">
-          Next attempt <DateLabel value={review.next_attempt_at} withTime />
-        </p>
-      )}
       {review.error_code && (
         <p className="notice error">
           {jobError(review.error_code)}{" "}
@@ -613,6 +621,7 @@ export function ProposalReview({
             path={path}
             filename={review.filename}
             revision={review.revision}
+            confirmed={confirmed}
             reload={() => void reload()}
             location={viewLocation}
             pending={pending}
@@ -713,19 +722,21 @@ export function ProposalReview({
                 </label>
                 <button
                   disabled={
-                    disabled || checkingCorrection || !instruction.trim()
+                    disabled || !!pendingCorrection || !instruction.trim()
                   }
                 >
                   Suggest correction
                 </button>
               </form>
-              {checkingCorrection && (
-                <p role="status">
-                  {currentCorrection.state === "retry_wait"
-                    ? "Waiting to retry the correction…"
-                    : "Checking your correction…"}
-                </p>
-              )}
+              <div role="status">
+                {pendingCorrection ? (
+                  <JobStatus
+                    job={{ kind: "correction" }}
+                    state={pendingCorrection.state}
+                    nextAttemptAt={pendingCorrection.next_attempt_at}
+                  />
+                ) : null}
+              </div>
               <ErrorMessage>
                 {correctionError ||
                   (currentCorrection?.error_code
@@ -769,7 +780,7 @@ export function ProposalReview({
             </div>
           )}
           {review.mapping && (
-            <details open={reviewable} className="mapping">
+            <details open={reviewable || confirmed} className="mapping">
               <summary>Word mapping</summary>
               <FieldOutline
                 mapping={review.mapping}
@@ -800,101 +811,106 @@ export function ProposalReview({
           )}
         </div>
       </div>
-      {(review.review_state === "pending" || reviewable || needsReload) && (
-        <div className="actions">
-          {needsReload && (
-            <button
-              disabled={transaction.busy}
-              onClick={() =>
-                act("Reloading proposal…", "", async () => {
-                  if (!(await reload())) throw new Error("Reload failed.");
-                })
-              }
-            >
-              Reload proposal
-            </button>
-          )}
-          {canRetry && (
-            <button
-              className="primary"
-              disabled={disabled}
-              onClick={() =>
-                act(
-                  "Requesting analysis retry…",
-                  "Analysis retry requested for this proposal.",
-                  async () => {
-                    updateProposal(
-                      await mutate(path + "/retry-analysis", proposal, {
-                        method: "POST",
-                        body: { expected_revision: review.revision },
-                      })
-                    );
-                  }
-                )
-              }
-            >
-              Retry analysis
-            </button>
-          )}
-          {reviewable && (
-            <>
+      {draftActions &&
+        (review.review_state === "pending" || reviewable || needsReload) && (
+          <div className="actions">
+            {needsReload && (
               <button
-                disabled={!!blockers || disabled}
+                disabled={transaction.busy}
                 onClick={() =>
-                  act(
-                    "Preparing sample Word report…",
-                    "Sample Word report download started.",
-                    () =>
-                      downloadWordPreview(path + "/preview", review.revision)
-                  )
+                  act("Reloading proposal…", "", async () => {
+                    if (!(await reload())) throw new Error("Reload failed.");
+                  })
                 }
               >
-                <Icon name="download" /> Preview sample Word report
+                Reload proposal
               </button>
+            )}
+            {canRetry && (
               <button
                 className="primary"
-                disabled={!!blockers || disabled}
+                disabled={disabled}
                 onClick={() =>
                   act(
-                    "Confirming template…",
-                    "Template confirmed. Activate it in Version history to use it.",
+                    "Requesting analysis retry…",
+                    "Analysis retry requested for this proposal.",
                     async () => {
-                      await mutate(path + "/confirm", version, {
-                        method: "POST",
-                        body: { expected_revision: review.revision },
-                      });
-                      await reload();
-                    },
-                    {
-                      label: "View version history",
-                      href: "/templates#version-history",
+                      draftActions.updateProposal(
+                        await mutate(path + "/retry-analysis", proposal, {
+                          method: "POST",
+                          body: { expected_revision: review.revision },
+                        })
+                      );
                     }
                   )
                 }
               >
-                Confirm template
+                Retry analysis
               </button>
-            </>
-          )}
-          {(review.review_state === "pending" || reviewable) && (
-            <ConfirmAction
-              label="Cancel proposal"
-              cancelLabel="Keep proposal"
-              pendingLabel="Canceling proposal…"
-              description={`This discards the review and uploaded copy of ${review.filename}.`}
-              disabled={disabled}
-              onConfirm={async () => {
-                await remove(path + "/cancel", "POST");
-                await reload();
-              }}
-              afterConfirm={() => {
-                heading.current?.focus();
-                showToast("Proposal canceled.");
-              }}
-            />
-          )}
-        </div>
-      )}
+            )}
+            {reviewable && (
+              <>
+                <button
+                  disabled={!!blockers || disabled}
+                  onClick={() =>
+                    act(
+                      "Preparing sample Word report…",
+                      "Sample Word report download started.",
+                      () =>
+                        downloadWordPreview(path + "/preview", review.revision)
+                    )
+                  }
+                >
+                  <Icon name="download" /> Preview sample Word report
+                </button>
+                <button
+                  className="primary"
+                  disabled={!!blockers || disabled}
+                  onClick={() =>
+                    act(
+                      "Confirming template…",
+                      "Template confirmed. Activate it in Version history to use it.",
+                      async () => {
+                        const confirmedVersion = await mutate(
+                          path + "/confirm",
+                          version,
+                          {
+                            method: "POST",
+                            body: { expected_revision: review.revision },
+                          }
+                        );
+                        draftActions.proposalConfirmed(confirmedVersion);
+                      },
+                      {
+                        label: "View version history",
+                        href: "/templates/history",
+                      }
+                    )
+                  }
+                >
+                  Confirm template
+                </button>
+              </>
+            )}
+            {(review.review_state === "pending" || reviewable) && (
+              <ConfirmAction
+                label="Cancel proposal"
+                cancelLabel="Keep proposal"
+                pendingLabel="Canceling proposal…"
+                description={`This discards the review and uploaded copy of ${review.filename}.`}
+                disabled={disabled}
+                onConfirm={async () => {
+                  await remove(path + "/cancel", "POST");
+                  await reload();
+                }}
+                afterConfirm={() => {
+                  heading.current?.focus();
+                  showToast("Proposal canceled.");
+                }}
+              />
+            )}
+          </div>
+        )}
     </article>
   );
 }

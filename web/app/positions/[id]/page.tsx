@@ -36,7 +36,7 @@ import {
   Icon,
   isPending,
   jobError,
-  Status,
+  JobStatus,
   useAccount,
   usePolling,
   Workflow,
@@ -361,17 +361,12 @@ function CandidateCard({
             </p>
           </div>
         </div>
-        <div className="attempt" role="status" aria-label="Latest attempt">
-          <Status
+        <div role="status" aria-label="Latest attempt">
+          <JobStatus
+            job={{ kind: "report" }}
             state={attempt.state}
-            label={attempt.state === "succeeded" ? "Report ready" : undefined}
+            nextAttemptAt={attempt.next_attempt_at}
           />
-          {attempt.next_attempt_at && (
-            <small>
-              Next attempt{" "}
-              <DateLabel value={attempt.next_attempt_at} withTime />
-            </small>
-          )}
         </div>
         <div className="report-cell">
           {artifact ? (

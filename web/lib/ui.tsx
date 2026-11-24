@@ -16,12 +16,17 @@ import {
   type SVGProps,
 } from "react";
 import { message, mutate, PortalError, read, remove } from "./api";
-import { session, type JobState, type Session } from "./contract";
+import {
+  session,
+  type JobState,
+  type Proposal,
+  type Session,
+} from "./contract";
 import { PageSkeleton, workspacePage } from "./page-skeleton";
 import { ToastProvider } from "./toast";
 import { useSubmit } from "./use-submit";
 
-export const jobLabel: Record<JobState, string> = {
+const jobLabel: Record<JobState, string> = {
   queued: "Queued",
   running: "Processing",
   retry_wait: "Waiting to retry",
@@ -37,7 +42,9 @@ export function jobError(code: string) {
     : "The job failed with an unrecognized error code.";
 }
 
-export function isPending(state: JobState | null) {
+type PendingState = Extract<JobState, "queued" | "running" | "retry_wait">;
+
+export function isPending(state: JobState | null): state is PendingState {
   return state === "queued" || state === "running" || state === "retry_wait";
 }
 
@@ -109,18 +116,81 @@ export function Loading({ children }: { children: string }) {
   );
 }
 
-export function Status({
+const jobFeedback = {
+  report: {
+    queued: "Waiting to start preparing the Word report.",
+    running: "Using the CV and template to prepare the Word report.",
+    retry_wait: "Report preparation will retry automatically.",
+  },
+  analysis: {
+    queued: "Waiting to start reviewing the Word template.",
+    running: "Reading the Word template and identifying fields.",
+    retry_wait: "Template analysis will retry automatically.",
+  },
+  correction: {
+    queued: "Waiting to start checking your correction.",
+    running: "Checking your correction against the template.",
+    retry_wait: "The correction request will retry automatically.",
+  },
+} satisfies Record<string, Record<PendingState, string>>;
+
+const milestoneFeedback = {
+  checking_fields: "Checking where the proposed fields belong in the template.",
+  preparing_review: "Preparing the proposed fields for your review.",
+} satisfies Record<NonNullable<Proposal["analysis_milestone"]>, string>;
+
+export function JobStatus({
+  job,
   state,
-  label = jobLabel[state],
+  nextAttemptAt,
 }: {
+  job:
+    | { kind: "report" | "correction" }
+    | {
+        kind: "analysis";
+        milestone: Proposal["analysis_milestone"];
+        fieldCount: Proposal["analysis_field_count"];
+      };
   state: JobState;
-  label?: string;
+  nextAttemptAt?: string | null;
 }) {
+  const active = isPending(state);
+  const milestone =
+    state === "running" && job.kind === "analysis" && job.milestone;
+  const fieldCount =
+    milestone && job.kind === "analysis" ? job.fieldCount : null;
+  const label =
+    state === "succeeded" && job.kind === "report"
+      ? "Report ready"
+      : jobLabel[state];
   return (
-    <span className={`status ${state}`}>
-      <span aria-hidden="true" />
-      {label}
-    </span>
+    <div className="job-feedback">
+      <span className={`status ${state}`}>
+        <span
+          className={active ? "job-spinner" : undefined}
+          aria-hidden="true"
+        />
+        {label}
+      </span>
+      {active ? (
+        <small>
+          {milestone
+            ? milestoneFeedback[milestone]
+            : jobFeedback[job.kind][state]}
+        </small>
+      ) : null}
+      {typeof fieldCount === "number" ? (
+        <small>
+          {fieldCount} {fieldCount === 1 ? "field" : "fields"} in the proposed
+          draft
+        </small>
+      ) : null}
+      {state === "retry_wait" && nextAttemptAt ? (
+        <small>
+          Next attempt <DateLabel value={nextAttemptAt} withTime />
+        </small>
+      ) : null}
+    </div>
   );
 }
 

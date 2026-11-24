@@ -17,6 +17,7 @@ export function DocumentView({
   path,
   filename,
   revision,
+  confirmed,
   location,
   pending,
   reload,
@@ -24,6 +25,7 @@ export function DocumentView({
   path: string;
   filename: string;
   revision: number;
+  confirmed?: boolean;
   location?: DocumentLocation;
   pending?: PendingDocumentChange;
   reload: () => void;
@@ -140,11 +142,9 @@ export function DocumentView({
         scroll.current.clientHeight / 3;
   }, [expanded, location, pageIndex, selected, zoom]);
 
-  const viewLabel = original
-    ? "Original template"
-    : pending
-      ? "Unsaved changes"
-      : "Saved draft";
+  const savedLabel = confirmed ? "Confirmed mapping" : "Saved draft";
+  const mappedLabel = pending ? "Unsaved changes" : savedLabel;
+  const viewLabel = original ? "Original template" : mappedLabel;
 
   return (
     <aside ref={aside} className="document-view" aria-label="Word document">
@@ -170,7 +170,7 @@ export function DocumentView({
               aria-pressed={!original}
               onClick={() => setOriginal(false)}
             >
-              {pending ? "Unsaved changes" : "Saved draft"}
+              {mappedLabel}
             </button>
             <button
               type="button"
@@ -203,7 +203,7 @@ export function DocumentView({
           <div className="document-retry">
             {failure?.stale ? (
               <button type="button" onClick={reload}>
-                Reload Word draft
+                {confirmed ? "Reload Word version" : "Reload Word draft"}
               </button>
             ) : (
               <button

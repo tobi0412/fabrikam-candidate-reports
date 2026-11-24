@@ -411,7 +411,7 @@ test("a failed replacement keeps the previous report until a valid CV succeeds o
   await expect(page.getByRole("article")).toHaveCount(1);
 });
 
-test("a Manager resolves a mapping conflict, then activates and rolls back across Positions", async ({
+test("a Manager reviews confirmed versions and activates newer and older versions across Positions", async ({
   context,
   page,
 }) => {
@@ -555,7 +555,18 @@ test("a Manager resolves a mapping conflict, then activates and rolls back acros
     return route.abort();
   });
   await page.goto("/templates");
-  await expect(page.getByRole("link", { name: "Templates" })).toBeVisible();
+  const sections = page.getByRole("navigation", { name: "Templates" });
+  const activeTemplate = page.getByRole("region", { name: "Active template" });
+  await expect(activeTemplate).toContainText("older-template.docx");
+  await expect(sections.getByRole("link", { name: "Active" })).toHaveAttribute(
+    "aria-current",
+    "page"
+  );
+  await expect(
+    page.getByRole("heading", { name: review.filename })
+  ).toHaveCount(0);
+  await sections.getByRole("link", { name: "Drafts" }).click();
+  await expect(page).toHaveURL("/templates/drafts");
   const confirm = page.getByRole("button", { name: "Confirm template" });
   await expect(confirm).toBeDisabled();
   const saveMapping = page.getByRole("button", { name: "Save and check" });
@@ -569,6 +580,9 @@ test("a Manager resolves a mapping conflict, then activates and rolls back acros
   await saveMapping.click();
   await expect(confirm).toBeEnabled();
   await confirm.click();
+  await expect(candidateCard(page, review.filename)).toHaveCount(0);
+  await page.getByRole("link", { name: "View version history" }).click();
+  await expect(page).toHaveURL("/templates/history");
   const older = page
     .getByRole("listitem")
     .filter({ hasText: "older-template.docx" });
@@ -576,6 +590,10 @@ test("a Manager resolves a mapping conflict, then activates and rolls back acros
     .getByRole("listitem")
     .filter({ hasText: "new-template.docx" });
   await expect(older.getByText("Active", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Create draft" })).toHaveCount(
+    0
+  );
+  await expect(page.getByRole("button", { name: "Roll back" })).toHaveCount(0);
   const platform = await context.newPage();
   const engineering = await context.newPage();
   await Promise.all([
@@ -585,15 +603,39 @@ test("a Manager resolves a mapping conflict, then activates and rolls back acros
   await platform
     .getByLabel("Add PDF files")
     .setInputFiles(file("platform.pdf"));
-  await newer.getByRole("button", { name: "Activate" }).click();
+  await newer.getByRole("link", { name: "Review" }).click();
+  await expect(page).toHaveURL("/templates/history/new");
+  await expect(
+    page.getByRole("button", { name: "Confirmed mapping" })
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Confirm template" })
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Delete proposal" })
+  ).toHaveCount(0);
+  expect(data.active_version_id).toBe("older");
+  expect(data.proposals).toHaveLength(1);
+  await page.reload();
+  await expect(
+    page.getByRole("heading", { name: "Review confirmed version" })
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Activate" }).click();
+  await page.getByRole("link", { name: "Back to version history" }).click();
   await expect(newer.getByText("Active", { exact: true })).toBeVisible();
   await platform.getByRole("button", { name: "Upload & generate" }).click();
   await expect(candidateCard(platform, "platform.pdf")).toBeVisible();
 
   await engineering.reload();
   await engineering.getByLabel("Add PDF files").setInputFiles(file("data.pdf"));
-  await older.getByRole("button", { name: "Roll back" }).click();
+  await older.getByRole("button", { name: "Activate" }).click();
   await expect(older.getByText("Active", { exact: true })).toBeVisible();
+  await page
+    .getByRole("navigation", { name: "Workspace" })
+    .getByRole("link", { name: "Templates" })
+    .click();
+  await expect(page).toHaveURL("/templates");
+  await expect(activeTemplate).toContainText("older-template.docx");
   await engineering.getByRole("button", { name: "Upload & generate" }).click();
   await expect(candidateCard(engineering, "data.pdf")).toBeVisible();
 });
@@ -824,6 +866,7 @@ test("a Manager confirms position deletion and proposal cancellation in the port
   await expect(page).toHaveURL("/");
 
   await page.getByRole("link", { name: "Templates" }).click();
+  await page.getByRole("link", { name: "Drafts" }).click();
   await expect(
     page.getByText(/Upload a new copy to start another analysis/)
   ).toBeVisible();
@@ -1069,7 +1112,7 @@ test("a Manager recovers the same proposal, corrects its nested fields, and prev
     return route.abort();
   });
 
-  await page.goto("/templates");
+  await page.goto("/templates/drafts");
   const card = candidateCard(page, review.filename);
   const title = card.getByRole("heading", { name: review.filename });
   const retry = card.getByRole("button", { name: "Retry analysis" });
@@ -1236,7 +1279,8 @@ test("a Manager recovers the same proposal, corrects its nested fields, and prev
   expect(writes).toEqual(["mapping", "mapping"]);
 
   await confirm.click();
-  await expect(card.getByText("Confirmed", { exact: true })).toBeVisible();
+  await expect(card).toHaveCount(0);
+  await page.getByRole("link", { name: "View version history" }).click();
   const versions = page.getByRole("region", { name: "Version history" });
   const existing = versions
     .getByRole("listitem")
@@ -1327,7 +1371,7 @@ test("a Manager can preserve an ambiguous Word sample", async ({ page }) => {
     }
     return route.abort();
   });
-  await page.goto("/templates");
+  await page.goto("/templates/drafts");
   const decision = page.getByRole("group", {
     name: "How should Word use this text?",
   });
@@ -1355,11 +1399,18 @@ test("the Templates route does not expose Manager actions to a Consultant", asyn
     templateRequests.push(path);
     return route.abort();
   });
-  await page.goto("/templates");
-  await expect(
-    page.getByText("A Manager account is required to manage templates.")
-  ).toBeVisible();
-  await expect(page.getByRole("link", { name: "Templates" })).toHaveCount(0);
+  for (const path of [
+    "/templates",
+    "/templates/drafts",
+    "/templates/history",
+    "/templates/history/older",
+  ]) {
+    await page.goto(path);
+    await expect(
+      page.getByText("A Manager account is required to manage templates.")
+    ).toBeVisible();
+    await expect(page.getByRole("link", { name: "Templates" })).toHaveCount(0);
+  }
   for (const action of [
     "Retry analysis",
     "Save and check",

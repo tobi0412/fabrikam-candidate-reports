@@ -9,6 +9,7 @@ const state = z.enum([
   "failed",
 ]);
 const errorCode = z.nullable(z.string());
+const nextAttempt = z.nullable(z.string());
 
 export const issue = z.object({
   file_index: z.int(),
@@ -49,7 +50,7 @@ const attempt = z.object({
   generation_number: z.int(),
   cv_revision_id: id,
   state,
-  next_attempt_at: z.nullable(z.string()),
+  next_attempt_at: nextAttempt,
   error_code: errorCode,
 });
 
@@ -202,7 +203,8 @@ const fieldChange = z.discriminatedUnion("kind", [
 export const templateCorrection = z.object({
   job_id: id,
   revision: z.number(),
-  state: z.enum(["queued", "running", "retry_wait", "succeeded", "failed"]),
+  state,
+  next_attempt_at: z.optional(nextAttempt),
   suggestion: z.nullable(
     z.object({
       operation: z.discriminatedUnion("kind", [
@@ -239,7 +241,11 @@ export const proposal = z.object({
   revision: z.int(),
   analysis_job_id: id,
   analysis_state: z.nullable(state),
-  next_attempt_at: z.nullable(z.string()),
+  analysis_milestone: z.optional(
+    z.nullable(z.enum(["checking_fields", "preparing_review"]))
+  ),
+  analysis_field_count: z.optional(z.nullable(z.int().check(z.gte(0)))),
+  next_attempt_at: nextAttempt,
   error_code: errorCode,
   review_state: z.enum(["pending", "reviewable", "confirmed", "canceled"]),
   confirmed_version_id: z.nullable(id),
@@ -280,6 +286,7 @@ export type Position = z.infer<typeof positionDetail>;
 export type Candidate = z.infer<typeof candidate>;
 export type JobState = z.infer<typeof state>;
 export type Proposal = z.infer<typeof proposal>;
+export type TemplateVersion = z.infer<typeof version>;
 export type TemplateList = z.infer<typeof templateList>;
 export type ReviewField = z.infer<typeof field>;
 export type ReviewGroup = z.infer<typeof group>;

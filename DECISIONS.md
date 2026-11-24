@@ -414,7 +414,7 @@ retention, identity, or access as a separate product decision.
 
 The dashboard uses the Position summary list as its only Position read. The shortlist count appears on Position detail, where the response includes Candidates. Report availability and the latest attempt are shown separately because a failed or pending attempt can coexist with a downloadable report.
 
-Template history displays confirmation dates. The portal labels activation of a version confirmed before the active version as rollback. Both actions call the same activation route and affect future jobs. Proposals use their review state because their payload has no upload timestamp. The mapping review shows the Word engine's warnings and blockers alongside CV and Position sources. Missing-field behavior stays in the approved Word mapping.
+Template history displays confirmation dates. Activating a confirmed version affects future jobs. Proposals use their review state because their payload has no upload timestamp. The mapping review shows the Word engine's warnings and blockers alongside CV and Position sources. Missing-field behavior stays in the approved Word mapping.
 
 ### CV classification and extraction
 
@@ -699,3 +699,35 @@ portal. Dismiss confirmations after five seconds, or eight seconds when they
 include a shortcut. Restart the timer when the toast loses both pointer hover
 and keyboard focus. Keep validation errors, rejected file details, and job
 progress visible where the user can address or follow them.
+
+### Report and template job feedback
+
+Use the existing polled job state to show when report preparation, template
+analysis, and template corrections are queued, running, or waiting for an
+automatic retry. Show the saved next attempt time during a retry. The shortlist's
+In progress count reflects each candidate's latest report attempt. A running
+report has one general preparation message because its
+job status has no checkpoint that spans CV extraction and report rendering.
+
+For a running template analysis, expose a public milestone derived from the
+saved checkpoint and, when available, a count of proposed fields at every
+nesting level in the current draft. That count describes the saved draft and
+may change during review. Omit the milestone and count when the worker has no
+recognized checkpoint. Return only the milestone and count to the portal while
+the job runs. Animate the spinner while active for users who allow motion and
+use a polite text status for everyone.
+
+### Templates subpages
+
+The Manager's Templates navigation opens Active at `/templates`. It shows the
+single confirmed template used for newly queued reports across all positions.
+Version history at `/templates/history` shows confirmed versions in confirmation
+order, newest first. Review opens a read-only Word document and mapping at
+`/templates/history/[id]`. Activate uses the existing activation operation for
+any inactive confirmed version. Reviewing a version has no activation or draft
+creation side effects.
+
+Drafts at `/templates/drafts` holds unconfirmed proposals, Word uploads, and draft
+creation from a selected confirmed version. Confirmation moves the proposal into
+Version history. The three views share the Manager's template library and use its
+existing data, role checks, and version IDs.
