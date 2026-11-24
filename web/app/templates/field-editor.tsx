@@ -11,7 +11,7 @@ import {
   type Proposal,
   type ReviewField,
 } from "../../lib/contract";
-import { ErrorMessage, Loading } from "../../lib/ui";
+import { ErrorMessage, Icon, Loading } from "../../lib/ui";
 import { useSubmit } from "../../lib/use-submit";
 
 import { DocumentView, type DocumentLocation } from "./document-view";
@@ -253,84 +253,92 @@ function FieldForm({
 
   return (
     <form className="field-edit-form" onSubmit={submit}>
-      <div className="editor-source">
-        <DocumentView
-          path={path}
-          filename={filename}
-          revision={revision}
-          reload={refreshView}
-          location={wordLocation}
-          pending={change && { mode: "field", change }}
-        />
-        <WordExcerpt
-          context={location?.context ?? initialContext}
-          excerpt={location?.excerpt}
-          empty={
-            location
-              ? "The saved value area is blank."
-              : "Choose a Word location to see its excerpt."
-          }
-        />
-      </div>
-      <fieldset className="field-edit-inputs" disabled={disabled}>
-        <label>
-          Word location
-          <select
-            disabled={!section?.choices.length}
-            value={choiceId}
-            onChange={(event) => setChoiceId(event.currentTarget.value)}
-          >
-            <option value="">Choose a location</option>
-            {section?.choices.map(({ id, context }) => (
-              <option key={id} value={id}>
-                {context}
-              </option>
-            ))}
-          </select>
-        </label>
-        {!section?.choices.length && (
-          <p className="muted">
-            No eligible Word locations in this section. Add a placeholder in
-            Word and upload a new copy.
-          </p>
+      <div className="field-edit-body">
+        <div className="editor-source">
+          <DocumentView
+            path={path}
+            filename={filename}
+            revision={revision}
+            reload={refreshView}
+            location={wordLocation}
+            pending={change && { mode: "field", change }}
+          />
+          <WordExcerpt
+            context={location?.context ?? initialContext}
+            excerpt={location?.excerpt}
+            empty={
+              location
+                ? "The saved value area is blank."
+                : edit.kind === "edit"
+                  ? "Resolve this field’s Word location in Mapping issues before editing."
+                  : "Choose a Word location to see its excerpt."
+            }
+          />
+        </div>
+        <fieldset className="field-edit-inputs" disabled={disabled}>
+          {edit.kind === "add" && (
+            <>
+              <label>
+                Word location
+                <select
+                  disabled={!section?.choices.length}
+                  value={choiceId}
+                  onChange={(event) => setChoiceId(event.currentTarget.value)}
+                >
+                  <option value="">Choose a location</option>
+                  {section?.choices.map(({ id, context }) => (
+                    <option key={id} value={id}>
+                      {context}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {!section?.choices.length && (
+                <p className="muted">
+                  No eligible Word locations in this section. Add a placeholder
+                  in Word and upload a new copy.
+                </p>
+              )}
+            </>
+          )}
+          <label>
+            Field name
+            <input
+              value={label}
+              maxLength={2000}
+              required
+              onChange={(event) => setLabel(event.currentTarget.value)}
+            />
+          </label>
+          <label>
+            What to extract
+            <textarea
+              value={description}
+              maxLength={2000}
+              rows={3}
+              required
+              onChange={(event) => setDescription(event.currentTarget.value)}
+            />
+          </label>
+          <label>
+            Source
+            <select
+              value={sourceValue}
+              disabled={candidateName}
+              onChange={(event) => setSourceValue(event.currentTarget.value)}
+            >
+              {sources.map(({ label, value }) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </fieldset>
+        {removal?.blocked_reason && (
+          <p className="muted field-removal-reason">{removal.blocked_reason}</p>
         )}
-        <label>
-          Field name
-          <input
-            value={label}
-            maxLength={2000}
-            required
-            onChange={(event) => setLabel(event.currentTarget.value)}
-          />
-        </label>
-        <label>
-          What to extract
-          <textarea
-            value={description}
-            maxLength={2000}
-            rows={3}
-            required
-            onChange={(event) => setDescription(event.currentTarget.value)}
-          />
-        </label>
-        <label>
-          Source
-          <select
-            value={sourceValue}
-            disabled={candidateName}
-            onChange={(event) => setSourceValue(event.currentTarget.value)}
-          >
-            {sources.map(({ label, value }) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </label>
-      </fieldset>
-      {removal?.blocked_reason && (
-        <p className="muted field-removal-reason">{removal.blocked_reason}</p>
-      )}
+      </div>
       <div className="field-edit-actions">
         <button
           type="button"
@@ -476,7 +484,7 @@ export function FieldEditorDialog({
         ) {
           setStale(true);
           setError(
-            "Another Manager saved this draft. Reload it before choosing a location."
+            "Another Manager saved this draft. Reload it before continuing."
           );
         } else {
           setError(message(failure));
@@ -495,13 +503,24 @@ export function FieldEditorDialog({
         else close();
       }}
     >
-      <h2 id={titleId} ref={heading} tabIndex={-1}>
-        {edit.kind === "remove"
-          ? `Remove ${edit.field.label}?`
-          : edit.kind === "edit"
-            ? `Edit ${edit.field.label}`
-            : "Add field"}
-      </h2>
+      <header className="field-dialog-heading">
+        <h2 id={titleId} ref={heading} tabIndex={-1}>
+          {edit.kind === "remove"
+            ? `Remove ${edit.field.label}?`
+            : edit.kind === "edit"
+              ? `Edit ${edit.field.label}`
+              : "Add field"}
+        </h2>
+        <button
+          type="button"
+          className="outline-tool"
+          aria-label="Close dialog"
+          disabled={transaction.busy}
+          onClick={close}
+        >
+          <Icon name="cross" />
+        </button>
+      </header>
       <ErrorMessage>
         {error || (state.kind === "failed" ? state.error : "")}
       </ErrorMessage>

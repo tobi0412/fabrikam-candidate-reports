@@ -71,6 +71,11 @@ test("a Manager adds, edits and removes fields against saved Word", async ({
     .getByRole("button", { name: "Show in document: Candidate name" })
     .click();
   await expect(
+    candidateDetails.getByRole("button", {
+      name: "Show in document: Candidate name",
+    })
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(
     documentPane.getByText("Candidate name on page 1")
   ).toBeVisible();
   await documentPane
@@ -89,9 +94,10 @@ test("a Manager adds, edits and removes fields against saved Word", async ({
     dialog.getByRole("heading", { name: "Edit Job title" })
   ).toBeFocused();
   await expect(section).toHaveCount(0);
-  await expect(location).toBeEnabled();
+  await expect(location).toHaveCount(0);
+  await expect(save).toBeInViewport();
   await expect(editorPage).toContainText("Sample Job title");
-  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await dialog.getByRole("button", { name: "Close dialog" }).click();
 
   await page.setViewportSize({ width: 390, height: 844 });
   await career.scrollIntoViewIfNeeded();
@@ -192,6 +198,8 @@ test("a Manager adds, edits and removes fields against saved Word", async ({
     .click();
   await expect(section).toHaveCount(0);
   await expect(save).toBeEnabled();
+  await expect(save).toBeInViewport();
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeInViewport();
 
   const resource = "/api/v1/templates/legacy-field-draft";
   const current = await page.request.get(resource);
@@ -229,7 +237,7 @@ test("a Manager adds, edits and removes fields against saved Word", async ({
     .selectOption({ label: "Position hiring company" });
   await save.click();
   await expect(dialog.getByRole("alert")).toHaveText(
-    "Another Manager saved this draft. Reload it before choosing a location."
+    "Another Manager saved this draft. Reload it before continuing."
   );
   await page.screenshot({
     path: testInfo.outputPath("field-editor-390-conflict.png"),

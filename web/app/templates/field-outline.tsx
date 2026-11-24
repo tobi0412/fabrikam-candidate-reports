@@ -24,14 +24,14 @@ export function FieldOutline({
   disabled,
   open,
   show,
-  correction,
+  selectedLocation,
 }: {
   mapping: NonNullable<Proposal["mapping"]>;
   editable: boolean;
   disabled: boolean;
   open: (edit: FieldEdit) => void;
   show: (field: ReviewField) => void;
-  correction: (id: string) => ReactNode;
+  selectedLocation?: string;
 }) {
   const documentOutline = mapping.document_outline;
 
@@ -134,7 +134,15 @@ export function FieldOutline({
           {fields.map((field) => (
             <div className="outline-field" key={field.field_id}>
               <dt>
-                <span>{field.label}</span>
+                <button
+                  type="button"
+                  className="outline-select"
+                  aria-label={`Show in document: ${field.label}`}
+                  aria-pressed={selectedLocation === "field-" + field.field_id}
+                  onClick={() => show(field)}
+                >
+                  {field.label}
+                </button>
                 {editable && (
                   <span className="outline-tools">
                     <button
@@ -164,21 +172,11 @@ export function FieldOutline({
                   : `From ${sourceName(field.source)}`}
               </dd>
               {field.target_context && (
-                <dd className="word-context">
-                  <button
-                    type="button"
-                    className="show-word-location"
-                    aria-label={`Show in document: ${field.label}`}
-                    onClick={() => show(field)}
-                  >
-                    {field.target_context}
-                  </button>
-                </dd>
+                <dd className="word-context">{field.target_context}</dd>
               )}
               {field.description && field.description !== field.label && (
                 <dd className="outline-description">{field.description}</dd>
               )}
-              {correction(field.field_id)}
             </div>
           ))}
         </dl>

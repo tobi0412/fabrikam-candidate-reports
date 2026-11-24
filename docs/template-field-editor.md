@@ -5,7 +5,7 @@ Give a Manager control over the fields in a mapping draft. Build on the existing
 ## Manager workflow
 
 - **Add field** starts in the section chosen in the Word outline. Select an eligible Word location and enter the field name, what to extract and its source.
-- **Edit field** lets the Manager change those details and choose an eligible location in the field’s section. The field keeps its internal ID.
+- **Edit field** lets the Manager change those details at the field’s saved Word location. The field keeps its internal ID.
 - **Remove field** shows exactly what will appear at that location in the finished report. Preserve authored wording and formatting. Never silently release a required candidate-name or source-bound sample safeguard. Explain how to resolve a blocked removal.
 - Save edits to a revisioned draft and refresh its blockers. To edit a confirmed or active version, create a separate draft from its saved source and mapping. Confirmation and activation stay explicit. Queued jobs keep their version snapshot. Field edits and previews make zero model calls.
 
@@ -15,7 +15,7 @@ Use the supplied `frontend-design` skill. Design for a recruiting Manager compar
 
 The Word mapping is a section outline. Use the **+** beside a section to add a field there, the pencil to edit a field, and **×** to review its removal. Repeat sections show **Repeats for each entry**.
 
-The left pane shows paginated Word pages. Switch between **Original** and **Saved draft** to compare the source with illustrative field values. **Show in document** jumps to the mapped paragraph. In the field editor, selecting a location, editing a field or reviewing a removal updates **Unsaved changes**. Cancel returns to the saved draft. If a draft has blockers, the viewer displays the source layout and previews eligible fields. **Preview sample Word report** downloads the full production DOCX with repeat records.
+The left pane shows paginated Word pages. Switch between **Original** and **Saved draft** to compare the source with illustrative field values. Selecting a mapping row jumps to the mapped paragraph. In the field editor, selecting a location, editing a field or reviewing a removal updates **Unsaved changes**. Cancel returns to the saved draft. If a draft has blockers, the viewer displays the source layout and previews eligible fields. **Preview sample Word report** downloads the full production DOCX with repeat records.
 
 ## Verification
 

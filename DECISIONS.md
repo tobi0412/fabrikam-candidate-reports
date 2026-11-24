@@ -681,3 +681,13 @@ saved job, API response and portal. A failed corrected mapping records the final
 validation reason on the job. The worker logs each rejected proposal by code
 with the existing hashed job identifier. Historical jobs retain the code captured
 at the time. Public errors exclude uploaded content and raw provider responses.
+
+### Manager review of mappings on the Word page
+
+Start review on the Word page at the first unresolved location when one exists. Show the selected field name at its destination, for example `Position: [Role applied for ▾]`. Selecting the label opens the picker and identifies the current choice. At an ambiguous location, retain the selected name with a Needs review note. Show Choose field when there is no current selection.
+
+Choosing a field updates the displayed name immediately and saves and validates the draft. Offer Undo after saving. Restore the saved value and show an inline error if the save fails. A suggested field can remain unused without blocking confirmation or requiring dismissal.
+
+Offer Keep original text when the location contains template wording. Display the preserved words in place with a subtle dotted underline. Selecting those words reopens the picker with Keep original text checked. Generated reports preserve the original wording. The picker omits Leave blank.
+
+- Selecting a Word mapping row reveals its saved location in the preview. Editing keeps that location fixed. New fields and mapping issues retain their location controls.

@@ -484,25 +484,6 @@ export function ProposalReview({
     );
   }
 
-  function inlineEditor(fieldId: string) {
-    const field = locations.fields.get(fieldId)?.field;
-    if (
-      !field ||
-      !reviewable ||
-      issueEditors.has(fieldId) ||
-      !available.has(fieldId)
-    )
-      return null;
-    return (
-      <dd>
-        <details className="field-correction">
-          <summary>Change location for {field.label}</summary>
-          {choiceEditor(fieldId)}
-        </details>
-      </dd>
-    );
-  }
-
   function editButton(field: ReviewField) {
     return (
       <button
@@ -808,7 +789,7 @@ export function ProposalReview({
                 disabled={disabled}
                 open={openField}
                 show={showField}
-                correction={inlineEditor}
+                selectedLocation={viewLocation?.id}
               />
               {review.mapping.protected_regions.length > 0 && (
                 <>

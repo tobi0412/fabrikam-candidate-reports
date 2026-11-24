@@ -1441,16 +1441,36 @@ button[aria-disabled="true"] {
   background: rgb(18 50 51 / 56%);
 }
 
-.field-dialog > h2 {
-  font: 700 1.4rem var(--display);
+.field-dialog-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
   margin-block-end: 0.85rem;
+}
+.field-dialog-heading h2 {
+  overflow-wrap: anywhere;
+  font: 700 1.4rem var(--display);
+  margin: 0;
 }
 
 .field-dialog > .notice {
   margin-block-end: 0.85rem;
 }
 
+.field-dialog[open]:has(.field-edit-form) {
+  display: flex;
+  flex-direction: column;
+}
 .field-edit-form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.field-edit-body {
+  overflow-y: auto;
+  min-height: 0;
+  padding: 0.25rem;
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
   align-items: start;
@@ -1550,7 +1570,7 @@ button[aria-disabled="true"] {
 }
 
 @media (max-width: 560px) {
-  .field-edit-form {
+  .field-edit-body {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -1623,6 +1643,7 @@ button[aria-disabled="true"] {
   margin: 0;
 }
 .outline-field {
+  position: relative;
   padding: 0.4rem 0.35rem 0.5rem;
   border-bottom: 1px solid var(--line);
   overflow-wrap: anywhere;
@@ -1636,7 +1657,27 @@ button[aria-disabled="true"] {
 .outline-field dd {
   margin: 0.12rem 0 0.12rem 0;
 }
+.outline-field:has(.outline-select[aria-pressed="true"]) {
+  background: var(--accent-tint);
+  box-shadow: inset 3px 0 var(--accent);
+}
+button.outline-select {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+.outline-select::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  cursor: pointer;
+}
 .outline-tools {
+  position: relative;
   display: inline-flex;
   margin-left: auto;
   gap: 0.15rem;
@@ -1802,7 +1843,7 @@ button.show-word-location {
 .field-dialog:has(.editor-source) {
   width: min(70rem, calc(100% - 1.5rem));
 }
-.field-edit-form:has(.editor-source) {
+.field-edit-body:has(.editor-source) {
   grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
 }
 .editor-source .field-excerpt {
@@ -1813,7 +1854,7 @@ button.show-word-location {
 }
 @media (max-width: 800px) {
   .document-review-layout,
-  .field-edit-form:has(.editor-source),
+  .field-edit-body:has(.editor-source),
   .field-removal-preview {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1822,5 +1863,8 @@ button.show-word-location {
   }
   .document-view .document-sheet-scroll {
     --document-height: min(38vh, 18rem);
+  }
+  .field-edit-inputs {
+    grid-row: 1;
   }
 }
