@@ -9,6 +9,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
+from psycopg import OperationalError
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 from starlette.exceptions import HTTPException
@@ -81,6 +82,15 @@ def create_app(
 
     @application.exception_handler(HTTPException)
     async def http_error(_: Request, error: HTTPException) -> JSONResponse:
+        if error.status_code == 405:
+            return JSONResponse(
+                {
+                    "code": "method_not_allowed",
+                    "message": "This endpoint does not support that HTTP method.",
+                },
+                status_code=405,
+                headers=error.headers,
+            )
         if error.status_code == 404:
             return JSONResponse(not_found().body, status_code=404)
         return JSONResponse(
@@ -96,6 +106,14 @@ def create_app(
     async def uncached(request: Request, call_next: Callable) -> Response:
         try:
             response = await call_next(request)
+        except OperationalError:
+            response = JSONResponse(
+                {
+                    "code": "database_unavailable",
+                    "message": "The portal lost access to its database. Try again shortly.",
+                },
+                status_code=503,
+            )
         except Exception:  # noqa: BLE001
             # Driver and engine diagnostics can include uploaded data.
             response = JSONResponse(

@@ -12,7 +12,12 @@ const errorCode = z.nullable(z.string());
 
 export const issue = z.object({
   file_index: z.int(),
-  code: z.enum(["file_too_large", "invalid_pdf"]),
+  code: z.enum([
+    "file_too_large",
+    "invalid_pdf",
+    "pdf_password_required",
+    "pdf_empty",
+  ]),
 });
 
 export const errorBody = z.object({

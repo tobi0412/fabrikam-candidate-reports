@@ -48,10 +48,6 @@ def invalid() -> ApiError:
     return ApiError(422, "invalid_request", "Check the request fields.")
 
 
-def malformed() -> ApiError:
-    return ApiError(400, "malformed_request", "The request could not be parsed.")
-
-
 def timestamp(value: datetime | None) -> str | None:
     return value.astimezone(UTC).isoformat().replace("+00:00", "Z") if value else None
 
@@ -132,13 +128,15 @@ def unique_object(pairs: list[tuple[str, object]]) -> HttpData:
     result: HttpData = {}
     for key, value in pairs:
         if key in result:
-            raise invalid()
+            raise ApiError(
+                422, "request_duplicate_property", "Send each JSON property only once."
+            )
         result[key] = value
     return result
 
 
 def invalid_constant(_: str) -> object:
-    raise malformed()
+    raise ApiError(400, "request_json_invalid", "Send a valid JSON value.")
 
 
 def require_media(request: Request, expected: bytes) -> dict[bytes, bytes]:
@@ -172,17 +170,42 @@ async def read_json[T: Input](
             parse_constant=invalid_constant,
         )
     except (UnicodeError, ValueError, RecursionError):
-        raise malformed() from None
+        raise ApiError(
+            400, "request_json_invalid", "The request body could not be read as JSON."
+        ) from None
     try:
         return model.model_validate(data)
-    except ValidationError:
-        raise invalid() from None
+    except ValidationError as error:
+        issue = error.errors(
+            include_input=False, include_url=False, include_context=False
+        )[0]
+        location = issue["loc"]
+        field = location[0] if location and location[0] in model.model_fields else None
+        if issue["type"] == "missing" and field:
+            raise ApiError(
+                422, "request_field_missing", f"Supply the required field {field}."
+            ) from None
+        if issue["type"] == "extra_forbidden":
+            raise ApiError(
+                422,
+                "request_extra_property",
+                "The request contains an unexpected property.",
+            ) from None
+        raise ApiError(
+            422,
+            "request_field_invalid",
+            f"Check the value of {field}."
+            if field
+            else "Check the combination of request fields.",
+        ) from None
 
 
 async def require_empty(request: Request) -> None:
     async for chunk in request.stream():
         if chunk:
-            raise invalid()
+            raise ApiError(
+                422, "request_body_unexpected", "Send this request with an empty body."
+            )
 
 
 class UploadParser(MultiPartParser):
@@ -199,7 +222,11 @@ async def read_uploads(
 ) -> AsyncIterator[list["Upload"]]:
     options = require_media(request, b"multipart/form-data")
     if not options.get(b"boundary"):
-        raise malformed()
+        raise ApiError(
+            400,
+            "upload_boundary_missing",
+            "The upload is missing its multipart boundary.",
+        )
     parser = UploadParser(
         request.headers,
         request.stream(),
@@ -209,10 +236,16 @@ async def read_uploads(
     try:
         form = await parser.parse()
     except (MultiPartException, MultipartParseError):
-        raise malformed() from None
+        raise ApiError(
+            400, "upload_multipart_invalid", "The multipart upload could not be parsed."
+        ) from None
     try:
         if not parser.ended:
-            raise malformed()
+            raise ApiError(
+                400,
+                "upload_incomplete",
+                "The upload ended before the file transfer was complete.",
+            )
         parts = form.multi_items()
         field = "files" if batch else "file"
         files = [
@@ -221,7 +254,11 @@ async def read_uploads(
             if name == field and isinstance(value, UploadFile)
         ]
         if not files or len(parts) != len(files) or (not batch and len(files) != 1):
-            raise invalid()
+            raise ApiError(
+                422,
+                "upload_parts_invalid",
+                f"Send the file upload under the {field} field.",
+            )
         yield [await read_file(file, extension) for file in files]
     finally:
         await form.close()

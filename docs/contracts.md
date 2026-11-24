@@ -268,7 +268,7 @@ request from the approved mapping under `fabrikam.docx`.
 `validate_pdf_upload(pdf_bytes: bytes) -> None` belongs to
 `fabrikam.extraction`. It raises `UploadFormatError("invalid_pdf")` for
 bytes that PyMuPDF cannot open and read as a PDF with at least one page,
-including password-locked files. A readable PDF can have empty text.
+with password-locked PDFs reported as `pdf_password_required` and zero pages as `pdf_empty`. A readable PDF can have empty text.
 
 ```python
 class RequestedField(ContractModel):
@@ -624,11 +624,11 @@ addition to the common status rules below.
 - **Transport.** A body labeled JSON uses `application/json`. Multipart
   uses `multipart/form-data` with a boundary. Return
   `415 unsupported_media_type` for a different media type and
-  `400 malformed_request` for invalid JSON syntax or malformed multipart.
-  Return `422 invalid_request` for a parsed body with missing, extra,
-  duplicate singleton, or invalid fields, a nonempty body on an empty
-  route, or unexpected query parameters. A `204` response has an empty
-  body.
+  `400 request_json_invalid` for invalid JSON. Multipart failures distinguish
+  a missing boundary, invalid encoding, and an incomplete upload. Field validation
+  identifies missing, extra, duplicate, and invalid properties. Unexpected query
+  parameters and request bodies on empty routes have separate codes. A `204`
+  response has an empty body.
 - **Order.** Check session and role on protected routes, then origin on
   mutation routes. Check path access before returning a cached result.
   Check the body envelope and key before new writes. A live-key replay
@@ -767,7 +767,7 @@ Batch uploads have one or more file parts named `files` in the
 submitted order.
 A replacement CV and a template upload each have one file part named
 `file`. Reject unexpected names, missing required parts, wrong part
-kinds, and repeated singleton parts as `422 invalid_request`.
+kinds, and repeated singleton parts as `422 upload_parts_invalid`.
 The byte limit applies to each file independently. A single-file
 upload over the limit returns `413 file_too_large`. In a batch the
 oversized file gets an issue entry.
@@ -777,7 +777,7 @@ oversized file gets an issue entry.
 `BatchResult` has `accepted: AcceptedFile[]` and `issues: FileIssue[]`.
 `AcceptedFile` has `file_index: int`, `candidate_id: string`,
 `cv_revision_id: string`, and `job_id: string`. A `FileIssue` has
-`file_index: int` and `code: "file_too_large" | "invalid_pdf"`.
+`file_index: int` and `code: "file_too_large" | "invalid_pdf" | "pdf_password_required" | "pdf_empty"`.
 Use a zero-based index and preserve input order within each array.
 
 When at least one file passes format and size validation, return `201`.
@@ -1325,7 +1325,7 @@ recovery. [Product acceptance cases](../SPEC.md#testing-decisions)
 | Send a mutation with a foreign or missing origin, including a matching request replay.                             | `403 invalid_origin`. The route returns no cached data and performs no write.                                                                                                                                       |
 | Open a Position before template activation.                                                                        | Detail has `active_template_version_id: null`. A well-formed batch returns `409 no_active_template`.                                                                                                                |
 | A second Consultant opens the first Consultant's Position and Candidate and requests a report.                     | Both roles can collaborate. The saved creator is the first Consultant. Manager-only routes return `403 forbidden` to either Consultant.                                                                             |
-| Submit a batch with the wrong field name or zero file parts, or repeat the singleton `file` part on a replacement. | `422 invalid_request`. No key or records are saved. Correct the request with the same key and it succeeds.                                                                                                          |
+| Submit a batch with the wrong field name or zero file parts, or repeat the singleton `file` part on a replacement. | `422 upload_parts_invalid`. No key or records are saved. Correct the request with the same key and it succeeds.                                                                                                     |
 | Open a report route before the first generation finishes.                                                          | An allowed caller gets `404 report_not_available`. An unauthenticated caller gets 401, before looking up the artifact.                                                                                              |
 | Two Managers select against the same proposal revision.                                                            | One gets the updated review. The other gets the new revision in the conflict. Confirmation of the new revision creates one version.                                                                                 |
 | Cancel during analysis.                                                                                            | A late result cannot publish mapping or confirm. Repeating cancel returns 204.                                                                                                                                      |

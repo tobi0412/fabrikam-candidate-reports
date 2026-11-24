@@ -80,7 +80,9 @@ def check_package_bounds(docx_bytes: bytes) -> None:
                     for entry in entries
                 )
             ):
-                raise ValueError
+                raise UploadFormatError("docx_package_unsupported")
+    except UploadFormatError:
+        raise
     except (OSError, ValueError, BadZipFile):
         raise UploadFormatError("invalid_docx") from None
 

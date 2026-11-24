@@ -639,7 +639,9 @@ async def test_transport_and_size_limits(app: PortalTest) -> None:
             files=files,
             headers=key("reusable"),
         )
-        assert wrong.status_code == 422 and wrong.json()["code"] == "invalid_request"
+        assert (
+            wrong.status_code == 422 and wrong.json()["code"] == "upload_parts_invalid"
+        )
 
     truncated = await client.post(
         batch_path,
@@ -650,7 +652,7 @@ async def test_transport_and_size_limits(app: PortalTest) -> None:
         },
     )
     assert (
-        truncated.status_code == 400 and truncated.json()["code"] == "malformed_request"
+        truncated.status_code == 400 and truncated.json()["code"] == "upload_incomplete"
     )
     assert (
         await client.post(
@@ -661,7 +663,7 @@ async def test_transport_and_size_limits(app: PortalTest) -> None:
                 **key("x"),
             },
         )
-    ).json()["code"] == "malformed_request"
+    ).json()["code"] == "request_json_invalid"
     assert (await client.post("/positions", content=b"plain")).status_code == 415
     assert (await client.get("/positions?x=1")).status_code == 422
     assert (

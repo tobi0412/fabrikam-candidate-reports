@@ -39,6 +39,13 @@ async function send(path: string, mutation?: Mutation, signal?: AbortSignal) {
     headers,
     body,
     signal,
+  }).catch((error: unknown) => {
+    if (signal?.aborted) throw error;
+    throw new PortalError(
+      0,
+      "portal_connection_failed",
+      "Your browser could not reach the portal. Check your connection and try again."
+    );
   });
   if (!res.ok) {
     if (res.status === 401 && path !== "/session")
@@ -54,8 +61,8 @@ async function send(path: string, mutation?: Mutation, signal?: AbortSignal) {
         )
       : new PortalError(
           res.status,
-          "internal_error",
-          "The request could not be completed."
+          "portal_error_response_invalid",
+          "The portal returned an unreadable error response."
         );
   }
   return res;

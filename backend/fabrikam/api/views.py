@@ -103,7 +103,7 @@ class AcceptedFile(BaseModel):
 
 class FileIssue(BaseModel):
     file_index: int
-    code: Literal["file_too_large", "invalid_pdf"]
+    code: Literal["file_too_large", "invalid_pdf", "pdf_password_required", "pdf_empty"]
 
 
 class BatchResult(BaseModel):

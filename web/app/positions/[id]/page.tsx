@@ -202,9 +202,15 @@ function BatchUpload({
                   </small>
                   {item.issue && (
                     <span className="file-issue">
-                      {item.issue === "file_too_large"
-                        ? "Exceeds 15 MiB."
-                        : "This PDF could not be read."}
+                      {
+                        {
+                          file_too_large: "Exceeds 15 MiB.",
+                          pdf_password_required:
+                            "Upload a PDF that opens without a password.",
+                          pdf_empty: "The PDF has no pages.",
+                          invalid_pdf: "This PDF could not be read.",
+                        }[item.issue]
+                      }
                     </span>
                   )}
                 </div>

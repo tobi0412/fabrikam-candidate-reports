@@ -75,6 +75,15 @@ def active_version(row: DictRow) -> str:
     return version_id
 
 
+_UPLOAD_MESSAGES = {
+    "invalid_docx": "Word could not read this file. Save it as a .docx document and upload it again.",
+    "docx_package_unsupported": "The Word package exceeds the supported layout limits or contains unsupported archive entries.",
+    "invalid_pdf": "The PDF could not be read. Export a fresh PDF and upload it again.",
+    "pdf_password_required": "Upload a PDF that opens without a password.",
+    "pdf_empty": "The PDF has no pages. Upload the candidate’s CV.",
+}
+
+
 async def validated_upload(
     upload: Upload, validate: Callable[[bytes], None], format_code: str
 ) -> tuple[bytes | None, str | None]:
@@ -83,7 +92,9 @@ async def validated_upload(
     data = await upload.file.read()
     try:
         await run_in_threadpool(validate, data)
-    except UploadFormatError:
+    except UploadFormatError as error:
+        if error.code in _UPLOAD_MESSAGES:
+            return None, error.code
         return None, format_code
     return data, None
 
@@ -95,7 +106,7 @@ async def require_valid_file(
     if issue == "file_too_large":
         raise ApiError(413, issue, "The file exceeds 15 MiB.")
     if issue is not None:
-        raise ApiError(422, issue, "The file could not be read.")
+        raise ApiError(422, issue, _UPLOAD_MESSAGES[issue])
     assert data is not None
     return data
 

@@ -555,7 +555,7 @@ def test_pdf_upload_accepts_images_but_rejects_password_lock() -> None:
             owner_pw="synthetic-owner",
             user_pw="synthetic-user",
         )
-    with pytest.raises(UploadFormatError, match="^invalid_pdf$"):
+    with pytest.raises(UploadFormatError, match="^pdf_password_required$"):
         validate_pdf_upload(destination.getvalue())
 
 

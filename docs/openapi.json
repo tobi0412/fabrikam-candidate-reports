@@ -2314,7 +2314,12 @@
           },
           "code": {
             "type": "string",
-            "enum": ["file_too_large", "invalid_pdf"],
+            "enum": [
+              "file_too_large",
+              "invalid_pdf",
+              "pdf_password_required",
+              "pdf_empty"
+            ],
             "title": "Code"
           }
         },
