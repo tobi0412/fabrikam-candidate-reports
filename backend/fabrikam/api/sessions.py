@@ -38,6 +38,29 @@ async def sign_in(
         "SELECT id, username, password_hash, role FROM accounts WHERE username = %s",
         (credentials.username,),
     )
+    # Unknown usernames share a bucket so arbitrary input cannot grow this table.
+    bucket = account["id"] if account else "unknown"
+    attempt = await fetch(
+        connection,
+        """
+        INSERT INTO login_attempts VALUES (%s, now(), 1)
+        ON CONFLICT (bucket) DO UPDATE SET
+            attempts = CASE WHEN login_attempts.started_at <= now() - interval '5 minutes'
+                            THEN 1 ELSE login_attempts.attempts + 1 END,
+            started_at = CASE WHEN login_attempts.started_at <= now() - interval '5 minutes'
+                              THEN now() ELSE login_attempts.started_at END
+        WHERE login_attempts.attempts < 10
+           OR login_attempts.started_at <= now() - interval '5 minutes'
+        RETURNING started_at
+        """,
+        (bucket,),
+    )
+    if attempt is None:
+        raise ApiError(
+            429,
+            "login_rate_limited",
+            "Too many sign-in attempts. Try again in five minutes.",
+        )
     try:
         await run_in_threadpool(
             password_hasher.verify,
@@ -56,6 +79,9 @@ async def sign_in(
     token = secrets.token_urlsafe(32)
     async with connection.transaction():
         await write_lock(connection)
+        await connection.execute(
+            "DELETE FROM login_attempts WHERE bucket = %s", (bucket,)
+        )
         if previous := request.cookies.get(COOKIE):
             await connection.execute(
                 "DELETE FROM sessions WHERE token_hash = %s", (token_hash(previous),)

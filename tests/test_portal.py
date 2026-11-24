@@ -408,9 +408,20 @@ async def test_migration_preserves_history_and_reselects_eligible_downloads(
 ) -> None:
     client = app.client
     now = app.clock()
-    login = await sign_in(client, "manager")
-    account = login.json()["account_id"]
-    pos = (await position(client))["position_id"]
+    pos = new_id()
+    async with connect(app.url) as connection:
+        manager = await fetch(
+            connection, "SELECT id FROM accounts WHERE username = 'manager'"
+        )
+        assert manager is not None
+        account = manager["id"]
+        await connection.execute(
+            """
+            INSERT INTO positions (id, job_title, hiring_company, created_by, created_at)
+            VALUES (%s, 'Platform Lead', 'Example Hiring', %s, %s)
+            """,
+            (pos, account, now),
+        )
     cv, letter = pdf_bytes(), pdf_bytes("letter")
     docx = template_bytes()
     parts = [file_part("files", "cv.pdf", cv)]
@@ -543,6 +554,8 @@ async def test_migration_preserves_history_and_reselects_eligible_downloads(
 
     await migrate(app.url)
     await migrate(app.url)
+    login = await sign_in(client, "manager")
+    assert login.json()["account_id"] == account
     existing = await status(client, "with-cv")
     assert existing["latest_attempt"]["state"] == "failed"
     assert existing["latest_attempt"]["error_code"] == "not_a_cv"
@@ -1947,3 +1960,21 @@ async def test_manager_sees_specific_mapping_failure_and_can_retry(
     ).status_code == 202
     await app.work()
     assert (await app.client.get(path)).json()["review_state"] == "reviewable"
+
+
+async def test_sign_in_limits_repeated_failures_per_account(app: PortalTest) -> None:
+    for _ in range(10):
+        response = await app.client.post(
+            "/session", json={"username": "manager", "password": "incorrect"}
+        )
+        assert response.status_code == 401
+    blocked = await app.client.post(
+        "/session", json={"username": "manager", "password": USER_PASSWORD}
+    )
+    assert blocked.status_code == 429
+    await sign_in(app.client, "consultant")
+    async with connect(app.url) as connection:
+        await connection.execute(
+            "UPDATE login_attempts SET started_at = now() - interval '5 minutes'"
+        )
+    await sign_in(app.client, "manager")

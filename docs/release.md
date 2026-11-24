@@ -2,6 +2,14 @@
 
 Build from an integrated commit that contains the portal, worker, model adapter, document engine, and migrations. Use synthetic Word and PDF fixtures for smoke tests. Keep local reference materials, CVs, reports, database dumps, and credentials outside the build context and release record.
 
+## Hosted evaluation
+
+The live demo uses the portal’s username and password form. Use the hosted redeploy
+instructions on the infrastructure branch to preserve this configuration.
+[Hosted deployment runbook](https://github.com/tobi0412/fabrikam-candidate-reports/blob/chore/azure-infra/docs/release.md#redeploy-the-hosted-evaluation)
+
+The Azure deployment commands in this branch describe the optional Entra configuration.
+
 ## Build the images
 
 Install Docker with BuildKit and Compose. Run the build from the repository root. The commands use a temporary checkout of the committed release files, so local environment files and untracked inputs stay outside the context. The backend image serves FastAPI by default. Use the same image for migrations, account setup, and the worker.
@@ -68,7 +76,7 @@ export BACKEND_IMAGE="$ACR_LOGIN_SERVER/fabrikam/backend@$backend_digest"
 export WEB_IMAGE="$ACR_LOGIN_SERVER/fabrikam/web@$web_digest"
 ```
 
-### Configure hosted sign-in
+### Configure optional Microsoft Entra sign-in
 
 Use a dedicated single-tenant Web app registration for the portal in the deployment
 subscription's tenant. The CLI deployment identity and the registry pull identity
@@ -193,7 +201,7 @@ Check the current outbound IPs again after the rollout. Add any new addresses an
 
 ### Verify the hosted release
 
-1. Open the portal over HTTPS. Confirm the gateway redirects a signed-out browser to Microsoft. Sign in with a Manager and a Consultant in separate browser sessions. Confirm each role via `GET /api/v1/session`, and verify that Sign out ends the gateway session. An unassigned user must be denied.
+1. Open the portal over HTTPS. For the hosted demo, confirm the portal displays its username and password form. In Entra mode, verify the Microsoft redirect. Sign in with a Manager and a Consultant in separate browser sessions. Confirm each role via `GET /api/v1/session`, and verify that signing out ends the session and protected API routes return HTTP 401.
 2. Verify that a Consultant gets HTTP 403 from `GET /api/v1/templates`. Verify that a request to change state with a mismatched `Origin` gets HTTP 403.
 3. As the Manager, upload a synthetic Word template, review the proposal, confirm the mapping, and activate the version.
 4. As the Consultant, create a synthetic Position, upload a synthetic PDF, and wait for the job to succeed. Download the Word report. Open it and check the synthetic candidate values, assignment title, and saved formatting.

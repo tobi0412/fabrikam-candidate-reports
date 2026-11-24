@@ -33,8 +33,10 @@ active layout. [Generation acceptance cases](SPEC.md#active-template-at-generati
 
 **Client answer.** Account creation and sign-in are delegated to the delivery.
 
-**Decision and rationale.** Assign named users Consultant or Manager app roles in a dedicated single-tenant
-Entra registration for Azure. Local development retains the password account command.
+**Decision and rationale.** Use the portal’s username and password form for the hosted demo.
+Participants can try either role without a Microsoft account or a directory invitation.
+Reuse the four example usernames and assign each a unique hosted password. Keep the
+hosted credentials outside Git.
 
 ### Q11 · Position access
 
@@ -142,28 +144,24 @@ Use PostgreSQL for application records, sessions, generation jobs, and PDF and W
 
 An upload and its queued work can be committed together. Keeping files in PostgreSQL simplifies the prototype’s storage setup and increases database and backup size as volume grows. The local placeholder is in `.env.example`. The actual connection string belongs in the developer’s `.env` or hosted server configuration.
 
-### Q9 · Hosted Entra sign-in and local password sessions
+### Q9 · Demo sessions
 
 **Decision**
 
-Container Apps authenticates hosted users. FastAPI authorizes the current
-platform principal on every protected route and requires a recognized app role.
-Manager includes Consultant access. Tenant and user object IDs provide stable
-attribution across display-name changes. Entra accounts have no local password.
-Local development uses Argon2id and revocable PostgreSQL sessions. Both modes
-enforce the same role and origin checks.
+The demo and local development use Argon2id password hashes and revocable PostgreSQL sessions.
+FastAPI checks the session and role on every protected route. Manager access includes Consultant permissions.
 
 **Consequence**
 
-Hosted login and logout use the platform endpoints. Assignment changes become
-visible when Entra issues updated claims. The API accepts hosted claims only
-behind the authenticated ingress and loopback proxy.
+Signing out revokes the session. Sessions expire after 24 hours, and hosted cookies require HTTPS.
+The demo limits each account to ten login attempts per five-minute window. A successful login clears
+the counter. Unknown usernames share a counter.
 
 ### Q10 · Azure deployment and operating cost
 
 **Decision**
 
-Deploy the web/API and the background worker as separate Azure Container Apps on the Consumption workload profile. Give the web/API public HTTPS ingress and enable Container Apps authentication with Entra. Disable ingress for the worker. Use a PostgreSQL advisory lock so only one worker processes the shared model queue. Use Azure Database for PostgreSQL Flexible Server with firewall rules scoped to the Container Apps outbound IPs and TLS via `sslmode=require`.
+Deploy the web/API and the background worker as separate Azure Container Apps on the Consumption workload profile. Give the web/API public HTTPS ingress and use the portal’s password form for the hosted evaluation. Disable ingress for the worker. Use a PostgreSQL advisory lock so only one worker processes the shared model queue. Use Azure Database for PostgreSQL Flexible Server with firewall rules scoped to the Container Apps outbound IPs and TLS via `sslmode=require`.
 
 **Consequence**
 
