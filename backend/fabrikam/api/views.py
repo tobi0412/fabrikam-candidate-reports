@@ -319,9 +319,11 @@ def proposal_view(row: DictRow) -> HttpData:
     issues: list[HttpData] = []
     if row["review"] is not None:
         for issue in row["review"]["issues"]:
+            if issue["severity"] != "blocking":
+                continue
             choices = (
                 eligible_choices.get(issue["field_id"], [])
-                if issue["severity"] == "blocking" and editable_targets is not None
+                if editable_targets is not None
                 else issue["choices"]
             )
             issues.append(

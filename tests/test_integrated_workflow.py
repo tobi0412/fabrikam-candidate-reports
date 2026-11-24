@@ -393,7 +393,7 @@ async def test_revised_template_download_traces_to_revision(database: str) -> No
             )
         assert rendered_reports[0] == rendered_reports[1]
         lines = [line.strip() for line in rendered_reports[0].splitlines()]
-        assert "Membership:" in lines and all("Location:" not in line for line in lines)
+        assert not any(line.startswith(("Membership:", "Location:")) for line in lines)
 
 
 async def test_legacy_x_column_recovers_in_new_draft_with_version_snapshots(

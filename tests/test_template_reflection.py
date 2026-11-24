@@ -3,11 +3,25 @@ from io import BytesIO
 
 import pytest
 from docx import Document
+from fabrikam.contracts.extraction import (
+    ExtractionResult,
+    ResultItem,
+    SupportedValue,
+    TextEvidence,
+)
 from fabrikam.contracts.model import ModelRequest, ModelResponse
-from fabrikam.contracts.word import MappingValidationError, PositionSource, TextTarget
+from fabrikam.contracts.render import PositionValues
+from fabrikam.contracts.word import (
+    MappingReview,
+    MappingValidationError,
+    PositionKey,
+    PositionSource,
+    TextTarget,
+)
 from fabrikam.docx import (
     analyze_template,
     editable_targets,
+    render_report,
     select_mapping_target,
     validate_approved_mapping,
 )
@@ -32,9 +46,11 @@ class Reflector:
         *omissions: str,
         resolve: bool = False,
         span: tuple[int, int] | None = None,
+        position: PositionKey | None = "hiring_company",
     ) -> None:
         self.omissions = iter(omissions)
         self.span = span
+        self.position = position
         self.resolve = resolve
         self.calls: list[str] = []
 
@@ -69,10 +85,120 @@ class Reflector:
                     "end": end,
                     "label": omission,
                     "description": "Hiring company",
-                    "position": "hiring_company",
+                    "position": self.position,
                 }
             )
         return ModelResponse(output_json=json.dumps({"omissions": omissions}))
+
+
+@pytest.mark.parametrize("tools", [None, "Python"])
+async def test_model_notes_do_not_appear_in_any_report_section(
+    tools: str | None,
+) -> None:
+    education_note = "Consult the CV for any education relevant to the role."
+    skills_note = "(Only report tools the candidate has used.)"
+    comments_note = "Add your recommendation before sharing."
+    source = _source(
+        "Education",
+        "[DEGREE]",
+        education_note,
+        "[INSTITUTION]",
+        "Technical Skills",
+        f"Skills summary: [TOOLS] {skills_note}",
+        "Comments",
+        comments_note,
+    )
+
+    class Model:
+        async def execute(self, request: ModelRequest) -> ModelResponse:
+            records = json.loads(request.input_text)
+            if "fields" in request.response_schema["properties"]:
+                ids = {slot["marker"]: slot["id"] for slot in records["slots"]}
+                return ModelResponse(
+                    output_json=json.dumps(
+                        {
+                            "fields": {
+                                ids[marker]: {"label": label, "description": label}
+                                for marker, label in {
+                                    "[DEGREE]": "Degree",
+                                    "[INSTITUTION]": "Institution",
+                                    "[TOOLS]": "Tools",
+                                }.items()
+                            },
+                            "groups": [
+                                {
+                                    "label": "Qualifications",
+                                    "first_slot": ids["[DEGREE]"],
+                                    "last_slot": ids["[INSTITUTION]"],
+                                }
+                            ],
+                        }
+                    )
+                )
+            assert all(record["text"] != comments_note for record in records)
+            return ModelResponse(
+                output_json=json.dumps(
+                    {
+                        "omissions": [
+                            {
+                                "kind": "guidance",
+                                "paragraph": record["id"],
+                                "start": start,
+                                "end": len(record["text"]),
+                            }
+                            for record in records
+                            for note in (education_note, " " + skills_note)
+                            if (start := record["text"].find(note)) >= 0
+                        ]
+                    }
+                )
+            )
+
+    review = await analyze_template(source, executor=Model())
+    mapping = MappingReview.model_validate_json(review.model_dump_json()).mapping
+
+    def supported(value: str) -> SupportedValue:
+        return SupportedValue(
+            value=value, evidence=(TextEvidence(kind="text", page=1, quote=value),)
+        )
+
+    groups = {
+        "qualifications": tuple(
+            ResultItem(
+                fields={"degree": supported(degree), "institution": supported(school)},
+                groups={},
+            )
+            for degree, school in (
+                ("BSc", "Example College"),
+                ("MSc", "Example University"),
+            )
+        )
+    }
+    output = render_report(
+        source,
+        mapping,
+        PositionValues(job_title="Engineer", hiring_company="Example Company"),
+        ExtractionResult(
+            is_cv=True,
+            root=ResultItem(
+                fields={"tools": supported(tools)} if tools else {}, groups=groups
+            ),
+        ),
+    )
+    assert [
+        p.text.rstrip() for p in Document(BytesIO(output.docx_bytes)).paragraphs
+    ] == [
+        "For the position of Engineer",
+        "Education",
+        "BSc",
+        "Example College",
+        "MSc",
+        "Example University",
+        "Technical Skills",
+        *([f"Skills summary: {tools}"] if tools else []),
+        "Comments",
+        comments_note,
+    ]
 
 
 async def test_reflection_approves_clean_mapping() -> None:
@@ -82,6 +208,33 @@ async def test_reflection_approves_clean_mapping() -> None:
     assert model.calls == ["reflect"]
     assert not any(issue.severity == "blocking" for issue in review.issues)
     validate_approved_mapping(source, review.mapping)
+
+
+async def test_optional_free_text_slot_renders_only_evidence_backed_details() -> None:
+    prompt = "Free text, including reporting line, achievements, etc."
+    source = _source("Professional Experience", prompt, "Comments", "Add review.")
+    model = Reflector(prompt, resolve=True, position=None)
+    mapping = (await analyze_template(source, executor=model)).mapping
+    field = next(field for field in mapping.fields if field.label == prompt)
+    assert field.removable_block is not None
+    details = "Led a team of four."
+    fact = SupportedValue(
+        value=details, evidence=(TextEvidence(kind="text", page=1, quote=details),)
+    )
+    for fields, expected in (({}, []), ({field.id: fact}, [details])):
+        output = render_report(
+            source,
+            mapping,
+            PositionValues(job_title="Engineer", hiring_company="Example Company"),
+            ExtractionResult(is_cv=True, root=ResultItem(fields=fields, groups={})),
+        )
+        assert [p.text for p in Document(BytesIO(output.docx_bytes)).paragraphs] == [
+            "For the position of Engineer",
+            "Professional Experience",
+            *expected,
+            "Comments",
+            "Add review.",
+        ]
 
 
 async def test_reflection_sends_unrecognized_word_value_to_manager() -> None:

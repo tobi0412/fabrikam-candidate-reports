@@ -605,6 +605,14 @@ async def test_manager_can_choose_an_insertion_target_in_an_empty_cell() -> None
     assert right.text == "Alex Example"
     assert right.paragraphs[0].runs[0].italic
 
+    missing = render_report(
+        source,
+        selected.mapping,
+        PositionValues(job_title="Platform Lead", hiring_company="Example Hiring"),
+        ExtractionResult(is_cv=True, root=ResultItem(fields={}, groups={})),
+    )
+    assert not Document(BytesIO(missing.docx_bytes)).tables[0].rows
+
 
 async def test_nested_role_inside_single_table_row_uses_cell_paragraphs() -> None:
     doc = Document()
@@ -688,7 +696,7 @@ async def test_comments_protects_nested_table_until_the_next_section() -> None:
     )
     result = Document(BytesIO(rendered.docx_bytes))
     assert result.tables[0]._tbl.xml == doc.tables[0]._tbl.xml
-    assert result.paragraphs[3]._p.xml == doc.paragraphs[3]._p.xml
+    assert result.paragraphs[2]._p.xml == doc.paragraphs[3]._p.xml
     assert result.paragraphs[-2].text == "For internal review only."
     assert result.paragraphs[-1].text == "Assignment: Platform Lead"
 
@@ -1163,13 +1171,18 @@ async def test_mixed_template_reviews_standalone_candidate_and_blank_tab(
     assert output.candidate_name == ("Alex Example" if fields else None)
     reopened = Document(BytesIO(output.docx_bytes))
     assert reopened.paragraphs[0]._p.xml == doc.paragraphs[0]._p.xml
-    assert reopened.paragraphs[1].text == ("Alex Example" if fields else "")
+    if not fields:
+        assert [p.text for p in reopened.paragraphs] == [
+            "Candidate",
+            "Assignment: Platform Lead",
+            notice.text,
+        ]
+        return
+    assert reopened.paragraphs[1].text == "Alex Example"
     assert reopened.paragraphs[1].runs[0].bold
     assert reopened.paragraphs[2].text == "Assignment: Platform Lead"
     membership = reopened.paragraphs[3]
-    assert membership.text == (
-        "Membership\tExample Guild" if fields else "Membership\t"
-    )
+    assert membership.text == "Membership\tExample Guild"
     assert membership.runs[1].italic
     assert membership.paragraph_format.tab_stops[0].position == 1143000
     assert reopened.paragraphs[4]._p.xml == notice._p.xml

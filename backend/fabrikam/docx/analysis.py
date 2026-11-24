@@ -49,8 +49,10 @@ slot with no replaceable text. Include all plausible matches for an ambiguous fi
 Omit source for CV fields. Omit empty nested groups. Do not invent fields.
 Map job title and hiring company to Position values. Use CV sources for Candidate facts.
 A field is a distinct fillable value. Headings, labels, bullets, separators, and prompts
-are not fields. Treat Education and Professional Experience as lists when the Word
-layout describes individual credentials or jobs, even if it shows only one example.
+are not fields unless a prompt occupies a value that should be filled. Internal
+drafting instructions are not fixed report wording. Treat Education and
+Professional Experience as lists when the Word layout describes individual
+credentials or jobs, even if it shows only one example.
 Map one complete prototype per distinct repeat structure. Keep the section heading
 outside the prototype. Nest roles only when they have their own Word block inside
 an employer entry. Give fields short descriptions.
@@ -68,8 +70,8 @@ roles inside the employer item when shown by the template. A repeat block indexe
 adjacent full paragraph or row elements under one container. Block spans use container
 IDs and half-open child indexes. The table's first row
 index includes preceding table properties and grid elements. A removable_block is one
-complete labeled paragraph or row that contains only that field and its label and no
-protected content. Otherwise omit removable_block. Combine adjacent protected
+complete paragraph or row with only that field, its optional label and no protected
+content. Otherwise omit removable_block. Combine adjacent protected
 paragraphs into a block where possible. Output compact JSON without indentation."""
     + REPORT_DATE_GUIDANCE
 )

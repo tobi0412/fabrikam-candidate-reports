@@ -50,9 +50,16 @@ class ToolProgress(ContractModel):
     finished: bool = False
 
 
-class QuoteField(ContractModel):
+class QuoteLocation(ContractModel):
     excerpt: int
     quote: Annotated[str, Limit(min_length=1, max_length=600)]
+
+
+class QuoteGuidance(QuoteLocation):
+    kind: Literal["guidance"]
+
+
+class QuoteField(QuoteLocation):
     label: FieldText
     description: FieldText
     source: Literal["cv"] | PositionKey
@@ -60,7 +67,9 @@ class QuoteField(ContractModel):
 
 
 class AddFields(ContractModel):
-    fields: Annotated[tuple[QuoteField, ...], Limit(min_length=1, max_length=6)]
+    fields: Annotated[
+        tuple[QuoteField | QuoteGuidance, ...], Limit(min_length=1, max_length=6)
+    ]
 
 
 _EMPTY: dict[str, JsonValue] = {
@@ -110,7 +119,9 @@ Review the displayed source for missed editable values. Use add_fields for genui
 candidate or assignment data. Use report_date only for the report's own date. Copy the exact words from one excerpt, including their
 case and punctuation. Exclude labels; for "Client: Acme", quote "Acme". Skip text
 already mapped. Leave authored section headings, report titles, confidentiality text,
-Fabrikam branding, and instructions fixed. Example employer, role and year values
+Fabrikam branding, and instructions for the reader fixed. For an internal drafting note,
+use add_fields with kind "guidance", excerpt, and the exact quote to clear. Map a
+standalone prompt asking for duties or achievements as a CV field in its role. Example employer, role and year values
 inside a repeat are editable when their placement shows that they are placeholders.
 Use draft_status only to page beyond the blockers already shown. A rejected call
 must change its arguments or use another tool. Advance through the pages.
@@ -214,6 +225,8 @@ def _source_page(
         for region in (
             *[p.region for p in check.protected_regions],
             *check.mapping.cleared_markers,
+            *check.mapping.report_guidance,
+            *check.mapping.omitted_examples,
         ):
             if _intersects(region, whole):
                 if isinstance(region, BlockTarget):
@@ -246,7 +259,7 @@ def _add_field(
     package: Package,
     review: MappingReview,
     page: list[Excerpt],
-    request: QuoteField,
+    request: QuoteField | QuoteGuidance,
 ) -> tuple[MappingReview, dict[str, JsonValue]]:
     def reject(code: str) -> tuple[MappingReview, dict[str, JsonValue]]:
         return review, {"ok": False, "error": code}
@@ -275,6 +288,20 @@ def _add_field(
     ):
         return reject("paragraph_has_mapped_insertion")
     mapping = review.mapping
+    if isinstance(request, QuoteGuidance):
+        if item.heading_slots is not None or any(
+            _intersects(target, other)
+            for field, _ in check.fields.values()
+            for other in (field.target, field.required_target)
+            if other is not None
+        ):
+            return reject("selection_conflicts_with_draft")
+        updated = mapping.model_copy(
+            update={"report_guidance": (*mapping.report_guidance, target)}
+        )
+        if issues := MappingCheck(package, updated).structure_issues():
+            return reject(issues[0].code)
+        return review.model_copy(update={"mapping": updated}), {"ok": True}
     owner = target_owner(mapping.groups, target)
     if owner is not None and request.source != "cv":
         return reject("position_values_belong_outside_repeats")

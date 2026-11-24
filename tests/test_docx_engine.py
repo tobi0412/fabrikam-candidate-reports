@@ -23,6 +23,8 @@ from fabrikam.contracts.word import (
     InvalidMappingChoice,
     MappingValidationError,
     PositionSource,
+    ProtectedRegion,
+    TextTarget,
 )
 from fabrikam.docx import (
     analyze_template,
@@ -114,7 +116,7 @@ async def test_v2_formats_split_runs_and_protects_comments() -> None:
     mapping = review.mapping
     assert len(executor.requests) == 1
     assert not executor.requests[0].images
-    assert {issue.code for issue in review.issues} == {"no_removable_block"}
+    assert review.issues == ()
 
     request = build_extraction_request("template-v2", mapping)
     assert request.template_version_id == "template-v2"
@@ -183,10 +185,33 @@ async def test_missing_values_follow_the_same_mapping_across_positions() -> None
         rendered = render_report(source, mapping, position, result)
         output = Document(BytesIO(rendered.docx_bytes))
         lines = [paragraph.text for paragraph in output.paragraphs]
-        assert "Membership: " in lines
+        assert not any(line.startswith("Membership:") for line in lines)
         assert not any(line.startswith("Location:") for line in lines)
         assert f"Assignment: {position.job_title}" in lines
         assert output.paragraphs[-1]._p.xml == original.paragraphs[-1]._p.xml
+
+
+async def test_missing_field_preserves_protected_text_on_its_line() -> None:
+    source = template_bytes("v2")
+    mapping = (await analyze_template(source, executor=StubExecutor())).mapping
+    membership = next(f for f in mapping.fields if f.id == "professional_membership")
+    assert isinstance(membership.target, TextTarget)
+    label = membership.target.model_copy(
+        update={"start": 0, "end": membership.target.start}
+    )
+    mapping = mapping.model_copy(
+        update={
+            "protected_regions": (
+                *mapping.protected_regions,
+                ProtectedRegion(kind="fixed_text", region=label),
+            ),
+        }
+    )
+    result = _result()
+    result.root.fields.pop(membership.id)
+    rendered = render_report(source, mapping, POSITION, result)
+    output = Document(BytesIO(rendered.docx_bytes))
+    assert "Membership: " in [p.text for p in output.paragraphs]
 
 
 @pytest.mark.parametrize("variant", ["v1", "v1-table"])
@@ -263,10 +288,10 @@ async def test_partial_report_drops_the_empty_career_prototype(
     lines = [p.text for p in output.paragraphs]
     assert "Assignment: Platform Lead" in lines
     assert "Confidential for Example Hiring." in lines
-    assert "Candidate: " in lines
+    assert not any(line.startswith("Candidate:") for line in lines)
     assert not any(line.startswith(("Employer", "Role", "Location")) for line in lines)
     if variant == "v2":
-        assert "Membership: " in lines
+        assert not any(line.startswith("Membership:") for line in lines)
     else:
         assert not output.tables[0].rows
 
@@ -563,8 +588,13 @@ async def test_nested_missing_value_removes_only_the_mapped_line() -> None:
     result.root.groups["employment"][0].groups["roles"][0].fields["level"] = _value(
         "Senior"
     )
+    employment = result.root.groups["employment"][0]
+    employment.groups["roles"] += (
+        ResultItem(fields={"level": _value("Junior")}, groups={}),
+    )
     rendered = render_report(source, mapping, POSITION, result)
     rows = Document(BytesIO(rendered.docx_bytes)).tables[0].rows
+    assert [p.text for p in rows[3].cells[1].paragraphs] == ["Level: Junior"]
     assert rows[1].cells[1].paragraphs[-1].text == "Level: Senior"
     assert [p.text for p in rows[2].cells[1].paragraphs] == [
         "Lead Engineer — Mar 2023–Present",

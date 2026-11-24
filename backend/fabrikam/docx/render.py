@@ -37,14 +37,24 @@ from fabrikam.contracts.word import (
     TextTarget,
 )
 
-from .mapping import _fields, check_approved, target_owner
+from .mapping import (
+    MappingCheck,
+    _contains,
+    _fields,
+    _intersects,
+    check_approved,
+    target_owner,
+)
 from .package import (
     XML_SPACE,
     Element,
+    LocatorError,
     Package,
+    Paragraph,
     W,
     children,
     insertion_run,
+    plain_text_line,
     text_slices,
 )
 
@@ -189,15 +199,17 @@ class Renderer:
         node: Callable[[Element], Element],
         group_id: str | None = None,
     ) -> None:
+        clear_targets = self.clear_targets.get(group_id, ())
         edits: list[tuple[FieldTarget, Element, str]] = [
             (
                 target,
                 node(self.paragraphs[target.paragraph.part, target.paragraph.children]),
                 "",
             )
-            for target in self.cleared_markers.get(group_id, ())
+            for target in clear_targets
         ]
         self.changed_parts.update(target.paragraph.part for target, _, _ in edits)
+        missing: set[str] = set()
         for field in fields:
             target = field.target
             if target is None:
@@ -218,14 +230,8 @@ class Renderer:
                 else field.id
             ):
                 value = extracted.value
-            elif field.removable_block is not None:
-                _remove(
-                    tuple(
-                        node(element) for element in self._block(field.removable_block)
-                    )
-                )
-                continue
             else:
+                missing.add(field.id)
                 value = ""
             edits.append(
                 (
@@ -247,6 +253,24 @@ class Renderer:
                 _insert(paragraph, target, value)
             else:
                 _replace(paragraph, target, value)
+
+        for original, field_ids in self.optional_lines.get(group_id, {}).items():
+            if field_ids <= missing:
+                element = node(original)
+                if element.getparent() is not None:
+                    _remove((element,))
+
+        for original in {
+            self.paragraphs[target.paragraph.part, target.paragraph.children]
+            for target in clear_targets
+        }:
+            paragraph = node(original)
+            if (
+                paragraph.getparent() is not None
+                and plain_text_line(paragraph)
+                and not any(text.strip() for text in paragraph.itertext(W + "t"))
+            ):
+                _remove((paragraph,))
 
         for group in groups:
             prototype = self._block(group.block)
@@ -270,7 +294,40 @@ class Renderer:
                 )
             _remove(existing)
 
-    def prepare(self, mapping: TemplateMapping) -> None:
+    def _optional_table_row(
+        self,
+        paragraph: Paragraph,
+        owner: RepeatGroup | None,
+        check: MappingCheck,
+    ) -> Element | None:
+        cell = paragraph.element.getparent()
+        if cell.tag != W + "tc" or cell.getparent().tag != W + "tr":
+            return None
+        row = cell.getparent()
+        if row.getparent().tag != W + "tbl":
+            return None
+        path = paragraph.path
+        block = BlockTarget(
+            kind="block",
+            container=path.model_copy(update={"children": path.children[:-3]}),
+            start=path.children[-3],
+            end=path.children[-3] + 1,
+        )
+        if owner and not _contains(owner.block, block):
+            return None
+        groups = owner.groups if owner else check.mapping.groups
+        if any(_intersects(group.block, block) for group in groups) or any(
+            _intersects(region.region, block) for region in check.protected_regions
+        ):
+            return None
+        try:
+            self.package.block(block)
+        except LocatorError:
+            return None
+        return row
+
+    def prepare(self, check: MappingCheck) -> None:
+        mapping = check.mapping
         self.paragraph_ids = _unused_ids(
             {
                 int(value, 16)
@@ -294,25 +351,81 @@ class Renderer:
         self.blocks: dict[
             tuple[str, tuple[int, ...], int, int], tuple[Element, ...]
         ] = {}
-        self.cleared_markers: dict[str | None, list[TextTarget]] = {}
-        for target in mapping.cleared_markers:
-            owner = target_owner(mapping.groups, target)
-            self.cleared_markers.setdefault(owner, []).append(target)
+        self.clear_targets: dict[str | None, list[TextTarget]] = {}
+        for target in (*mapping.cleared_markers, *mapping.report_guidance):
+            owner_id = target_owner(mapping.groups, target)
+            self.clear_targets.setdefault(owner_id, []).append(target)
 
         def remember(block: BlockTarget) -> None:
             self.blocks[
                 block.container.part, block.container.children, block.start, block.end
             ] = self.package.block(block)
 
-        def visit(fields: tuple[Field, ...], groups: tuple[RepeatGroup, ...]) -> None:
-            for field in fields:
-                if field.removable_block is not None:
-                    remember(field.removable_block)
+        self.optional_lines: dict[str | None, dict[Element, set[str]]] = {}
+        table_rows: dict[Element, str | None] = {}
+        for field, owner in check.fields.values():
+            target = field.target
+            assert target is not None  # check_approved resolved every target.
+            paragraph = self.package.paragraphs[
+                target.paragraph.part, target.paragraph.children
+            ]
+            lines = self.optional_lines.setdefault(owner.id if owner else None, {})
+            row = self._optional_table_row(paragraph, owner, check)
+            if row is not None:
+                table_rows[row] = owner.id if owner else None
+            if field.removable_block is not None:
+                (element,) = self.package.block(field.removable_block)
+                lines.setdefault(element, set()).add(field.id)
+            else:
+                whole_heading = (
+                    isinstance(target, TextTarget)
+                    and target.start == 0
+                    and target.end == len(paragraph.text)
+                )
+                if plain_text_line(
+                    paragraph.element, allow_heading=whole_heading
+                ) and not any(
+                    _intersects(region.region, paragraph.block)
+                    for region in check.protected_regions
+                ):
+                    lines.setdefault(paragraph.element, set()).add(field.id)
+
+        # A simple form row can have one label cell followed by its value cell.
+        # For other rows, every cell must itself be an optional field line.
+        for row, owner_id in table_rows.items():
+            lines = self.optional_lines[owner_id]
+            if any(child.tag not in (W + "trPr", W + "tc") for child in row):
+                continue
+            cells = row.findall(W + "tc")
+            paragraphs = [p for cell in cells for p in cell if p.tag != W + "tcPr"]
+            if any(len(cell.findall(W + "p")) != 1 for cell in cells) or any(
+                p.tag != W + "p" or not plain_text_line(p) for p in paragraphs
+            ):
+                continue
+            if len(paragraphs) == 2 and paragraphs[0] not in lines:
+                label, value = paragraphs
+                label_text = (
+                    "".join(label.itertext(W + "t")).strip().rstrip(":").casefold()
+                )
+                value_fields = (check.fields[id_][0] for id_ in lines.get(value, ()))
+                if any(
+                    field.label.casefold() == label_text
+                    or (
+                        isinstance(field.target, InsertionTarget)
+                        and field.target.anchor == "empty_cell"
+                    )
+                    for field in value_fields
+                ):
+                    paragraphs = [value]
+            if paragraphs and all(p in lines for p in paragraphs):
+                lines[row] = {id_ for p in paragraphs for id_ in lines[p]}
+
+        def visit(groups: tuple[RepeatGroup, ...]) -> None:
             for group in groups:
                 remember(group.block)
-                visit(group.fields, group.groups)
+                visit(group.groups)
 
-        visit(mapping.fields, mapping.groups)
+        visit(mapping.groups)
 
 
 def render_report(
@@ -325,7 +438,7 @@ def render_report(
         raise RenderError("A report requires a verified CV.")
     try:
         package = Package(docx_bytes)
-        check_approved(package, mapping)
+        check = check_approved(package, mapping)
         _check_result(extraction.root, mapping.fields, mapping.groups)
         expected_dates = formatted_report_dates(
             mapped_report_dates(mapping), position.report_date
@@ -341,10 +454,14 @@ def render_report(
             set(),
             mapping.candidate_name_field_id,
         )
-        renderer.prepare(mapping)
+        renderer.prepare(check)
+        examples = tuple(package.block(example) for example in mapping.omitted_examples)
         renderer.apply(
             mapping.fields, mapping.groups, extraction.root, lambda element: element
         )
+        for example, elements in zip(mapping.omitted_examples, examples, strict=True):
+            _remove(elements)
+            renderer.changed_parts.add(example.container.part)
         docx_bytes = package.write(renderer.changed_parts)
     except UploadFormatError:
         raise RenderError(

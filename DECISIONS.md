@@ -110,7 +110,7 @@ The template analysis request assigns short integer IDs to Word paragraphs and b
 
 For templates with recognized placeholders or labeled blanks, the worker resolves Word targets locally and sends slot IDs and short context to the model. In a mixed template, the worker also offers sample values in paragraphs with a colon or tab label and in table cells beside a label. The paragraph immediately after a standalone Candidate, Candidate name, or Full name label can hold a sample name. It requires a unique root CV name target so an approved report replaces or clears the sample identity. The model classifies other samples as fields or fixed wording. An unclassified or unsupported sample blocks approval and points the Manager to the content that needs an explicit placeholder. The worker computes repeat blocks from slot IDs, places fields in their deepest selected group, and protects Comments before approval. Templates with no explicit slots use the inventory path.
 
-An insertion target identifies a blank after a label and trailing tab or a labeled empty table cell. A colon before the trailing tab is optional. The worker validates the anchor against the original Word XML and fills it using the surrounding run formatting. An unavailable CV value leaves the blank in place unless the approved missing-value rule permits line removal. The Manager can select any valid insertion target offered for a field. Existing replacement mappings remain readable.
+An insertion target identifies a blank after a label and trailing tab or a labeled empty table cell. A colon before the trailing tab is optional. The worker validates the anchor against the original Word XML and fills it using the surrounding run formatting. An unavailable CV value follows the same missing-line rule for replacement and insertion targets. A simple label/value table row can be omitted when its mapped values are missing. Preserve rows with other populated fields, protected text or complex Word structures. The Manager can select any valid insertion target offered for a field. Existing replacement mappings remain readable.
 
 ### Q5 · PDF extraction and evidence
 
@@ -530,7 +530,9 @@ Use the existing LangGraph repair attempt and checkpoint. Accept only offered ch
 
 ### Template review and corrections
 
-Show only blockers in the mapping issues panel. For a missing CV value, the report still clears the value and retains the surrounding wording unless the mapping has a validated removable line. Keep one prototype per repeat group in the interactive document and label mapped groups in the outline. Education and Professional Experience can define a repeat with a single authored example. A section that shows only once in the report stays outside the repeat.
+Show only blockers in the mapping issues panel. For a missing CV value, remove its approved removable block or omit the ordinary field paragraph when all its mapped values are absent. Apply this rule per repeated item and to previously approved mappings at render time. Preserve protected wording, structural Word content and other populated fields on shared lines. Strip mapped internal drafting directions before delivering the report. Keep one prototype per repeat group in the interactive document and label mapped groups in the outline. Education and Professional Experience can define a repeat with a single authored example. A section that shows only once in the report stays outside the repeat.
+
+Treat a mapped field without a removable line as a valid placement. Template analysis omits the per-field missing-value notice. The API returns only blockers for saved reviews, including drafts analyzed before this change.
 
 Recognize the paired cover placeholders Candidate Name and For the position of Job Title. Bind the heading to the canonical CV name. Replace only the job title value in the next paragraph using the Position job title. Migrate reviewable drafts whose historical fallback pinned Candidate Name to that whole assignment line when both new targets pass Word validation. Keep the saved Word source and other placements.
 
@@ -564,7 +566,7 @@ Treat Fabrikam as the search firm preparing the report. Its name and branding, i
 
 During template reflection, trim an exclusive end offset exactly one Unicode character beyond the supplied excerpt to the excerpt boundary. The resulting selection must be nonempty and pass the usual Word target checks. Reject larger overruns.
 
-Give the reflection model the Unicode length of each excerpt and worked examples of selecting a value within a record, including when a caption and its value are in different records. Treat authored headings, labels and instructions as fixed wording.
+Give the reflection model the Unicode length of each excerpt and worked examples of selecting a value within a record, including when a caption and its value are in different records. Preserve authored headings, labels, and instructions intended for the report reader.
 
 ### Reflect on Word drafts with native tools
 
@@ -604,6 +606,20 @@ Follow template analysis by checkpointing the repair before dispatch and marking
 
 If the approved template includes report dates, the repair request includes the same date fields, formats and pinned job date as the initial extraction.
 
+### Model-only guidance in Word templates
+
+Template reflection identifies internal drafting and extraction notes by their Word
+text spans in any section. Save those spans in the approved mapping. Use nearby
+guidance to interpret what evidence a field asks for. When an instruction
+occupies a fillable value slot, use the normal field mapping and missing-value rule.
+
+The report renderer clears marked guidance in every rendered copy and removes a
+guidance-only paragraph when its Word structure allows removal. Preserve inline
+labels, supported field values, and protected wording, including the authored
+Comments section. Existing mappings load with no guidance spans. Analyze the
+original Word template again to classify notes before approving a replacement
+version.
+
 ### Employment details from the CV
 
 For each employment record, look across adjacent CV lines for the title, employer,
@@ -616,6 +632,11 @@ Use the earliest unshared, uniquely located evidence for the start of a repeated
 CV record. Determine record order from the source, independently of the order of
 the fields in Word. Evidence claimed by multiple sibling records cannot set their
 boundaries. Continue to enforce each record's bounds when retaining cited values.
+
+During template reflection, treat a free-text prompt for duties, reporting lines
+or achievements as a fillable CV field in the owning role. When that prompt
+occupies an entire plain paragraph, offer removal of the line when its value is
+missing. Keep the existing approval and structural checks for that placement.
 
 Worker failures carry allowlisted public codes from the failing operation to the
 saved job, API response and portal. A failed corrected mapping records the final

@@ -1014,6 +1014,41 @@ async def test_retry_requires_recoverable_failure_and_source(
     assert (await client.get(path)).json() == detail
 
 
+async def test_saved_template_review_omits_warnings(app: PortalTest) -> None:
+    client = app.client
+    await sign_in(client, "manager")
+    proposal_id = await upload_template(
+        client, "legacy-warnings", template_bytes("v2-ambiguous")
+    )
+    await app.work()
+    warnings = [
+        {
+            "code": "no_removable_block",
+            "message": "A missing value will leave the surrounding line in place.",
+            "severity": "warning",
+            "field_id": field_id,
+            "group_id": None,
+            "location": None,
+            "choices": [],
+        }
+        for field_id in ("candidate_name", "location")
+    ]
+    async with connect(app.url) as connection:
+        await connection.execute(
+            """
+            UPDATE template_proposals
+            SET review = jsonb_set(review, '{issues}', %s || (review -> 'issues'))
+            WHERE id = %s
+            """,
+            (Jsonb(warnings), proposal_id),
+        )
+
+    detail = (await client.get(f"/templates/{proposal_id}")).json()
+    assert [issue["code"] for issue in detail["issues"]] == ["ambiguous_target"]
+    assert len(detail["issues"][0]["choices"]) == 2
+    assert (await client.get("/templates")).json()["proposals"] == [detail]
+
+
 async def test_saved_template_choices_and_revision_checked_preview(
     app: PortalTest, monkeypatch: pytest.MonkeyPatch
 ) -> None:

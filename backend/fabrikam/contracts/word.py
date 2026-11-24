@@ -102,6 +102,8 @@ class TemplateMapping(ContractModel):
     protected_regions: tuple[ProtectedRegion, ...]
     candidate_name_field_id: str | None
     cleared_markers: tuple[TextTarget, ...] = ()
+    report_guidance: tuple[TextTarget, ...] = ()
+    omitted_examples: tuple[BlockTarget, ...] = ()
 
 
 class TargetChoice(ContractModel):
