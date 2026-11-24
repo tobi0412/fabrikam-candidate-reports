@@ -4,7 +4,9 @@ import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { message, mutate, read } from "../lib/api";
 import { positionList, positionSummary } from "../lib/contract";
-import { DateLabel, ErrorMessage, Icon, Loading, PortalShell } from "../lib/ui";
+import { PageSkeleton } from "../lib/page-skeleton";
+import { useToast } from "../lib/toast";
+import { DateLabel, ErrorMessage, Icon, Workflow } from "../lib/ui";
 import { useSubmit } from "../lib/use-submit";
 
 const positionFields = [
@@ -16,7 +18,7 @@ const positionFields = [
   },
 ] as const;
 
-function Positions() {
+export default function Positions() {
   const [list, setList] =
     useState<ReturnType<typeof positionList.parse>["positions"]>();
   const [creating, setCreating] = useState(false);
@@ -26,12 +28,12 @@ function Positions() {
   const [search, setSearch] = useState(
     () => new URLSearchParams(window.location.search).get("q") ?? ""
   );
-  const [notice, setNotice] = useState("");
   const [invalid, setInvalid] = useState<string[]>([]);
   const createButton = useRef<HTMLButtonElement>(null);
   const firstField = useRef<HTMLInputElement>(null);
   const returnFocus = useRef(false);
   const submission = useSubmit();
+  const showToast = useToast();
 
   useEffect(() => {
     const controller = new AbortController();
@@ -102,13 +104,18 @@ function Positions() {
           ),
         ]);
         changeSearch("");
-        setNotice("Position created.");
+        showToast(`${saved.job_title} created.`, {
+          label: "Open shortlist",
+          href: `/positions/${saved.position_id}`,
+        });
         closeForm();
       } catch (failure) {
         setSaveError(message(failure));
       }
     });
   }
+
+  if (!list && !loadError) return <PageSkeleton page="positions" />;
 
   const query = search.trim().toLocaleLowerCase();
   const visible = list?.filter(
@@ -125,7 +132,7 @@ function Positions() {
         <div>
           <h1>Positions</h1>
           <p className="muted">
-            Open a shortlist to upload CVs and download Word reports.
+            Manage shortlists and candidate reports by position.
           </p>
         </div>
         <button
@@ -136,26 +143,37 @@ function Positions() {
           aria-controls={creating ? "position-create" : undefined}
           onClick={() => {
             if (creating) closeForm();
-            else {
-              setNotice("");
-              setCreating(true);
-            }
+            else setCreating(true);
           }}
           disabled={!list || submission.busy}
         >
-          <Icon name="plus" /> New Position
+          <Icon name="plus" /> New position
         </button>
       </header>
-      <span className="sr-only" role="status">
-        {notice}
-      </span>
+      <Workflow
+        label="Candidate report workflow"
+        steps={[
+          {
+            label: "Open a shortlist",
+            description: "Choose or create a position",
+          },
+          {
+            label: "Upload CVs",
+            description: "Add one or more candidate PDFs",
+          },
+          {
+            label: "Download Word reports",
+            description: "Open and edit the reports in Word",
+          },
+        ]}
+      />
       {creating && (
         <section
           id="position-create"
           className="surface create-position"
           aria-labelledby="create-title"
         >
-          <h2 id="create-title">New Position</h2>
+          <h2 id="create-title">New position</h2>
           <form
             onSubmit={create}
             noValidate
@@ -210,7 +228,7 @@ function Positions() {
             <ErrorMessage>{saveError}</ErrorMessage>
             <div className="actions">
               <button className="primary" disabled={submission.busy}>
-                {submission.busy ? "Creating Position…" : "Create Position"}
+                {submission.busy ? "Creating position…" : "Create position"}
               </button>
               <button
                 type="button"
@@ -258,6 +276,7 @@ function Positions() {
                     <Link href={`/positions/${item.position_id}`}>
                       <Icon name="positions" className="position-icon" />
                       <span>{item.job_title}</span>
+                      <Icon name="arrow" className="row-arrow" />
                     </Link>
                   </th>
                   <td className="company-cell">{item.hiring_company}</td>
@@ -272,14 +291,19 @@ function Positions() {
           <div className="empty">
             {list ? (
               list.length ? (
-                <p>No Positions match your search.</p>
+                <>
+                  <p>No positions match your search.</p>
+                  <button type="button" onClick={() => changeSearch("")}>
+                    Clear search
+                  </button>
+                </>
               ) : (
                 <p>
-                  <strong>No Positions yet.</strong> Select New Position to
+                  <strong>No positions yet.</strong> Select New position to
                   start a shortlist.
                 </p>
               )
-            ) : loadError ? (
+            ) : (
               <>
                 <ErrorMessage>{loadError}</ErrorMessage>
                 <button
@@ -288,11 +312,9 @@ function Positions() {
                     setLoad((current) => current + 1);
                   }}
                 >
-                  Reload Positions
+                  Reload positions
                 </button>
               </>
-            ) : (
-              <Loading>Loading Positions…</Loading>
             )}
           </div>
         )}
@@ -300,14 +322,12 @@ function Positions() {
           <div className="table-footer" role="status">
             {visible?.length ?? 0}
             {query ? ` of ${list.length}` : ""}{" "}
-            {list.length === 1 ? "Position" : "Positions"}
+            {(query ? list.length : visible?.length) === 1
+              ? "position"
+              : "positions"}
           </div>
         )}
       </section>
     </>
   );
-}
-
-export default function Home() {
-  return <PortalShell section="positions">{() => <Positions />}</PortalShell>;
 }

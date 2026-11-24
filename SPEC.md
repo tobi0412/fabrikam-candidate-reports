@@ -33,7 +33,7 @@ The decision log records Fabrikam’s answers and the adopted delivery and engin
 19. As a Manager, I want to perform the same reporting work as a Consultant, so that I can help prepare a shortlist.
 20. As a Manager, I want to upload the Word template as Fabrikam authors it, so that the team can keep working in Word.
 21. As a Manager, I want to review how fields, fixed wording, and repeated sections were interpreted, so that I can catch problems before anyone uses the template.
-22. As a Manager, I want to confirm or cancel a proposed template, so that I control what enters the version history.
+22. As a Manager, I want to confirm, cancel, or delete an unconfirmed template proposal, so that I can manage the review queue and control what enters the version history.
 23. As a Manager, I want to see which template version is active and reactivate an earlier confirmed version, so that I can recover from a template change.
 24. As a Manager, I want to add a new report field by uploading a revised template, so that report requirements can evolve without a code release.
 25. As a Manager, I want to delete a Position or Candidate and the associated candidate data, so that Fabrikam can remove material it no longer needs.
@@ -45,7 +45,7 @@ The decision log records Fabrikam’s answers and the adopted delivery and engin
 
 - A Manager inherits Consultant capabilities. Template upload, confirmation, activation, and deletion of Positions or Candidate data are Manager-only operations. Authenticated Consultants and Managers can collaborate across Positions. The backend enforces access on protected endpoints, including status and download requests.
 - A Position stores a job title, a hiring company, and its creator. Each new PDF upload creates a Candidate with an initial CV revision. A replacement upload creates a revision on the same Candidate. A single upload action can submit multiple PDFs. The per-file upload limit is 15 MiB (15,728,640 bytes) for PDFs and Word templates. Measure the uploaded file contents.
-- Validate the PDF format and size of each file independently. Queue a first generation for files that pass and show upload errors by file. The worker then checks whether each accepted document is a CV.
+- Validate the PDF format and size of each file independently. Accept PDFs with up to 10 pages. Queue a first generation for files that pass and show upload errors by file. The worker then checks whether each accepted document is a CV.
 - Uploading a replacement CV saves a revision on the same Candidate. The Consultant selects **Generate again** to queue a new generation. The new job uses the latest CV revision and the template active at enqueue time.
 - Require a request key for Position creation, batch CV uploads, replacement CV uploads, report regeneration, and template uploads. For 24 hours after a successful write, replaying the same request with the same key returns the original IDs to the authorized account. An intentional new submission uses a fresh key.
 - Report status distinguishes queued, running, waiting to retry, succeeded, and failed work. Show the latest attempt’s status alongside the available download. If the worker cannot verify that the document is a CV, it fails the generation and asks for the full CV. The Consultant can replace the PDF on the same Candidate.
@@ -56,7 +56,7 @@ The decision log records Fabrikam’s answers and the adopted delivery and engin
 - A Manager uploads a `.docx` and reviews the proposed mapping. The mapping identifies fixed wording, fields and their sources, consultant prompts, and repeatable paragraph or table structures, including nested entries. Surface ambiguous or unsupported mappings before confirmation. The Manager can cancel the upload.
 - For an ambiguous field target, show the Manager the validated locations in their Word context and let them select one. Save the choice to the current proposal and refresh its validation without running analysis again. Block confirmation while any blocking issue remains. For an unsupported Word structure, show where it occurs so the Manager can revise the file in Word and upload it again.
 - Keep every confirmed template as a version and allow one active version at a time. A Manager can activate any confirmed version. Generation requires a confirmed version. Activation and rollback determine the template for new generations across all Positions. A queued job or retry uses its saved version.
-- Derive the structured extraction request from the approved mapping. Preserve the supported facts in the source, including partial dates and multiple roles at one employer. Every CV-derived value has supporting source evidence. For a missing CV value, remove a safely removable line or blank the value in place according to the confirmed mapping. Apply that rule across Positions.
+- Derive the structured extraction request from the approved mapping. Preserve the supported facts in the source, including partial dates and multiple roles at one employer. Every CV-derived value has supporting source evidence. For a missing CV value, omit the optional line when all its mapped values are missing and preserve shared lines with supported content. Apply that rule across Positions.
 - Render from a copy of the original Word package using deterministic replacements across runs and cloning for repeated blocks. Preserve fixed wording, formatting, page layout settings, tab stops, and headers and footers. Fill named assignment fields from their approved sources. Preserve the template’s Comments section as authored, including the wording and formatting of any consultant prompt.
 
 ### Runtime and deployment
@@ -68,7 +68,8 @@ The decision log records Fabrikam’s answers and the adopted delivery and engin
 - Share a budget of 9,000 tokens per rolling 60 seconds across template analysis and CV extraction. Before each outbound call, reserve estimated input tokens, including images, plus the maximum output allowance. Preserve active reservations across worker restarts.
 - Automatically recover interrupted report and template-analysis jobs from saved inputs. Each job may retry automatically up to twice after its initial HTTP 429. Schedule each retry for the later of the capped exponential backoff and the provider's `Retry-After` minimum, plus independently sampled jitter for that job and retry. Preserve the retry count and scheduled time across worker restarts.
 - When a 429 includes a valid `Retry-After`, pause outbound model calls for both workflows until the provider's earliest retry time. Persist that time across restarts. The affected job keeps its own retry schedule.
-- On recovery or a scheduled retry, replay the same job from the beginning using its original input snapshot. Reserve tokens for each outbound call again, including calls that succeeded during a previous attempt.
+- On recovery or a scheduled retry, replay the same job using its original input snapshot. Resume from saved progress when available. Reserve tokens for every outbound call, including any calls repeated after recovery.
+- After CV classification succeeds, allow one targeted repair for a structured extraction response that fails shape or mapping validation. Checkpoint the repair so it can resume from the saved classification and job snapshot after a budget wait, a worker restart before dispatch, or an HTTP 429. Validate the repaired extraction before rendering and account for each call in the shared budget.
 - Extract layout-aware text and coordinates with PyMuPDF first. Normalize wrapped tokens and multi-column order. Use rendered page images with Azure OpenAI for pages whose extracted text is empty, corrupt, or fails quality checks. Keep model credentials server-side and keep CV text, evidence, and report contents out of logs.
 - Deploy the web/API and background worker separately on Azure Container Apps Consumption. Host PostgreSQL on Azure Database for PostgreSQL Flexible Server with firewall rules and a TLS connection using `sslmode=require`. Keep the worker without public ingress. The hosted demo targets $0 in out-of-pocket charges within available free allowances or credits.
 
@@ -86,7 +87,8 @@ and API outputs, and cross-branch acceptance cases.
 ### Upload size limit
 
 - For batch CV, replacement CV, and template uploads, submit an otherwise valid synthetic file of exactly 15,728,640 bytes. Verify that the API accepts it. Repeat at 15,728,641 bytes and verify that the API reports `file_too_large` and creates no record or job for that file.
-- Submit a batch with an oversized PDF and another PDF within the limit. Verify that the error appears only for the oversized file and that the other file creates a Candidate and a job. Verify that the portal displays the limit as **15 MiB per file**.
+- Submit a batch with an oversized PDF and another PDF within the limit. Verify that the error appears only for the oversized file and that the other file creates a Candidate and a job. Verify that the portal displays both the 15 MiB and 10-page limits per CV PDF.
+- Submit valid PDFs with 10 and 11 pages. Verify that the 10-page file passes upload validation and the 11-page file reports `pdf_page_limit_exceeded`. Apply the same page limit to replacement CVs and previously stored CVs when the worker reads them.
 
 ### Batch CV uploads
 
@@ -101,7 +103,7 @@ and API outputs, and cross-branch acceptance cases.
 
 ### Missing fields
 
-- Generate reports from the same synthetic CV in two Positions with the same active template. In both downloads, verify that a missing standalone Location line disappears and a missing inline Membership value leaves its label blank. Verify that the Comments prompt remains verbatim.
+- Generate reports from the same synthetic CV in two Positions with the same active template. In both downloads, verify that a missing standalone Location line disappears and a missing Membership line disappears. Verify that the Comments prompt remains verbatim.
 
 ### Documents that are not CVs
 
@@ -128,6 +130,8 @@ and API outputs, and cross-branch acceptance cases.
 - Upload a synthetic Word template with two valid targets for a field. Verify that the Manager can see both locations in context and that confirmation is blocked. Select one location in the portal and reload the review. Verify that the choice persists, the issue clears, and no new analysis job runs. Confirm and activate the version, then verify that a generated report fills the chosen location and preserves the other location.
 - Submit a selection from an outdated review after another Manager has saved a choice. Verify that the API rejects the submission and preserves the saved choice. Verify that a Consultant cannot save any selection and that an unsupported structure still blocks confirmation.
 - Confirm a revised template without activating it. Verify that the portal lists the version and keeps the previous version active. Activate the revised template and run a new Position with the synthetic CV. Download the report and verify that the new membership field appears. Verify its evidence against the saved CV revision.
+- Delete an unconfirmed proposal after reviewing the current state, then refresh the list and replay the original upload key. Verify that the proposal stays deleted and any in-flight analysis cannot publish. Confirmed proposals remain available for version drafts and reports.
+- Open a saved Word proposal with named headings and repeat blocks. Verify that single-occurrence fields appear under their source headings and that repeat scopes, editable locations and rendered reports still follow the approved mapping.
 
 ### Session and Position payloads
 

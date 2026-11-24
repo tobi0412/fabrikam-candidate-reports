@@ -1,4 +1,5 @@
 from collections.abc import Iterator, Sequence
+from datetime import UTC, datetime
 from json import dumps
 
 from pydantic import JsonValue
@@ -10,6 +11,7 @@ from fabrikam.contracts.extraction import (
     RequestedField,
     RequestedGroup,
 )
+from fabrikam.contracts.failures import ExtractionFailure
 from fabrikam.contracts.model import ModelExecutor, ModelImage, ModelRequest
 
 from .evidence import model_response_schema, preserves_text, validate_result
@@ -30,6 +32,9 @@ the requested fact about the candidate or the item that owns the field. The cita
 establish that fact in context. Matching words alone are insufficient. Leave the field null
 if it lacks direct support in the CV. Never carry facts over from a letter or another item.
 Check the entire CV, including sidebars, continuation pages, and sections after employment.
+For each employment entry, check adjacent lines for its mapped title, employer and dates.
+Keep details with their own role. A responsibility describes the candidate's work.
+A company description describes the employer itself. Copy each only to its matching field.
 For a requested professional membership, look for an explicit membership or affiliation
 with a named professional body. Copy the organization name alone, excluding labels or
 phrases like “Member of the”. Cite the line or lines that establish the affiliation.
@@ -63,6 +68,12 @@ If supplied a validated text result, copy its supported values and evidence into
 items. Add supported image facts to the complete tree without duplicating items."""
 
 
+def _closed_object(properties: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    if not properties:
+        return {"type": "object", "maxProperties": 0}
+    return {"type": "object", "additionalProperties": False, "properties": properties}
+
+
 def _item_schema(
     fields: Sequence[RequestedField], groups: Sequence[RequestedGroup]
 ) -> dict[str, JsonValue]:
@@ -71,28 +82,21 @@ def _item_schema(
         "required": ["fields", "groups"],
         "additionalProperties": False,
         "properties": {
-            "fields": {
-                "type": "object",
-                "additionalProperties": False,
-                "properties": {
-                    field.id: {
-                        "description": field.description,
-                        "anyOf": [{"$ref": "#/$defs/SupportedValue"}, {"type": "null"}],
-                    }
+            "fields": _closed_object(
+                {
+                    field.id: {"description": field.description, "$ref": "#/$defs/Fact"}
                     for field in fields
-                },
-            },
-            "groups": {
-                "type": "object",
-                "additionalProperties": False,
-                "properties": {
+                }
+            ),
+            "groups": _closed_object(
+                {
                     group.id: {
                         "type": "array",
                         "items": _item_schema(group.fields, group.groups),
                     }
                     for group in groups
-                },
-            },
+                }
+            ),
         },
     }
 
@@ -101,8 +105,32 @@ def _response_schema(
     request: ExtractionRequest, *, include_selection: bool = True
 ) -> dict[str, JsonValue]:
     schema = model_response_schema(include_selection=include_selection)
+    schema["$defs"]["Fact"] = {
+        "anyOf": [{"$ref": "#/$defs/SupportedValue"}, {"type": "null"}]
+    }
     schema["properties"]["root"] = _item_schema(request.fields, request.groups)
+    if request.report_dates:
+        dates = _closed_object(
+            {
+                field.id: {
+                    "type": "string",
+                    "description": f"{field.description} Format: {field.style.pattern} ({field.style.locale}).",
+                }
+                for field in request.report_dates
+            }
+        )
+        schema["properties"]["report_dates"] = dates
+        if not include_selection:
+            dates["required"] = [field.id for field in request.report_dates]
+            schema["required"].append("report_dates")
     return schema
+
+
+_DATE_OUTPUT = (
+    "Also return the top-level JSON object report_dates when the source is a CV. "
+    "Fill each mapped report-date ID from the supplied report_date metadata using its specified calendar format and locale. "
+    "Return plain strings there. CV dates still require evidence in root."
+)
 
 
 def _mapping_items(
@@ -126,9 +154,15 @@ async def extract_cv(
 ) -> ExtractionResult:
     pages = read_pages(pdf_bytes)
     schema = _response_schema(request)
+    report_date = datetime.now(UTC).date()
     prompt = "\n".join(
         (
             _SYSTEM_PROMPT,
+            *(
+                [f"{_DATE_OUTPUT} report_date: {report_date.isoformat()}"]
+                if request.report_dates
+                else []
+            ),
             "",
             "When is_cv is true, start from these JSON objects for root and each repeated item.",
             _POPULATE_MAPPING,
@@ -165,6 +199,7 @@ async def extract_cv(
             request,
             pages.text,
             pages.image_lines if images else {},
+            report_date=report_date,
         )
 
     text_result = await extract(text) if pages.text else None
@@ -191,5 +226,7 @@ async def extract_cv(
         and result.is_cv
         and not preserves_text(text_result.root, result.root)
     ):
-        raise ExtractionError("invalid_extraction_result")
+        raise ExtractionError(
+            "invalid_extraction_result", code=ExtractionFailure.TEXT_CONFLICT
+        )
     return result

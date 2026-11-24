@@ -5,11 +5,11 @@ from pathlib import Path
 import pymupdf
 import pytest
 from docx import Document
+from fabrikam.contracts.extraction import ExtractionResult
+from fabrikam.contracts.render import PositionValues
 from openapi_spec_validator import validate
 from pydantic import ValidationError
 
-from fabrikam.contracts.extraction import ExtractionResult
-from fabrikam.contracts.render import PositionValues
 from tests.fixtures.documents import (
     pdf_at_size,
     pdf_bytes,
@@ -54,3 +54,26 @@ def test_exact_upload_boundaries(size: int) -> None:
     assert Document(BytesIO(word)).paragraphs
     with pymupdf.open(stream=pdf) as source:
         assert source.page_count == 2
+
+
+def test_portal_explains_every_public_job_error() -> None:
+    from fabrikam.api.views import AnalysisError, ReportError
+    from pydantic import TypeAdapter
+    from pydantic.json_schema import JsonSchemaValue
+
+    catalog = json.loads(Path("web/lib/job-errors.json").read_text())
+    schema = TypeAdapter(AnalysisError | ReportError).json_schema()
+
+    def codes(node: JsonSchemaValue) -> set[str]:
+        if "$ref" in node:
+            return codes(schema["$defs"][node["$ref"].rsplit("/", 1)[1]])
+        if "enum" in node:
+            return set(node["enum"])
+        if "const" in node:
+            return {node["const"]}
+        return set().union(*(codes(item) for item in node["anyOf"]))
+
+    assert set(catalog) == codes(schema)
+    assert all(
+        isinstance(message, str) and message.strip() for message in catalog.values()
+    )

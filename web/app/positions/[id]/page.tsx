@@ -27,22 +27,38 @@ import {
   type FileIssue,
   type Position,
 } from "../../../lib/contract";
+import { PageSkeleton } from "../../../lib/page-skeleton";
+import { useToast } from "../../../lib/toast";
 import {
+  ConfirmAction,
   DateLabel,
   ErrorMessage,
   Icon,
-  Loading,
   isPending,
   jobError,
-  PortalShell,
-  Status,
+  JobStatus,
+  useAccount,
   usePolling,
+  Workflow,
 } from "../../../lib/ui";
 import { useSubmit } from "../../../lib/use-submit";
 
 type Refresh = () => Promise<void>;
 
 type PdfDraft = { id: number; file: File; issue?: FileIssue["code"] };
+
+const fileIssueMessage: Record<FileIssue["code"], string> = {
+  file_too_large: "Exceeds 15 MiB.",
+  invalid_pdf: "This PDF could not be read.",
+  pdf_password_required: "Upload a PDF that opens without a password.",
+  pdf_empty: "The PDF has no pages.",
+  pdf_page_limit_exceeded: "Exceeds 10 pages.",
+};
+
+const cvLimitErrors: Record<string, string> = {
+  model_request_over_budget: "The CV exceeded the model's processing budget.",
+  pdf_page_limit_exceeded: fileIssueMessage.pdf_page_limit_exceeded,
+};
 
 const sizeFormat = new Intl.NumberFormat(undefined, {
   maximumFractionDigits: 1,
@@ -51,17 +67,21 @@ const sizeFormat = new Intl.NumberFormat(undefined, {
 function BatchUpload({
   position,
   refresh,
+  manager,
+  showShortlist,
 }: {
   position: Position;
   refresh: Refresh;
+  manager: boolean;
+  showShortlist: () => void;
 }) {
   const [files, setFiles] = useState<PdfDraft[]>([]);
   const [error, setError] = useState("");
-  const [result, setResult] = useState("");
   const sequence = useRef(0);
   const dragDepth = useRef(0);
   const [dragging, setDragging] = useState(false);
   const submission = useSubmit();
+  const showToast = useToast();
 
   function dragOver(event: DragEvent<HTMLDivElement>) {
     if (!event.dataTransfer.types.includes("Files")) return;
@@ -99,7 +119,6 @@ function BatchUpload({
     for (const { file } of queued) data.append("files", file);
     void submission.run(async () => {
       setError("");
-      setResult("");
       try {
         const saved = await mutate(
           `/positions/${position.position_id}/candidates`,
@@ -112,10 +131,18 @@ function BatchUpload({
         );
         submission.reset("batch");
         applyIssues(saved.issues);
-        setResult(
-          saved.accepted.length === 1
-            ? "1 report queued."
-            : `${saved.accepted.length} reports queued.`
+        const count = saved.accepted.length;
+        const uploaded =
+          count === 1 ? "1 CV uploaded." : `${count} CVs uploaded.`;
+        showToast(
+          saved.issues.length
+            ? `${uploaded} Review the rejected PDFs.`
+            : uploaded,
+          {
+            label: "View shortlist",
+            href: `/positions/${encodeURIComponent(position.position_id)}#shortlist-title`,
+            onClick: showShortlist,
+          }
         );
         await refresh();
       } catch (failure) {
@@ -130,12 +157,15 @@ function BatchUpload({
   return (
     <section className="surface upload-panel" aria-labelledby="upload-title">
       <div className="panel-heading">
-        <h2 id="upload-title">Upload CVs</h2>
-        <p className="muted">PDF · 15 MiB per file</p>
+        <h2 id="upload-title" tabIndex={-1}>
+          Upload CVs
+        </h2>
+        <p className="muted">PDF · Up to 10 pages and 15 MiB per file</p>
       </div>
       {!position.active_template_version_id && (
         <p className="notice warning">
-          A Manager must activate a template before reports can be generated.
+          A Manager must activate a template before reports can be generated.{" "}
+          {manager && <Link href="/templates">Manage templates</Link>}
         </p>
       )}
       <form onSubmit={upload} className="form-stack">
@@ -181,12 +211,6 @@ function BatchUpload({
             </label>
             <span className="muted drop-copy">or drop them here</span>
           </div>
-          <button
-            className="primary"
-            disabled={submission.busy || !queued.length}
-          >
-            {submission.busy ? "Uploading PDFs…" : "Upload & generate"}
-          </button>
         </div>
         {files.length > 0 && (
           <ul className="draft-files">
@@ -199,9 +223,7 @@ function BatchUpload({
                   </small>
                   {item.issue && (
                     <span className="file-issue">
-                      {item.issue === "file_too_large"
-                        ? "Exceeds 15 MiB."
-                        : "This PDF could not be read."}
+                      {fileIssueMessage[item.issue]}
                     </span>
                   )}
                 </div>
@@ -247,9 +269,22 @@ function BatchUpload({
             ))}
           </ul>
         )}
+        <div className="upload-footer">
+          <span className="muted" role="status">
+            {queued.length
+              ? `${queued.length} ${queued.length === 1 ? "PDF" : "PDFs"} selected`
+              : "Select PDFs to start a report for each candidate."}
+          </span>
+          <button
+            className="primary"
+            disabled={submission.busy || !queued.length}
+          >
+            {submission.busy ? "Uploading PDFs…" : "Upload & generate"}
+          </button>
+        </div>
         <ErrorMessage>{error}</ErrorMessage>
         <div role="status" className="upload-status">
-          {submission.busy ? (
+          {submission.busy && (
             <div className="upload-progress">
               <progress aria-label="Uploading CVs" />
               <span>
@@ -257,14 +292,6 @@ function BatchUpload({
                 {queued.length === 1 ? "PDF" : "PDFs"}…
               </span>
             </div>
-          ) : (
-            result && (
-              <p className="notice success">
-                {result}{" "}
-                {files.some((item) => item.issue) &&
-                  "Review the rejected PDFs above."}
-              </p>
-            )
           )}
         </div>
       </form>
@@ -276,31 +303,36 @@ function CandidateCard({
   entry,
   manager,
   refresh,
+  focusShortlist,
+  hidden,
 }: {
   entry: Candidate;
   manager: boolean;
   refresh: Refresh;
+  focusShortlist: () => void;
+  hidden: boolean;
 }) {
   const { latest_attempt: attempt, available_artifact: artifact } = entry;
   const [replacement, setReplacement] = useState<File>();
-  const [result, setResult] = useState("");
   const [error, setError] = useState("");
   const submission = useSubmit();
+  const showToast = useToast();
   const path = `/candidates/${entry.candidate_id}`;
   const controls = useRef<HTMLDetailsElement>(null);
   const changedCv = attempt.cv_revision_id !== entry.latest_cv_revision_id;
   const rejected = attempt.error_code === "not_a_cv" && !changedCv;
+  const cvLimitError = attempt.error_code && cvLimitErrors[attempt.error_code];
+  const needsReplacement = rejected || (Boolean(cvLimitError) && !changedCv);
   const priorReport =
     artifact && artifact.generation_number !== attempt.generation_number;
 
   useEffect(() => {
-    if (rejected && controls.current) controls.current.open = true;
-  }, [rejected]);
+    if (needsReplacement && controls.current) controls.current.open = true;
+  }, [needsReplacement]);
 
   function action(run: () => Promise<void>) {
     void submission.run(async () => {
       setError("");
-      setResult("");
       try {
         await run();
       } catch (failure) {
@@ -313,6 +345,7 @@ function CandidateCard({
     <article
       className="candidate"
       aria-labelledby={`${entry.candidate_id}-title`}
+      hidden={hidden}
     >
       <div className="candidate-row">
         <div className="candidate-file">
@@ -328,14 +361,12 @@ function CandidateCard({
             </p>
           </div>
         </div>
-        <div className="attempt" role="status" aria-label="Latest attempt">
-          <Status state={attempt.state} />
-          {attempt.next_attempt_at && (
-            <small>
-              Next attempt{" "}
-              <DateLabel value={attempt.next_attempt_at} withTime />
-            </small>
-          )}
+        <div role="status" aria-label="Latest attempt">
+          <JobStatus
+            job={{ kind: "report" }}
+            state={attempt.state}
+            nextAttemptAt={attempt.next_attempt_at}
+          />
         </div>
         <div className="report-cell">
           {artifact ? (
@@ -347,18 +378,26 @@ function CandidateCard({
                 <small className="prior-report">Last successful report</small>
               )}
               <small>
-                Generation {artifact.generation_number} · {artifact.filename}
+                {artifact.filename} (generation {artifact.generation_number})
               </small>
             </>
           ) : (
-            <span className="muted">No report yet</span>
+            <span className="muted">
+              {isPending(attempt.state)
+                ? "Available when ready"
+                : "No report available"}
+            </span>
           )}
         </div>
       </div>
       {attempt.error_code &&
         (attempt.error_code !== "not_a_cv" || rejected) && (
           <p className="notice error candidate-error" role="status">
-            {jobError(attempt.error_code)}
+            {cvLimitError || jobError(attempt.error_code)}
+            {cvLimitError &&
+              (changedCv
+                ? " Select Generate again to use the saved replacement."
+                : " Upload a shorter CV and generate again.")}
           </p>
         )}
       <details className="candidate-actions" ref={controls}>
@@ -379,7 +418,7 @@ function CandidateCard({
                 submission.reset("revision");
                 form.reset();
                 setReplacement(undefined);
-                setResult(
+                showToast(
                   "Replacement CV saved. Select Generate again to use it."
                 );
                 await refresh();
@@ -417,7 +456,7 @@ function CandidateCard({
                       key: submission.key("generation"),
                     });
                     submission.reset("generation");
-                    setResult("Report generation queued.");
+                    showToast("Report generation queued.");
                     await refresh();
                   })
                 }
@@ -431,32 +470,22 @@ function CandidateCard({
             </div>
           </form>
           {manager && (
-            <button
-              className="danger"
+            <ConfirmAction
+              label="Delete candidate"
+              cancelLabel="Keep candidate"
+              pendingLabel="Deleting candidate…"
+              description={`This permanently deletes ${entry.latest_cv_filename}, its CV revisions, and all reports for this candidate.`}
               disabled={submission.busy}
-              onClick={() => {
-                if (
-                  window.confirm(
-                    "Delete this Candidate, all CV revisions, and all reports?"
-                  )
-                ) {
-                  action(async () => {
-                    await remove(path, "DELETE");
-                    await refresh();
-                  });
-                }
+              onConfirm={async () => {
+                await remove(path, "DELETE");
+                await refresh();
               }}
-            >
-              Delete Candidate
-            </button>
+              afterConfirm={focusShortlist}
+            />
           )}
           <ErrorMessage>{error}</ErrorMessage>
           <div role="status">
-            {submission.busy ? (
-              <span>Saving changes…</span>
-            ) : (
-              result && <p className="notice success">{result}</p>
-            )}
+            {submission.busy && <span>Saving changes…</span>}
           </div>
         </div>
       </details>
@@ -464,12 +493,21 @@ function CandidateCard({
   );
 }
 
+const reportFilters = [
+  { id: "all", label: "All candidates" },
+  { id: "inProgress", label: "In progress" },
+  { id: "available", label: "Reports ready" },
+  { id: "attention", label: "Needs attention" },
+] as const;
+
 function PositionView({ id, manager }: { id: string; manager: boolean }) {
   const [position, setPosition] = useState<Position>();
   const [error, setError] = useState("");
+  const [filter, setFilter] =
+    useState<(typeof reportFilters)[number]["id"]>("all");
   const sequence = useRef(0);
-  const submission = useSubmit();
   const router = useRouter();
+  const shortlistHeading = useRef<HTMLHeadingElement>(null);
   const path = `/positions/${encodeURIComponent(id)}`;
 
   async function refresh(signal?: AbortSignal) {
@@ -502,17 +540,37 @@ function PositionView({ id, manager }: { id: string; manager: boolean }) {
     refresh
   );
 
+  const candidates = position?.candidates ?? [];
+  const reports = {
+    all: candidates,
+    inProgress: candidates.filter(({ latest_attempt }) =>
+      isPending(latest_attempt.state)
+    ),
+    available: candidates.filter(
+      ({ available_artifact }) => available_artifact
+    ),
+    attention: candidates.filter(
+      ({ latest_attempt, latest_cv_revision_id }) =>
+        !isPending(latest_attempt.state) &&
+        (latest_attempt.state === "failed" ||
+          latest_attempt.cv_revision_id !== latest_cv_revision_id)
+    ),
+  };
+  const visible = new Set(reports[filter]);
+
   return (
     <>
       <Link className="back-link" href="/">
-        <Icon name="back" /> All Positions
+        <Icon name="back" /> All positions
       </Link>
       <ErrorMessage>{error}</ErrorMessage>
       {position ? (
         <>
           <header className="page-heading">
             <div>
-              <h1>{position.job_title}</h1>
+              <h1 id="position-title" tabIndex={-1}>
+                {position.job_title}
+              </h1>
               <p className="muted position-meta">
                 <span>{position.hiring_company}</span>
                 <span>
@@ -521,58 +579,94 @@ function PositionView({ id, manager }: { id: string; manager: boolean }) {
               </p>
             </div>
             {manager && (
-              <button
-                className="danger"
-                disabled={submission.busy}
-                onClick={() => {
-                  if (
-                    !window.confirm(
-                      "Delete this Position and all its Candidate data and reports?"
-                    )
-                  )
-                    return;
-                  void submission.run(async () => {
-                    try {
-                      await remove(path, "DELETE");
-                      router.push("/");
-                    } catch (failure) {
-                      setError(message(failure));
-                    }
-                  });
-                }}
-              >
-                {submission.busy ? "Deleting Position…" : "Delete Position"}
-              </button>
+              <ConfirmAction
+                label="Delete position"
+                cancelLabel="Keep position"
+                pendingLabel="Deleting position…"
+                description={`This permanently deletes ${position.job_title} and every candidate, CV, and report in its shortlist.`}
+                onConfirm={() => remove(path, "DELETE")}
+                afterConfirm={() => router.push("/")}
+              />
             )}
           </header>
-          <BatchUpload position={position} refresh={refresh} />
+          <Workflow
+            label="Candidate report workflow"
+            steps={[
+              {
+                label: "Position",
+                description: position.hiring_company,
+                href: "#position-title",
+              },
+              {
+                label: "Upload CVs",
+                description: "Add candidate PDFs",
+                href: "#upload-title",
+              },
+              {
+                label: "Download Word reports",
+                description: "Find available reports in the shortlist",
+                href: "#shortlist-title",
+              },
+            ]}
+          />
+          <BatchUpload
+            position={position}
+            refresh={refresh}
+            manager={manager}
+            showShortlist={() => setFilter("all")}
+          />
           <section
             className="surface table-shell shortlist"
             aria-labelledby="shortlist-title"
           >
             <div className="section-toolbar">
-              <h2 id="shortlist-title">Candidate shortlist</h2>
+              <h2 id="shortlist-title" tabIndex={-1} ref={shortlistHeading}>
+                Candidate shortlist
+              </h2>
               <span className="count" role="status">
-                {position.candidates.length}{" "}
-                {position.candidates.length === 1 ? "candidate" : "candidates"}
+                {visible.size}
+                {filter !== "all" && ` of ${candidates.length}`}{" "}
+                {candidates.length === 1 ? "candidate" : "candidates"}
               </span>
             </div>
-            {position.candidates.length ? (
+            {candidates.length ? (
               <>
                 <div
-                  className="candidate-row shortlist-columns"
-                  aria-hidden="true"
+                  className="shortlist-progress"
+                  role="group"
+                  aria-label="Filter by report progress"
                 >
-                  <span>CV filename</span>
-                  <span>Latest attempt</span>
-                  <span>Available report</span>
+                  {reportFilters.map(({ id, label }) => (
+                    <button
+                      key={id}
+                      type="button"
+                      aria-pressed={filter === id}
+                      onClick={() => setFilter(id)}
+                    >
+                      {label} <span>{reports[id].length}</span>
+                    </button>
+                  ))}
                 </div>
-                {position.candidates.map((entry) => (
+                {visible.size ? (
+                  <div
+                    className="candidate-row shortlist-columns"
+                    aria-hidden="true"
+                  >
+                    <span>CV filename</span>
+                    <span>Generation status</span>
+                    <span>Word report</span>
+                  </div>
+                ) : (
+                  <p className="empty">No candidates match this filter.</p>
+                )}
+                {candidates.map((entry) => (
                   <CandidateCard
                     key={entry.candidate_id}
                     entry={entry}
                     manager={manager}
                     refresh={refresh}
+                    focusShortlist={() => shortlistHeading.current?.focus()}
+                    hidden={!visible.has(entry)}
                   />
                 ))}
               </>
@@ -585,9 +679,9 @@ function PositionView({ id, manager }: { id: string; manager: boolean }) {
           </section>
         </>
       ) : error ? (
-        <button onClick={() => void refresh()}>Reload Position</button>
+        <button onClick={() => void refresh()}>Reload position</button>
       ) : (
-        <Loading>Loading Position…</Loading>
+        <PageSkeleton page="position" />
       )}
     </>
   );
@@ -595,11 +689,6 @@ function PositionView({ id, manager }: { id: string; manager: boolean }) {
 
 export default function PositionPage() {
   const { id } = useParams<{ id: string }>();
-  return (
-    <PortalShell section="positions">
-      {(account) => (
-        <PositionView key={id} id={id} manager={account.role === "Manager"} />
-      )}
-    </PortalShell>
-  );
+  const account = useAccount();
+  return <PositionView key={id} id={id} manager={account.role === "Manager"} />;
 }

@@ -33,7 +33,11 @@ applies the byte limit before calling either upload format validator.
 
 ```python
 type WordRegion = TextTarget | BlockTarget
-type PositionKey = Literal["job_title", "hiring_company"]
+type InsertionAnchor = Literal["after_tab", "empty_cell"]
+type FieldTarget = Annotated[
+	TextTarget | InsertionTarget, PydanticField(discriminator="kind")
+]
+type PositionKey = Literal["job_title", "hiring_company", "report_date"]
 type MappingIssueCode = Literal[
 	"ambiguous_target", "target_not_found", "overlapping_targets",
 	"unsupported_structure", "no_removable_block",
@@ -49,6 +53,11 @@ class TextTarget(ContractModel):
 	start: int
 	end: int
 
+class InsertionTarget(ContractModel):
+	kind: Literal["insert"]
+	paragraph: ElementPath
+	anchor: InsertionAnchor
+
 class BlockTarget(ContractModel):
 	kind: Literal["block"]
 	container: ElementPath
@@ -58,17 +67,23 @@ class BlockTarget(ContractModel):
 class CVSource(ContractModel):
 	kind: Literal["cv"]
 
+class ReportDateStyle(ContractModel):
+	pattern: str = "yyyy-MM-dd"
+	locale: str = "en"
+
 class PositionSource(ContractModel):
 	kind: Literal["position"]
 	key: PositionKey
+	date_style: ReportDateStyle | None = None
 
 class Field(ContractModel):
 	id: str
 	label: str
 	description: str
 	source: Annotated[CVSource | PositionSource, PydanticField(discriminator="kind")]
-	target: TextTarget | None
+	target: FieldTarget | None
 	removable_block: BlockTarget | None
+	required_target: FieldTarget | None = None
 
 class RepeatGroup(ContractModel):
 	id: str
@@ -86,11 +101,14 @@ class TemplateMapping(ContractModel):
 	groups: tuple[RepeatGroup, ...]
 	protected_regions: tuple[ProtectedRegion, ...]
 	candidate_name_field_id: str | None
+	cleared_markers: tuple[TextTarget, ...] = ()
+	report_guidance: tuple[TextTarget, ...] = ()
+	omitted_examples: tuple[BlockTarget, ...] = ()
 
 class TargetChoice(ContractModel):
 	id: str
 	context: str
-	target: TextTarget
+	target: FieldTarget
 	removable_block: BlockTarget | None
 
 class MappingIssue(ContractModel):
@@ -107,6 +125,8 @@ class MappingReview(ContractModel):
 	issues: tuple[MappingIssue, ...]
 
 async def analyze_template(docx_bytes: bytes, *, executor: ModelExecutor) -> MappingReview: ...
+def editable_targets(docx_bytes: bytes, review: MappingReview) -> tuple[EditableFieldTargets, ...]: ...
+def render_mapping_preview(docx_bytes: bytes, review: MappingReview) -> bytes: ...
 def select_mapping_target(
 	docx_bytes: bytes, review: MappingReview, *, field_id: str, choice_id: str
 ) -> MappingReview: ...
@@ -132,13 +152,41 @@ Quoted literals and IDs are case-sensitive.
   into the paragraph's concatenated `w:t` text. A block range indexes full
   element children such as paragraphs or table rows. Both ranges are
   half-open, nonempty, and in bounds.
+- An insertion target locates the blank after a label and trailing tab,
+  with an optional colon before the tab, or
+  the first paragraph in a labeled empty table cell. The engine validates
+  the anchor against the source paragraph and uses the neighboring run
+  formatting. Saved text replacement targets remain valid.
+- For templates with explicit placeholders or blank anchors, the engine
+  resolves Word locators locally and sends slot IDs and context to the
+  model. In mixed templates, it also offers sample text after a colon or
+  tab label, or in a table cell beside a label, in paragraphs without
+  explicit slots. It also offers the sample name in the paragraph
+  immediately after a standalone Candidate, Candidate name, or Full name
+  label. That sample requires a unique root CV name target. The model
+  classifies other samples as fields or fixed wording. Unclassified or
+  unsupported samples block approval.
+  The Manager can correct a field using eligible locations in the saved
+  document. A field tied to an exact source location retains its
+  `required_target` through correction and final validation. When the
+  document has no supported location, the review directs the Manager to
+  edit the source in Word. Templates without explicit slots use the Word
+  inventory to resolve model-proposed spans.
 - A field target sits within the nearest owning item and outside its child
   groups. Sibling group blocks are disjoint. A nested group belongs entirely
   to its parent prototype. An optional removable block contains the field's
   whole labeled line and target, and has no other field, group, or protected
   content. The Word engine blocks all other editable overlaps. Fixed
-  wording inside a repeated prototype can be copied verbatim. Protected
-  Comments belong outside editable and repeated regions.
+  wording inside a repeated prototype can be copied verbatim. The engine
+  protects the `Comments` heading and following sibling content, including
+  entire tables and nested content. Protection ends at a Word section
+  break, the end of the container, or a sibling Word heading at the same
+  or higher level. After an unstyled `Comments` heading, the next styled
+  heading or outline heading ends protection. For a heading in a table
+  cell, protection also covers subsequent cells in the same row. The
+  inventory path retains proposed protected regions that extend beyond
+  the locally protected content. Protected Comments belong outside
+  editable and repeated regions.
 - The first engine supports ordinary text runs in body, table-cell,
   header, and footer paragraphs. Repeat complete paragraphs and table
   rows under one container, including nested blocks. Report a blocking
@@ -149,10 +197,10 @@ Quoted literals and IDs are case-sensitive.
 - An unresolved field has `target: null` and a blocking issue. If at least
   two choices pass locator, containment, and overlap checks, report
   `ambiguous_target` with those choices. When no supported target resolves,
-  report the blocking issue and its location when known. A CV field with
-  no removable block has a `no_removable_block` warning. Its missing-value
-  rule blanks the target and leaves the line in place. Issues other than `ambiguous_target` have
-  empty choice arrays. Include choices in document order.
+  report the blocking issue and its location when known. When a CV value
+  is missing, omit its optional line using the rules below. A review can offer choices for unresolved fields, including
+  duplicate assignments. Return eligible locations
+  in document order and exclude protected regions.
 - Selection is pure with respect to persistence and uses the current
   review. A choice ID is opaque and belongs to one field in that review.
   The engine raises `InvalidMappingChoice` for an unoffered choice. It
@@ -169,8 +217,9 @@ Quoted literals and IDs are case-sensitive.
 ### Template review display
 
 The Word engine owns these types in `contracts/word.py`. The API
-serializes this summary in the HTTP review. It projects issue choice IDs
-and context from `MappingReview`, leaving locator data in the backend.
+serializes this summary in the HTTP review. It returns blocking issues
+from `MappingReview` with their choice IDs and context. Locator data
+stays in the backend.
 
 ```python
 class ReviewField(ContractModel):
@@ -205,15 +254,23 @@ enclosing section or block and visible label or text. An unresolved
 field has no selected target context. Preserve mapping order in the
 summary. Render Word context as plain text in the portal.
 
+The field editor offers location choices per existing section, including
+sections with zero choices. Section paths expose nesting without exposing
+Word coordinates. Add and edit apply a server-issued choice in the same
+revision as the metadata. Remove projects the local Word excerpt that will
+remain. Cleared marker targets affect only rendering and do not enter the
+CV extraction request.
+
 ### Extraction and evidence
 
 The extraction engine owns `contracts/extraction.py` and implements
 `extract_cv` under `fabrikam.extraction`. The Word engine derives the
 request from the approved mapping under `fabrikam.docx`.
 `validate_pdf_upload(pdf_bytes: bytes) -> None` belongs to
-`fabrikam.extraction`. It raises `UploadFormatError("invalid_pdf")` for
+`fabrikam.extraction`. It raises `UploadFormatError("pdf_page_limit_exceeded")`
+for PDFs with more than 10 pages and `UploadFormatError("invalid_pdf")` for
 bytes that PyMuPDF cannot open and read as a PDF with at least one page,
-including password-locked files. A readable PDF can have empty text.
+with password-locked PDFs reported as `pdf_password_required` and zero pages as `pdf_empty`. A readable PDF can have empty text.
 
 ```python
 class RequestedField(ContractModel):
@@ -225,8 +282,12 @@ class RequestedGroup(ContractModel):
 	fields: tuple[RequestedField, ...]
 	groups: tuple[RequestedGroup, ...]
 
+class RequestedReportDate(RequestedField):
+	style: ReportDateStyle
+
 class ExtractionRequest(ContractModel):
 	template_version_id: str
+	report_dates: tuple[RequestedReportDate, ...] = ()
 	fields: tuple[RequestedField, ...]
 	groups: tuple[RequestedGroup, ...]
 
@@ -254,6 +315,7 @@ class ResultItem(ContractModel):
 class ExtractionResult(ContractModel):
 	is_cv: bool
 	root: ResultItem
+	report_dates: dict[str, str] = Field(default_factory=dict)
 
 def build_extraction_request(
 	template_version_id: str, mapping: TemplateMapping
@@ -270,7 +332,10 @@ async def extract_cv(
 ```
 
 - The request includes every CV field ID and description at its owning
-  scope and excludes Position fields. Retain the recursive group tree.
+  scope. Approved report-date fields are sent separately in report_dates with their
+  descriptions, calendar patterns, and locales. The generator returns their formatted
+  values using the UTC job date. Job title and hiring company come from the saved
+  assignment. Retain the recursive CV group tree.
   Extract into that tree. Keep items in source order, including concurrent
   roles and roles that continue on a later page. Preserve partial dates
   as strings. Keep an employer and its roles in the same item subtree.
@@ -327,13 +392,14 @@ async def extract_cv(
 ### Rendering
 
 The Word engine owns `contracts/render.py` and implements `render_report`
-under `fabrikam.docx`. Position values come from the worker's snapshot
-and use the same names as the API request.
+under `fabrikam.docx`. The worker supplies the saved job title and hiring company
+and derives the report date from the generation job’s creation timestamp in UTC.
 
 ```python
 class PositionValues(ContractModel):
 	job_title: str
 	hiring_company: str
+	report_date: date
 
 class RenderedReport(ContractModel):
 	docx_bytes: bytes
@@ -358,13 +424,19 @@ def render_report(
   surrounding runs and use the first affected run's formatting for the
   inserted value. Set `xml:space="preserve"` for significant spaces.
   Preserve tab stops, styles, fixed wording, headers,
-  footers, and Comments.
+  footers, and Comments. Strip mapped drafting notes and omit standalone note
+  paragraphs, including within each copy of a repeated record.
 - The confirmed mapping defines the missing-value behavior for every
   Position. For a missing CV value with a valid `removable_block`,
-  remove that entire line. Otherwise, blank the target and preserve
-  its label and surrounding content. The same rule applies inside
+  remove that entire line. Otherwise omit an ordinary field paragraph when
+  all its values are missing. Preserve supported values, protected wording
+  and structural Word content on shared lines. The same rule applies inside
   each repeated item. Remove empty repeat prototypes independently of
   the field rules.
+- A root CV field marked `candidate_name_copy` has its own Word target
+  and takes its value from `candidate_name_field_id`. Extraction requests
+  the primary name once. A missing primary name follows each placement's
+  local blank-or-remove rule. Other fields cannot claim the same Word span.
 - Persist supported values and evidence under the successful
   generation's job and CV revision. Save the report and metadata in
   the same transaction. Download names use that artifact's metadata.
@@ -398,7 +470,7 @@ class ModelRateLimited(Exception):
 	retry_not_before: datetime | None
 
 class ModelExecutionError(Exception):
-	code: Literal["model_request_over_budget", "model_call_failed"]
+	code: ModelFailure | Literal["model_request_over_budget", "model_call_failed"]
 
 class ModelExecutor(Protocol):
 	async def execute(self, request: ModelRequest) -> ModelResponse: ...
@@ -415,7 +487,8 @@ and images. The adapter sends once per reservation and turns a 429 into
 `ModelRateLimited`. It parses a nonnegative seconds value or an HTTP
 date in `Retry-After` into an absolute UTC time, with a past date due
 at rejection. An absent or invalid header produces `None`. Other
-provider failures produce `model_call_failed`.
+provider failures carry a ModelFailure code for the rejected request, transport
+failure, or unusable response.
 
 The executor checks the lock and claim before a call, acquires budget
 and observes the shared pause, then sends through the provider. It
@@ -506,32 +579,39 @@ accepts query parameters in the first implementation.
 an authenticated Manager. Apply the shared Position access policy to lists, individual Positions,
 and their Candidate routes.
 The path `{id}` identifies the resource named in the path. The template
-activation route identifies a version. Other template item routes
+activation and draft creation routes identify a version. Other template item routes
 identify a proposal. The last column lists route-specific errors in
 addition to the common status rules below.
 
-| Method and path                      | Access      | Request                    | Success                                | Route-specific errors                                                                          |
-| ------------------------------------ | ----------- | -------------------------- | -------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `POST /session`                      | Credentials | JSON `SignIn`              | `200 Session` and cookie               | `401 invalid_credentials`                                                                      |
-| `GET /session`                       | Both        | Empty                      | `200 Session`                          |                                                                                                |
-| `DELETE /session`                    | Both        | Empty                      | `204` and cleared cookie               |                                                                                                |
-| `GET /positions`                     | Both        | Empty                      | `200 {"positions": PositionSummary[]}` |                                                                                                |
-| `POST /positions`                    | Both        | JSON `PositionValues`, key | `201 PositionSummary`                  |                                                                                                |
-| `GET /positions/{id}`                | Both        | Empty                      | `200 PositionDetail`                   |                                                                                                |
-| `POST /positions/{id}/candidates`    | Both        | Multipart `files`, key     | `201 BatchResult`                      | `409 no_active_template`, `422 invalid_batch`                                                  |
-| `GET /candidates/{id}`               | Both        | Empty                      | `200 CandidateStatus`                  |                                                                                                |
-| `POST /candidates/{id}/cv-revisions` | Both        | Multipart `file`, key      | `201 RevisionCreated`                  | `413 file_too_large`, `422 invalid_pdf`                                                        |
-| `POST /candidates/{id}/generations`  | Both        | Empty, key                 | `202 GenerationQueued`                 | `409 no_active_template` if an effective version is unavailable                                |
-| `GET /candidates/{id}/report`        | Both        | Empty                      | `200` DOCX attachment                  | `404 report_not_available`                                                                     |
-| `GET /templates`                     | Manager     | Empty                      | `200 TemplateList`                     |                                                                                                |
-| `POST /templates`                    | Manager     | Multipart `file`, key      | `202 TemplateProposal`                 | `413 file_too_large`, `422 invalid_docx`                                                       |
-| `GET /templates/{id}`                | Manager     | Empty                      | `200 TemplateProposal`                 |                                                                                                |
-| `PATCH /templates/{id}/mapping`      | Manager     | JSON `MappingSelection`    | `200 TemplateProposal`                 | `409 template_not_reviewable`, `409 template_proposal_changed`, `422 invalid_mapping_choice`   |
-| `POST /templates/{id}/confirm`       | Manager     | JSON `ConfirmTemplate`     | `200 TemplateVersion`                  | `409 template_not_reviewable`, `409 template_proposal_changed`, `409 template_mapping_blocked` |
-| `POST /templates/{id}/activate`      | Manager     | Empty                      | `200 TemplateVersion`                  |                                                                                                |
-| `POST /templates/{id}/cancel`        | Manager     | Empty                      | `204`                                  | `409 template_already_confirmed`                                                               |
-| `DELETE /positions/{id}`             | Manager     | Empty                      | `204`                                  |                                                                                                |
-| `DELETE /candidates/{id}`            | Manager     | Empty                      | `204`                                  |                                                                                                |
+| Method and path                       | Access      | Request                    | Success                                                  | Route-specific errors                                                                          |
+| ------------------------------------- | ----------- | -------------------------- | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `POST /session`                       | Credentials | JSON `SignIn`              | `200 Session` and cookie                                 | `401 invalid_credentials`                                                                      |
+| `GET /session`                        | Both        | Empty                      | `200 Session`                                            |                                                                                                |
+| `DELETE /session`                     | Both        | Empty                      | `204` and cleared cookie                                 |                                                                                                |
+| `GET /positions`                      | Both        | Empty                      | `200 {"positions": PositionSummary[]}`                   |                                                                                                |
+| `POST /positions`                     | Both        | JSON `PositionValues`, key | `201 PositionSummary`                                    |                                                                                                |
+| `GET /positions/{id}`                 | Both        | Empty                      | `200 PositionDetail`                                     |                                                                                                |
+| `POST /positions/{id}/candidates`     | Both        | Multipart `files`, key     | `201 BatchResult`                                        | `409 no_active_template`, `422 invalid_batch`                                                  |
+| `GET /candidates/{id}`                | Both        | Empty                      | `200 CandidateStatus`                                    |                                                                                                |
+| `POST /candidates/{id}/cv-revisions`  | Both        | Multipart `file`, key      | `201 RevisionCreated`                                    | `413 file_too_large`, `413 pdf_page_limit_exceeded`, `422 invalid_pdf`                         |
+| `POST /candidates/{id}/generations`   | Both        | Empty, key                 | `202 GenerationQueued`                                   | `409 no_active_template` if an effective version is unavailable                                |
+| `GET /candidates/{id}/report`         | Both        | Empty                      | `200` DOCX attachment                                    | `404 report_not_available`                                                                     |
+| `GET /templates`                      | Manager     | Empty                      | `200 TemplateList`                                       |                                                                                                |
+| `POST /templates`                     | Manager     | Multipart `file`, key      | `202 TemplateProposal`                                   | `413 file_too_large`, `422 invalid_docx`                                                       |
+| `GET /templates/{id}`                 | Manager     | Empty                      | `200 TemplateProposal`                                   |                                                                                                |
+| `POST /templates/{id}/document-view`  | Manager     | Document view request      | `200` paginated Word view with optional location anchors | `409 template_proposal_changed`, `422 document_view_unavailable`, `503 document_view_busy`     |
+| `POST /templates/{id}/retry-analysis` | Manager     | JSON `TemplateRevision`    | `202 TemplateProposal`                                   | `409 template_proposal_changed`, `409 template_analysis_not_retryable`                         |
+| `POST /templates/{id}/preview`        | Manager     | JSON `TemplateRevision`    | `200` DOCX attachment                                    | `409 template_not_reviewable`, `409 template_proposal_changed`, `409 template_mapping_blocked` |
+| `PATCH /templates/{id}/mapping`       | Manager     | JSON `MappingSelection`    | `200 TemplateProposal`                                   | `409 template_not_reviewable`, `409 template_proposal_changed`, `422 invalid_mapping_choice`   |
+| `POST /templates/{id}/field-editor`   | Manager     | JSON `FieldOptionsRequest` | `200 FieldEditorOptions`                                 | `409 template_not_reviewable`, `409 template_proposal_changed`, `422 invalid_field_edit`       |
+| `PATCH /templates/{id}/fields`        | Manager     | JSON `FieldMutation`       | `200 TemplateProposal`                                   | `409 template_not_reviewable`, `409 template_proposal_changed`, `422 invalid_field_edit`       |
+| `POST /templates/{id}/draft`          | Manager     | Empty                      | `201 TemplateProposal`                                   | `409 template_source_unavailable`                                                              |
+| `POST /templates/{id}/confirm`        | Manager     | JSON `ConfirmTemplate`     | `200 TemplateVersion`                                    | `409 template_not_reviewable`, `409 template_proposal_changed`, `409 template_mapping_blocked` |
+| `POST /templates/{id}/activate`       | Manager     | Empty                      | `200 TemplateVersion`                                    |                                                                                                |
+| `POST /templates/{id}/cancel`         | Manager     | Empty                      | `204`                                                    | `409 template_already_confirmed`                                                               |
+| `DELETE /templates/{id}`              | Manager     | JSON `TemplateRevision`    | `204`                                                    | `409 template_already_confirmed`, `409 template_proposal_changed`                              |
+| `DELETE /positions/{id}`              | Manager     | Empty                      | `204`                                                    |                                                                                                |
+| `DELETE /candidates/{id}`             | Manager     | Empty                      | `204`                                                    |                                                                                                |
 
 ### Common HTTP rules
 
@@ -539,7 +619,8 @@ addition to the common status rules below.
   for a missing, expired, or revoked session. A signed-in Consultant on
   a Manager route receives `403 forbidden`, regardless of resource
   existence. An allowed caller receives `404 not_found` for a missing,
-  deleted, or inaccessible path resource.
+  deleted, or inaccessible path resource, except where an operation defines
+  an idempotent success for an absent resource.
 - **Origin.** Every `POST`, `PATCH`, and `DELETE` requires `Origin` to
   equal the configured web/API origin, including scheme and port. Reject
   missing, null, or mismatched origins with `403 invalid_origin` before
@@ -547,11 +628,11 @@ addition to the common status rules below.
 - **Transport.** A body labeled JSON uses `application/json`. Multipart
   uses `multipart/form-data` with a boundary. Return
   `415 unsupported_media_type` for a different media type and
-  `400 malformed_request` for invalid JSON syntax or malformed multipart.
-  Return `422 invalid_request` for a parsed body with missing, extra,
-  duplicate singleton, or invalid fields, a nonempty body on an empty
-  route, or unexpected query parameters. A `204` response has an empty
-  body.
+  `400 request_json_invalid` for invalid JSON. Multipart failures distinguish
+  a missing boundary, invalid encoding, and an incomplete upload. Field validation
+  identifies missing, extra, duplicate, and invalid properties. Unexpected query
+  parameters and request bodies on empty routes have separate codes. A `204`
+  response has an empty body.
 - **Order.** Check session and role on protected routes, then origin on
   mutation routes. Check path access before returning a cached result.
   Check the body envelope and key before new writes. A live-key replay
@@ -692,17 +773,21 @@ Batch uploads have one or more file parts named `files` in the
 submitted order.
 A replacement CV and a template upload each have one file part named
 `file`. Reject unexpected names, missing required parts, wrong part
-kinds, and repeated singleton parts as `422 invalid_request`.
+kinds, and repeated singleton parts as `422 upload_parts_invalid`.
 The byte limit applies to each file independently. A single-file
 upload over the limit returns `413 file_too_large`. In a batch the
 oversized file gets an issue entry.
+
+Accept CV PDFs with up to 10 pages. A replacement upload with more pages
+returns `413 pdf_page_limit_exceeded`. In a batch, the PDF gets an issue entry
+with the same code. The worker also applies the limit when reading a saved CV.
 
 ### Batch CV uploads
 
 `BatchResult` has `accepted: AcceptedFile[]` and `issues: FileIssue[]`.
 `AcceptedFile` has `file_index: int`, `candidate_id: string`,
 `cv_revision_id: string`, and `job_id: string`. A `FileIssue` has
-`file_index: int` and `code: "file_too_large" | "invalid_pdf"`.
+`file_index: int` and `code: "file_too_large" | "invalid_pdf" | "pdf_password_required" | "pdf_empty" | "pdf_page_limit_exceeded"`.
 Use a zero-based index and preserve input order within each array.
 
 When at least one file passes format and size validation, return `201`.
@@ -773,7 +858,7 @@ or cancellation.
 | Field                           | Type and meaning                                                                                          |
 | ------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `proposal_id`, `filename`       | Strings. ID and normalized upload name.                                                                   |
-| `revision`                      | Integer. Starts at 0. Increments on initial review publication and each saved selection.                  |
+| `revision`                      | Integer. Starts at 0. Increments on recovery enqueue, review publication and each saved selection.        |
 | `analysis_job_id`               | String. The original analysis job.                                                                        |
 | `analysis_state`                | `JobState \| null`. Null when cancellation stopped it before a terminal outcome.                          |
 | `next_attempt_at`, `error_code` | `timestamp \| null` and `AnalysisErrorCode \| null`. Set only in `retry_wait` and `failed`, respectively. |
@@ -781,6 +866,8 @@ or cancellation.
 | `confirmed_version_id`          | String or null. Set on confirmation.                                                                      |
 | `mapping`                       | `MappingSummary \| null`. Present for reviewable and confirmed proposals.                                 |
 | `issues`                        | `ReviewIssue[]`. Empty if there is no mapping.                                                            |
+| `editable_targets`              | Array of field IDs with eligible `ReviewChoice[]` entries for the current draft.                          |
+| `can_retry_analysis`            | Boolean. An eligible failed analysis can retry using the stored source.                                   |
 
 The Word engine supplies a display projection from the saved package.
 `MappingSummary` has `fields: ReviewField[]`, `groups: ReviewGroup[]`,
@@ -799,14 +886,26 @@ A `ReviewIssue` has `code: MappingIssueCode`, `message: string`,
 `severity: "warning" | "blocking"`, nullable string
 `field_id`, `group_id`, and `location`, and
 `choices: ReviewChoice[]`. Each `ReviewChoice` has
-`id: string` and `context: string`. Only `ambiguous_target` has
-choices. Use the word engine's validated IDs and plain-text descriptions.
+`id: string` and `context: string`. A blocking issue for an editable
+field can include the same eligible choices shown in `editable_targets`.
+Use the Word engine's validated IDs and plain-text descriptions.
 
 - **Upload and poll.** Upload creates a pending proposal and queued
   analysis job. It returns revision 0, `mapping: null`, and
-  `issues: []`. Publishing a current analysis result sets revision 1
-  and `reviewable` even if issues remain. Failed analysis stays pending
-  with a failed job and can be canceled.
+  `issues: []`. Publishing the initial review advances revision 0 to 1
+  and sets `reviewable` even if issues remain. An invalid model assignment
+  can receive one semantic repair. A genuine ambiguity can go directly to
+  review. Manual corrections run the Word validator without a model call.
+- **Retry.** Submit `{expected_revision}` for an eligible failed proposal.
+  Requeue its existing job with the saved Word source and increment the
+  proposal revision. Repeating the request while this recovery is in
+  flight returns its current status. Publishing the new draft advances
+  the revision again.
+- **Word view.** Send `expected_revision` and `mode`. The `original` mode opens the stored source layout. The `draft` mode inserts illustrative values at valid mapped locations. The `field` mode also takes the same `change` as `PATCH /fields`. The `location` mode takes `field_id` and `choice_id` as in `PATCH /mapping`. Both pending modes apply the existing edit validation to a disposable copy. The response contains ordered `pages` with dimensions in PDF points, a base64 JPEG and screen reader text. The `locations` map provides zero-based page indices and a top offset as a fraction of page height for a paragraph or field. Locations may be absent when the renderer cannot resolve them. The route creates no artefacts or database changes and all responses use `Cache-Control: no-store`.
+- **Preview.** Submit `{expected_revision}` for a reviewable draft with
+  zero blockers. Render synthetic values through the production Word engine
+  and return `Fabrikam_Template_Preview.docx`. The preview creates no
+  Candidate, report artifact or template version.
 - **Select.** `MappingSelection` has `expected_revision: int`,
   `field_id: string`, and `choice_id: string`. Require a nonnegative
   revision. Require a reviewable proposal, then check the revision and
@@ -832,6 +931,12 @@ choices. Use the word engine's validated IDs and plain-text descriptions.
   in-flight work and discard the unconfirmed mapping and DOCX. Keep
   proposal metadata for status and request replay. A canceled proposal
   remains canceled on repeat. A confirmed proposal cannot be canceled.
+- **Delete.** Delete a pending, failed, canceled or reviewable proposal at the
+  expected revision. Remove its Word source, review and analysis job in one
+  transaction. An already absent proposal returns `204`. Replaying an unexpired
+  upload key for a deleted proposal returns `404 not_found`. A fresh upload
+  requires a new key. Confirmed proposals stay linked to their versions in
+  Version history and return `409 template_already_confirmed` on deletion.
 
 ```json
 {
@@ -868,13 +973,14 @@ choices. Use the word engine's validated IDs and plain-text descriptions.
 ### Status and downloads
 
 `JobState` is `queued`, `running`, `retry_wait`, `succeeded`, or
-`failed`. `JobErrorCode` is `model_rate_limited` after the final 429,
-`model_request_over_budget`, `model_call_failed`, or `internal_error`.
-`AnalysisErrorCode` extends those codes with `template_analysis_failed`
-for invalid model output or an analysis error without a mapping review.
-`ReportErrorCode` extends them with `invalid_extraction_result`,
-`report_render_failed`, and `not_a_cv`. These codes are job outcomes,
-returned in successful status responses.
+`failed`. The status response carries the persisted failure code. Model errors
+identify access or deployment problems, timeouts, connection or transport failures,
+response format errors, filtering, and truncation. Template errors identify the
+Word mapping validation or review step that failed. CV and rendering errors
+identify selection, evidence, field scope, and document failures. A previously
+saved CV above the page limit reports `pdf_page_limit_exceeded`. See the enums
+in `backend/fabrikam/contracts/failures.py` and the endpoint schemas in
+`docs/openapi.json` for the complete code sets. Existing jobs retain legacy codes.
 
 `CandidateStatus` has `candidate_id: string`, `position_id: string`,
 `latest_cv_revision_id: string`, `latest_cv_filename: string`,
@@ -974,10 +1080,8 @@ Use a navy paragraph rule (`18365D`) under the report title, a header
 | v1       | Empty paragraph                      | Preserve blank Comments.                                                                                                                                                                                  |
 | v2       | `[Add your assessment in Word]`      | Preserve the prompt verbatim in gray italic.                                                                                                                                                              |
 
-Give the membership field no removable block so it exercises the warning
-and inline blanking rules. Other root fields and nested fields have embedded
-targets. In `v2`, an absent location removes the line and an absent
-membership leaves the label blank. For comparable table coverage, create
+Give the membership field no removable block to exercise automatic line removal.
+Other root fields and nested fields have embedded targets. In `v2`, missing Location and Membership lines both disappear. For comparable table coverage, create
 `v1-table.docx` by putting the two career prototypes in separate rows
 of one table. Put the employer and role values in their respective row
 cells with the same ordering. Clone complete rows and keep the original
@@ -1187,8 +1291,7 @@ The download is `Alex_Example_Platform_Lead_Fabrikam.docx`. In v1,
 the report has neither field and Comments are blank. In v2,
 `Membership: Synthetic Engineering Guild` appears with the value in
 bold Calibri, and the missing Location line is removed. With
-`example-cv-missing.pdf`, v2 shows `Membership:` with a blank value and
-removes the Location line. Both v2 reports keep the gray italic Comments
+`example-cv-missing.pdf`, v2 omits both the Membership and Location lines. Both v2 reports keep the gray italic Comments
 prompt. Inspect the changed parts as XML and compare the copied header,
 footer, layout, title rule, and neighboring run and tab properties with
 the source. Check that filled targets contain the expected values and the
@@ -1215,7 +1318,7 @@ from the CV pages at their new page numbers.
 | Submit `[cv-over-limit.pdf, example-cv.pdf]` with an active template.                                                                                                         | `201` with `file_too_large` at index 0 and one accepted item at index 1.                                                                                                                                                                   |
 | Submit `[unreadable.pdf]` with an active template. Retry on the same key with the corrected file.                                                                             | First return `422 invalid_batch` and create no Candidates or jobs. The corrected request creates one Candidate, revision, and job.                                                                                                         |
 | Upload `v2-ambiguous.docx` and read the completed analysis. Confirm revision 1, select choice 1 at revision 1, and repeat both requests at revision 1.                        | Initial confirmation returns `409 template_mapping_blocked`. Selection returns revision 2. Both stale writes return `409 template_proposal_changed` with revision 2. The analysis runs once.                                               |
-| Confirm revision 2 twice and activate it. Upload `example-cv.pdf` to an existing Position and `example-cv-missing.pdf` to two Positions.                                      | One confirmed version. The same app build renders membership when present. Both missing-value reports keep the Membership label blank and omit Location.                                                                                   |
+| Confirm revision 2 twice and activate it. Upload `example-cv.pdf` to an existing Position and `example-cv-missing.pdf` to two Positions.                                      | One confirmed version. The same app build renders membership when present. Both missing-value reports omit the Membership and Location lines.                                                                                              |
 | Upload the letter as a replacement for a Candidate with a CV report. Select **Generate again**, then replace the letter with `example-cv-revised.pdf` and generate once more. | Saving a replacement queues nothing. The letter's generation fails with `not_a_cv` and the prior CV report remains available. The valid replacement succeeds on the same Candidate and the download includes Principal Engineer.           |
 
 ## Acceptance cases across branches
@@ -1230,7 +1333,7 @@ recovery. [Product acceptance cases](../SPEC.md#testing-decisions)
 | Send a mutation with a foreign or missing origin, including a matching request replay.                             | `403 invalid_origin`. The route returns no cached data and performs no write.                                                                                                                                       |
 | Open a Position before template activation.                                                                        | Detail has `active_template_version_id: null`. A well-formed batch returns `409 no_active_template`.                                                                                                                |
 | A second Consultant opens the first Consultant's Position and Candidate and requests a report.                     | Both roles can collaborate. The saved creator is the first Consultant. Manager-only routes return `403 forbidden` to either Consultant.                                                                             |
-| Submit a batch with the wrong field name or zero file parts, or repeat the singleton `file` part on a replacement. | `422 invalid_request`. No key or records are saved. Correct the request with the same key and it succeeds.                                                                                                          |
+| Submit a batch with the wrong field name or zero file parts, or repeat the singleton `file` part on a replacement. | `422 upload_parts_invalid`. No key or records are saved. Correct the request with the same key and it succeeds.                                                                                                     |
 | Open a report route before the first generation finishes.                                                          | An allowed caller gets `404 report_not_available`. An unauthenticated caller gets 401, before looking up the artifact.                                                                                              |
 | Two Managers select against the same proposal revision.                                                            | One gets the updated review. The other gets the new revision in the conflict. Confirmation of the new revision creates one version.                                                                                 |
 | Cancel during analysis.                                                                                            | A late result cannot publish mapping or confirm. Repeating cancel returns 204.                                                                                                                                      |

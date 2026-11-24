@@ -4,7 +4,7 @@ Build from an integrated commit that contains the portal, worker, model adapter,
 
 ## Redeploy the hosted evaluation
 
-Run this from the repository root in the infrastructure checkout, signed in to Azure CLI.
+Run this from the repository root, signed in to Azure CLI.
 The deployment identity needs permission to deploy the apps and read their Container App secrets.
 
 ```bash

@@ -1,13 +1,16 @@
 """Use the public routes and durable queue with only the model transport stubbed."""
 
 import json
+import re
 from typing import Literal
 
 import pymupdf
+import pytest
 from fabrikam.accounts import seed_account
 from fabrikam.api.app import create_app
-from fabrikam.contracts.model import ModelRequest, ModelResponse
+from fabrikam.contracts.model import ModelRateLimited, ModelRequest, ModelResponse
 from fabrikam.database import connect, fetch
+from fabrikam.docx import slots
 from fabrikam.engines import default_pdf, default_word
 from fabrikam.worker.pipeline import Worker
 from fabrikam.worker.queue import Queue, worker_lease
@@ -21,6 +24,7 @@ from tests.fixtures.model_responses import (
 )
 from tests.fixtures.portal import Clock
 from tests.fixtures.template_analysis import template_analysis_response
+from tests.fixtures.x_columns import XColumnProvider, x_column_template
 from tests.test_portal import (
     AUTH,
     ORIGIN,
@@ -42,6 +46,7 @@ __all__ = ["database"]
 class WorkflowProvider:
     def __init__(self) -> None:
         self.cv_calls: list[str] = []
+        self.report_dates: list[str] = []
 
     def estimate_input_tokens(self, request: ModelRequest) -> int:
         return 600
@@ -63,16 +68,148 @@ class WorkflowProvider:
         else:
             response = cv_response(version=version)
         if "root" in request.response_schema["properties"]:
+            metadata = request.input_text.rsplit(
+                "--- Report assignment metadata ---\n", 1
+            )[1]
+            assert json.loads(metadata.splitlines()[0].removeprefix("position: ")) == {
+                "job_title": "Platform Lead",
+                "hiring_company": "Example Hiring",
+            }
+            self.report_dates.append(metadata.splitlines()[-1])
             self.cv_calls.append("extract")
             return extraction_response(response)
+        assert "Report assignment metadata" not in request.input_text
         self.cv_calls.append("classify")
         return selection_response(response)
+
+
+@pytest.mark.parametrize(
+    "interruption", ["none", "rate_limit", "before_dispatch", "after_dispatch"]
+)
+async def test_report_repairs_invalid_model_output_in_the_same_job(
+    database: str, interruption: str
+) -> None:
+    class WorkerInterrupted(BaseException):
+        pass
+
+    clock = Clock()
+
+    class RepairProvider(WorkflowProvider):
+        def estimate_input_tokens(self, request: ModelRequest) -> int:
+            if (
+                request.purpose == "cv_extraction"
+                and "root" in request.response_schema["properties"]
+            ):
+                return 4500
+            return super().estimate_input_tokens(request)
+
+        async def send(self, request: ModelRequest) -> ModelResponse:
+            response = await super().send(request)
+            if (
+                request.purpose != "cv_extraction"
+                or "root" not in request.response_schema["properties"]
+            ):
+                return response
+            if self.cv_calls.count("extract") == 1 and "repair" not in self.cv_calls:
+                return ModelResponse(output_json='{"root":{"fields":{}}}')
+            assert "include both fields and groups" in request.system_prompt.lower()
+            self.cv_calls[-1] = "repair"
+            if interruption == "rate_limit" and self.cv_calls.count("repair") == 1:
+                raise ModelRateLimited(clock())
+            if interruption == "after_dispatch":
+                raise WorkerInterrupted()
+            return response
+
+    provider = RepairProvider()
+    interrupted = False
+
+    async def sleep(seconds: float) -> None:
+        nonlocal interrupted
+        if (
+            interruption == "before_dispatch"
+            and provider.cv_calls == ["classify", "extract"]
+            and not interrupted
+        ):
+            interrupted = True
+            raise WorkerInterrupted()
+        await clock.sleep(seconds)
+
+    for username, role in (("manager", "Manager"), ("consultant", "Consultant")):
+        await seed_account(database, username, USER_PASSWORD, role)
+    api = create_app(url=database, origin=ORIGIN, secure_cookie=True, clock=clock)
+    async with (
+        api.router.lifespan_context(api),
+        AsyncClient(
+            transport=ASGITransport(app=api), base_url=ORIGIN + "/api/v1", headers=AUTH
+        ) as client,
+    ):
+        async with worker_lease(database) as connection:
+            assert connection is not None
+            worker = Worker(
+                Queue(connection, clock, sleep, lambda: 0),
+                default_word(),
+                default_pdf(),
+                provider,
+            )
+            await sign_in(client, "manager")
+            proposal = await upload_template(client, "repair", template_bytes())
+            assert await worker.run_once()
+            confirmed = await confirm(client, proposal, 1)
+            assert confirmed.status_code == 200
+            version = confirmed.json()["template_version_id"]
+            assert (
+                await client.post(f"/templates/{version}/activate")
+            ).status_code == 200
+            await sign_in(client, "consultant")
+            pos = (await position(client))["position_id"]
+            batch_response = await batch(
+                client, pos, [file_part("files", "example.pdf", pdf_bytes())], "repair"
+            )
+            assert batch_response.status_code == 201
+            candidate_id = batch_response.json()["accepted"][0]["candidate_id"]
+            if interruption in ("before_dispatch", "after_dispatch"):
+                with pytest.raises(WorkerInterrupted):
+                    await worker.run_once()
+            else:
+                assert await worker.run_once()
+
+        if interruption == "rate_limit":
+            pending = (await client.get(f"/candidates/{candidate_id}")).json()
+            assert pending["latest_attempt"]["state"] == "retry_wait"
+            clock.advance(10)
+        if interruption != "none":
+            async with worker_lease(database) as replacement:
+                assert replacement is not None
+                worker = Worker(
+                    Queue(replacement, clock, sleep, lambda: 0),
+                    default_word(),
+                    default_pdf(),
+                    provider,
+                )
+                assert await worker.run_once()
+                assert not await worker.run_once()
+
+        result = (await client.get(f"/candidates/{candidate_id}")).json()
+        report = await download(client, candidate_id)
+        if interruption == "after_dispatch":
+            assert result["latest_attempt"]["error_code"] == "cv_result_schema"
+            assert report.status_code == 404
+        else:
+            assert result["latest_attempt"]["state"] == "succeeded"
+            assert report.status_code == 200
+            assert "Alex Example" in report_text(report)
+        expected = ["classify", "extract", "repair"]
+        if interruption == "rate_limit":
+            expected.append("repair")
+        assert provider.cv_calls == expected
 
 
 async def test_revised_template_download_traces_to_revision(database: str) -> None:
     for username, role in (("manager", "Manager"), ("consultant", "Consultant")):
         await seed_account(database, username, USER_PASSWORD, role)
     clock = Clock()
+    # Queue the first report a minute before UTC midnight.
+    clock.advance(12 * 3600 - 60)
     api = create_app(url=database, origin=ORIGIN, secure_cookie=True, clock=clock)
     versions: tuple[Literal["v1", "v2"], ...] = ("v1", "v2")
     provider = WorkflowProvider()
@@ -116,8 +253,11 @@ async def test_revised_template_download_traces_to_revision(database: str) -> No
             assert response.status_code == 201
             item = response.json()["accepted"][0]
             candidates[variant] = item["candidate_id"]
+            queued_date = clock().date().isoformat()
+            clock.advance(120)
             before = len(provider.cv_calls)
             assert await worker.run_once()
+            assert provider.report_dates[-1] == f"report_date: {queued_date}"
             assert provider.cv_calls[before:] == ["classify", "extract"]
             attachment = await download(client, item["candidate_id"])
             rendered = report_text(attachment)
@@ -253,4 +393,110 @@ async def test_revised_template_download_traces_to_revision(database: str) -> No
             )
         assert rendered_reports[0] == rendered_reports[1]
         lines = [line.strip() for line in rendered_reports[0].splitlines()]
-        assert "Membership:" in lines and all("Location:" not in line for line in lines)
+        assert not any(line.startswith(("Membership:", "Location:")) for line in lines)
+
+
+async def test_legacy_x_column_recovers_in_new_draft_with_version_snapshots(
+    database: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for username, role in (("manager", "Manager"), ("consultant", "Consultant")):
+        await seed_account(database, username, USER_PASSWORD, role)
+    clock = Clock()
+    api = create_app(url=database, origin=ORIGIN, secure_cookie=True, clock=clock)
+    source = x_column_template()
+    async with (
+        api.router.lifespan_context(api),
+        AsyncClient(
+            transport=ASGITransport(app=api), base_url=ORIGIN + "/api/v1", headers=AUTH
+        ) as client,
+        worker_lease(database) as connection,
+    ):
+        assert connection is not None
+        worker = Worker(
+            Queue(connection, clock, clock.sleep, lambda: 0),
+            default_word(),
+            default_pdf(),
+            XColumnProvider(),
+        )
+        await sign_in(client, "manager")
+        # Reproduce the former scanner and confirmation behavior on the same source.
+        with monkeypatch.context() as legacy:
+            legacy.setattr(slots, "_X_COLUMN", re.compile(r"(?!)"))
+            original = await upload_template(client, "original-x", source)
+            assert await worker.run_once()
+            confirmed = await confirm(client, original, 1)
+        assert confirmed.status_code == 200
+        old = confirmed.json()["template_version_id"]
+        assert (await client.post(f"/templates/{old}/activate")).status_code == 200
+
+        await sign_in(client, "consultant")
+        pos = (await position(client))["position_id"]
+        uploaded = await batch(
+            client, pos, [file_part("files", "example.pdf", pdf_bytes())], "cv-x"
+        )
+        assert uploaded.status_code == 201
+        candidate_id = uploaded.json()["accepted"][0]["candidate_id"]
+        assert await worker.run_once()
+        initial = await download(client, candidate_id)
+        assert "XXXX\tLead Engineer" in report_text(initial)
+        assert (await client.post(f"/templates/{old}/draft")).status_code == 403
+
+        await sign_in(client, "manager")
+        response = await client.post(f"/templates/{old}/draft")
+        assert response.status_code == 201
+        draft = response.json()["proposal_id"]
+        assert response.json()["review_state"] == "pending"
+        assert await worker.run_once()
+        review = (await client.get(f"/templates/{draft}")).json()
+        preview = await client.post(
+            f"/templates/{draft}/preview",
+            json={"expected_revision": review["revision"]},
+        )
+        assert "Sample Role period\tSample Role" in report_text(preview)
+        confirmed = await confirm(client, draft, review["revision"])
+        assert confirmed.status_code == 200
+        new = confirmed.json()["template_version_id"]
+        assert new != old
+        assert (await client.get("/templates")).json()["active_version_id"] == old
+
+        await sign_in(client, "consultant")
+
+        async def queue_report(request_key: str) -> str:
+            queued = await client.post(
+                f"/candidates/{candidate_id}/generations",
+                headers={"idempotency-key": request_key},
+            )
+            assert queued.status_code == 202
+            return queued.json()["job_id"]
+
+        queued_old = await queue_report("old-x")
+        await sign_in(client, "manager")
+        assert (await client.post(f"/templates/{new}/activate")).status_code == 200
+        await sign_in(client, "consultant")
+        assert await worker.run_once()
+        assert "XXXX\tLead Engineer" in report_text(
+            await download(client, candidate_id)
+        )
+        queued_new = await queue_report("new-x")
+        assert await worker.run_once()
+        corrected = report_text(await download(client, candidate_id))
+        assert "Mar 2023–Present\tLead Engineer" in corrected
+        assert "[Retain this prompt]" in corrected
+        assert "XXXX" not in corrected
+
+        async with connect(database) as db:
+            records = await (
+                await db.execute(
+                    """SELECT j.id, j.version_id, a.docx FROM jobs j
+                       JOIN report_artifacts a ON a.job_id=j.id
+                       WHERE j.candidate_id=%s ORDER BY j.generation_number""",
+                    (candidate_id,),
+                )
+            ).fetchall()
+            assert [r["version_id"] for r in records] == [old, old, new]
+            assert records[0]["docx"] == initial.content
+            assert [r["id"] for r in records[1:]] == [queued_old, queued_new]
+            kept_source = await fetch(
+                db, "SELECT docx FROM template_proposals WHERE id=%s", (draft,)
+            )
+            assert kept_source is not None and kept_source["docx"] == source

@@ -42,7 +42,7 @@ def transport(
         }
     else:
         media = "application/json"
-        schema = body.model_json_schema()
+        schema = body.model_json_schema(ref_template="#/components/schemas/{model}")
     metadata["requestBody"] = {"required": True, "content": {media: {"schema": schema}}}
     return metadata
 
@@ -55,6 +55,7 @@ def generate(application: FastAPI, portal_routes: list[APIRoute]) -> dict[str, o
         servers=[{"url": "/api/v1"}],
     )
     paths = document["paths"]
+    components = document["components"]
     for route in portal_routes:
         methods = paths["/api/v1" + route.path]
         calls = {dep.call for dep in route.dependant.dependencies}
@@ -67,6 +68,13 @@ def generate(application: FastAPI, portal_routes: list[APIRoute]) -> dict[str, o
         )
         for method in route.methods:
             operation = methods[method.lower()]
+            schema = (
+                operation.get("requestBody", {})
+                .get("content", {})
+                .get("application/json", {})
+                .get("schema", {})
+            )
+            components["schemas"].update(schema.pop("$defs", {}))
             operation["x-access"] = access
             operation["security"] = [] if access == "Credentials" else [{"session": []}]
             if method in {"POST", "PATCH", "DELETE"}:
@@ -91,7 +99,6 @@ def generate(application: FastAPI, portal_routes: list[APIRoute]) -> dict[str, o
     document["paths"] = {
         path.removeprefix("/api/v1"): value for path, value in paths.items()
     }
-    components = document["components"]
     components["securitySchemes"] = {
         "session": {"type": "apiKey", "in": "cookie", "name": COOKIE}
     }

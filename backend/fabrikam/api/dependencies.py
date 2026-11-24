@@ -9,7 +9,7 @@ from fastapi import Depends, Request
 from psycopg_pool import AsyncConnectionPool
 
 from fabrikam.api.entra import principal_user
-from fabrikam.api.http import ApiError, invalid, timestamp
+from fabrikam.api.http import ApiError, timestamp
 from fabrikam.database import Connection, fetch
 from fabrikam.engines import PdfEngine, WordEngine
 
@@ -52,7 +52,11 @@ def validate_envelope(request: Request, config: Portal) -> None:
     ) != [config.origin]:
         raise ApiError(403, "invalid_origin", "Use the portal origin for this action.")
     if request.scope["query_string"]:
-        raise invalid()
+        raise ApiError(
+            422,
+            "query_parameters_unsupported",
+            "Remove query parameters from this portal request.",
+        )
 
 
 async def get_session(

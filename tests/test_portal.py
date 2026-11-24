@@ -6,7 +6,9 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from importlib.resources import files as resource_files
 from io import BytesIO
+from threading import Event
 
+import pymupdf
 import pytest
 import pytest_asyncio
 from docx import Document
@@ -23,7 +25,9 @@ from fabrikam.contracts.model import (
     ModelRequest,
     ModelResponse,
 )
+from fabrikam.contracts.word import MappingReview, MappingValidationError
 from fabrikam.database import connect, fetch, new_id, rows
+from fabrikam.engines import default_pdf
 from fabrikam.migrations.__main__ import migrate
 from fabrikam.worker.pipeline import Worker
 from fabrikam.worker.queue import ClaimLost, Executor, Queue, worker_lease
@@ -268,7 +272,10 @@ async def test_sessions_origin_rbac_and_idempotency_expiry(app: PortalTest) -> N
         ("/templates/missing/mapping", "PATCH"),
         ("/templates/missing/activate", "POST"),
         ("/templates/missing/cancel", "POST"),
+        ("/templates/missing", "DELETE"),
         ("/templates/missing/confirm", "POST"),
+        ("/templates/missing/retry-analysis", "POST"),
+        ("/templates/missing/preview", "POST"),
         ("/positions/missing", "DELETE"),
         ("/candidates/missing", "DELETE"),
     ]:
@@ -401,9 +408,20 @@ async def test_migration_preserves_history_and_reselects_eligible_downloads(
 ) -> None:
     client = app.client
     now = app.clock()
-    login = await sign_in(client, "manager")
-    account = login.json()["account_id"]
-    pos = (await position(client))["position_id"]
+    pos = new_id()
+    async with connect(app.url) as connection:
+        manager = await fetch(
+            connection, "SELECT id FROM accounts WHERE username = 'manager'"
+        )
+        assert manager is not None
+        account = manager["id"]
+        await connection.execute(
+            """
+            INSERT INTO positions (id, job_title, hiring_company, created_by, created_at)
+            VALUES (%s, 'Platform Lead', 'Example Hiring', %s, %s)
+            """,
+            (pos, account, now),
+        )
     cv, letter = pdf_bytes(), pdf_bytes("letter")
     docx = template_bytes()
     parts = [file_part("files", "cv.pdf", cv)]
@@ -536,6 +554,8 @@ async def test_migration_preserves_history_and_reselects_eligible_downloads(
 
     await migrate(app.url)
     await migrate(app.url)
+    login = await sign_in(client, "manager")
+    assert login.json()["account_id"] == account
     existing = await status(client, "with-cv")
     assert existing["latest_attempt"]["state"] == "failed"
     assert existing["latest_attempt"]["error_code"] == "not_a_cv"
@@ -573,10 +593,18 @@ async def test_migration_preserves_history_and_reselects_eligible_downloads(
             await rows(connection, "SELECT * FROM report_artifacts ORDER BY id")
             == history
         )
-        assert (
-            await fetch(connection, "SELECT * FROM jobs WHERE id = 'waiting'")
-            == waiting
-        )
+        migrated = await fetch(connection, "SELECT * FROM jobs WHERE id = 'waiting'")
+        assert migrated is not None
+        assert migrated.pop("template_analysis_progress") is None
+        assert migrated.pop("cv_extraction_repair") is None
+        for column in (
+            "correction_proposal_id",
+            "correction_revision",
+            "correction_instruction",
+            "correction_result",
+        ):
+            assert migrated.pop(column) is None
+        assert migrated == waiting
         assert await fetch(connection, "SELECT COUNT(*) AS n FROM jobs") == {"n": 6}
         assert await fetch(connection, "SELECT COUNT(*) AS n FROM candidates") == {
             "n": 3
@@ -626,7 +654,9 @@ async def test_transport_and_size_limits(app: PortalTest) -> None:
             files=files,
             headers=key("reusable"),
         )
-        assert wrong.status_code == 422 and wrong.json()["code"] == "invalid_request"
+        assert (
+            wrong.status_code == 422 and wrong.json()["code"] == "upload_parts_invalid"
+        )
 
     truncated = await client.post(
         batch_path,
@@ -637,7 +667,7 @@ async def test_transport_and_size_limits(app: PortalTest) -> None:
         },
     )
     assert (
-        truncated.status_code == 400 and truncated.json()["code"] == "malformed_request"
+        truncated.status_code == 400 and truncated.json()["code"] == "upload_incomplete"
     )
     assert (
         await client.post(
@@ -648,7 +678,7 @@ async def test_transport_and_size_limits(app: PortalTest) -> None:
                 **key("x"),
             },
         )
-    ).json()["code"] == "malformed_request"
+    ).json()["code"] == "request_json_invalid"
     assert (await client.post("/positions", content=b"plain")).status_code == 415
     assert (await client.get("/positions?x=1")).status_code == 422
     assert (
@@ -697,6 +727,62 @@ async def test_transport_and_size_limits(app: PortalTest) -> None:
             headers=key("size"),
         )
         assert accepted.status_code == expected
+
+
+async def test_cv_page_limit(app: PortalTest, monkeypatch: pytest.MonkeyPatch) -> None:
+    pdf = default_pdf()
+    monkeypatch.setattr(app.pdf, "validate_pdf_upload", pdf.validate_pdf_upload)
+    with pymupdf.open() as document:
+        for _ in range(10):
+            document.new_page()
+        at_limit = document.tobytes()
+        document.new_page()
+        over_limit = document.tobytes()
+
+    await active_template(app)
+    client = app.client
+    pos = (await position(client))["position_id"]
+    mixed = await batch(
+        client,
+        pos,
+        [
+            file_part("files", "over-limit.pdf", over_limit),
+            file_part("files", "at-limit.pdf", at_limit),
+        ],
+        "pages",
+    )
+    assert mixed.status_code == 201
+    assert mixed.json()["issues"] == [
+        {"file_index": 0, "code": "pdf_page_limit_exceeded"}
+    ]
+    (accepted,) = mixed.json()["accepted"]
+    assert accepted["file_index"] == 1
+    candidate_path = f"/candidates/{accepted['candidate_id']}"
+    rejected = await client.post(
+        f"{candidate_path}/cv-revisions",
+        files=[file_part("file", "over-limit.pdf", over_limit)],
+        headers=key("replace-pages"),
+    )
+    assert rejected.status_code == 413
+    assert rejected.json()["code"] == "pdf_page_limit_exceeded"
+    assert (await client.get(candidate_path)).json()[
+        "latest_cv_revision_id"
+    ] == accepted["cv_revision_id"]
+
+    # Simulate a CV saved before the page limit was introduced.
+    async with connect(app.url) as connection:
+        await connection.execute(
+            "UPDATE cv_revisions SET pdf = %s WHERE id = %s",
+            (over_limit, accepted["cv_revision_id"]),
+        )
+    calls = len(app.provider.calls)
+    async with app.worker() as worker:
+        worker.pdf = pdf
+        assert await worker.run_once()
+    attempt = (await client.get(candidate_path)).json()["latest_attempt"]
+    assert attempt["state"] == "failed"
+    assert attempt["error_code"] == "pdf_page_limit_exceeded"
+    assert len(app.provider.calls) == calls
 
 
 async def test_template_selection_confirm_rollback_and_cancel(app: PortalTest) -> None:
@@ -771,6 +857,420 @@ async def test_template_selection_confirm_rollback_and_cancel(app: PortalTest) -
     canceled = (await client.get(f"/templates/{pending}")).json()
     assert canceled["review_state"] == "canceled" and canceled["analysis_state"] is None
     assert canceled["mapping"] is None and canceled["issues"] == []
+    blocked = await client.post(
+        f"/templates/{pending}/retry-analysis",
+        json={"expected_revision": canceled["revision"]},
+    )
+    assert blocked.status_code == 409
+    assert blocked.json()["code"] == "template_analysis_not_retryable"
+
+
+@pytest.mark.parametrize(
+    "state", ["queued", "running", "retry_wait", "failed", "canceled", "reviewable"]
+)
+async def test_delete_template_proposal(app: PortalTest, state: str) -> None:
+    client = app.client
+    await sign_in(client, "manager")
+    docx = template_bytes()
+    proposal_id = await upload_template(client, "discard", docx)
+    path = f"/templates/{proposal_id}"
+
+    if state == "reviewable":
+        await app.work()
+        stale = await client.request("DELETE", path, json={"expected_revision": 0})
+        assert stale.status_code == 409
+        assert stale.json()["code"] == "template_proposal_changed"
+    elif state == "canceled":
+        assert (await client.post(path + "/cancel")).status_code == 204
+
+    async with app.worker() as worker:
+        claim = None
+        outcome = None
+        if state in {"running", "retry_wait", "failed"}:
+            claim = await worker.queue.claim_next()
+            assert claim
+            if state == "running":
+                inputs = await worker.queue.inputs(claim)
+                outcome = await worker.analyze(
+                    inputs, Executor(worker.queue, claim, app.provider)
+                )
+            elif state == "failed":
+                await worker.queue.fail(claim, "template_analysis_failed")
+            elif state == "retry_wait":
+                await worker.queue.rate_limit(claim, ModelRateLimited(app.clock()))
+
+        record = (await client.get(path)).json()
+        request = {"expected_revision": record["revision"]}
+        for _ in range(2):
+            assert (
+                await client.request("DELETE", path, json=request)
+            ).status_code == 204
+        if claim:
+            with pytest.raises(ClaimLost):
+                await worker.queue.fail(claim, "internal_error")
+            if outcome:
+                with pytest.raises(ClaimLost):
+                    await worker.queue.succeed(claim, outcome)
+        assert await worker.queue.claim_next() is None
+
+    assert (await client.get(path)).status_code == 404
+    assert (await client.get("/templates")).json()["proposals"] == []
+    assert (await confirm(client, proposal_id, record["revision"])).status_code == 404
+    files = [file_part("file", "template.docx", docx)]
+    replay = await client.post("/templates", files=files, headers=key("discard"))
+    assert replay.status_code == 404 and replay.json()["code"] == "not_found"
+    assert await upload_template(client, "fresh", docx) != proposal_id
+
+
+async def test_confirmed_proposal_keeps_version_and_reports(app: PortalTest) -> None:
+    client = app.client
+    version_id = await active_template(app)
+    original = (await client.get("/templates")).json()["proposals"][0]
+    path = f"/templates/{original['proposal_id']}"
+    position_id = (await position(client))["position_id"]
+    parts = [file_part("files", "cv.pdf", pdf_bytes())]
+    saved = (await batch(client, position_id, parts, "historical")).json()
+    historical = saved["accepted"][0]["candidate_id"]
+    await app.work()
+    before = await download(client, historical)
+    assert before.status_code == 200
+    queued = (await batch(client, position_id, parts, "queued")).json()["accepted"][0][
+        "candidate_id"
+    ]
+    blocked = await client.request(
+        "DELETE", path, json={"expected_revision": original["revision"]}
+    )
+    assert blocked.status_code == 409
+    assert blocked.json()["code"] == "template_already_confirmed"
+    assert (await client.get("/templates")).json()["active_version_id"] == version_id
+    draft = await client.post(f"/templates/{version_id}/draft")
+    assert draft.status_code == 201 and draft.json()["mapping"] == original["mapping"]
+    await app.work()
+    assert (await download(client, historical)).content == before.content
+    assert (await download(client, queued)).status_code == 200
+
+
+async def test_retry_legacy_analysis_reuses_source_job_and_revision(
+    app: PortalTest,
+) -> None:
+    client = app.client
+    await sign_in(client, "manager")
+    docx = template_bytes("v2-ambiguous")
+    proposal_id = await upload_template(client, "recover", docx)
+    path = f"/templates/{proposal_id}"
+    retry_path = path + "/retry-analysis"
+    request = {"expected_revision": 0}
+    queued = (await client.get(path)).json()
+    assert queued["revision"] == 0 and not queued["can_retry_analysis"]
+    assert (await client.post(retry_path, json=request)).json()["code"] == (
+        "template_analysis_not_retryable"
+    )
+    async with app.worker() as worker:
+        claim = await worker.queue.claim_next()
+        assert claim is not None
+        await worker.queue.fail(claim, "template_analysis_failed")
+        await worker.queue.connection.execute(
+            """
+            UPDATE jobs SET retry_count = 2, template_analysis_progress = '{}'::jsonb
+            WHERE id = %s
+            """,
+            (claim.job_id,),
+        )
+    failed = (await client.get(path)).json()
+    assert failed["can_retry_analysis"]
+    assert (await client.get("/templates")).json()["proposals"] == [failed]
+
+    async with AsyncClient(
+        transport=client._transport, base_url=ORIGIN + "/api/v1", headers=AUTH
+    ) as other:
+        await sign_in(other, "second-manager")
+        responses = await asyncio.gather(
+            *[agent.post(retry_path, json=request) for agent in (client, other)]
+        )
+    assert [response.status_code for response in responses] == [202, 202]
+    recovery = responses[0].json()
+    assert responses[1].json() == recovery
+    assert recovery["proposal_id"] == proposal_id
+    assert recovery["analysis_job_id"] == failed["analysis_job_id"]
+    assert recovery["revision"] == 1 and recovery["analysis_state"] == "queued"
+    assert recovery["error_code"] is None and not recovery["can_retry_analysis"]
+    invalid_origin = await client.post(
+        retry_path, json=request, headers={"origin": "https://foreign.test"}
+    )
+    assert (
+        invalid_origin.status_code == 403
+        and invalid_origin.json()["code"] == "invalid_origin"
+    )
+    async with app.worker() as worker:
+        repeated_claim = await worker.queue.claim_next()
+        assert repeated_claim is not None and repeated_claim.job_id == claim.job_id
+        assert repeated_claim.token != claim.token
+        inputs = await worker.queue.inputs(repeated_claim)
+        assert inputs["source_docx"] == docx and inputs["retry_count"] == 0
+        assert inputs["template_analysis_progress"] is None
+        with pytest.raises(ClaimLost):
+            await worker.queue.fail(claim, "internal_error")
+        repeated = await client.post(retry_path, json=request)
+        assert (
+            repeated.status_code == 202
+            and repeated.json()["analysis_state"] == "running"
+        )
+        assert repeated.json()["revision"] == 1
+        await worker.queue.rate_limit(repeated_claim, ModelRateLimited(app.clock()))
+        waiting = (await client.get(path)).json()
+        assert waiting["analysis_state"] == "retry_wait"
+        assert (await client.post(retry_path, json=request)).json() == waiting
+        app.clock.advance(5)
+        due = await worker.queue.claim_next()
+        assert due is not None and due.job_id == claim.job_id
+        await worker.queue.fail(due, "model_call_failed")
+
+    stale = await client.post(retry_path, json=request)
+    assert (
+        stale.status_code == 409 and stale.json()["code"] == "template_proposal_changed"
+    )
+    assert stale.json()["current_revision"] == 1
+    second_recovery = await client.post(retry_path, json={"expected_revision": 1})
+    assert (
+        second_recovery.status_code == 202 and second_recovery.json()["revision"] == 2
+    )
+    assert app.provider.calls == []
+    await app.work()
+    published = (await client.get(path)).json()
+    assert published["proposal_id"] == proposal_id
+    assert published["analysis_job_id"] == claim.job_id
+    assert published["revision"] == 3 and published["review_state"] == "reviewable"
+    assert published["editable_targets"] and not published["can_retry_analysis"]
+    target = published["editable_targets"][0]
+    stale = await client.patch(
+        path + "/mapping",
+        json={
+            "expected_revision": 2,
+            "field_id": target["field_id"],
+            "choice_id": target["choices"][0]["id"],
+        },
+    )
+    assert stale.status_code == 409 and stale.json()["current_revision"] == 3
+    assert len(app.provider.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("error", "retain_source"),
+    [("model_call_failed", False), ("model_request_over_budget", True)],
+)
+async def test_retry_requires_recoverable_failure_and_source(
+    app: PortalTest, error: str, retain_source: bool
+) -> None:
+    client = app.client
+    await sign_in(client, "manager")
+    proposal_id = await upload_template(client, "ineligible", template_bytes())
+    async with app.worker() as worker:
+        claim = await worker.queue.claim_next()
+        assert claim is not None
+        await worker.queue.fail(claim, error)
+        if not retain_source:
+            await worker.queue.connection.execute(
+                "UPDATE template_proposals SET docx = NULL WHERE id = %s",
+                (proposal_id,),
+            )
+    path = f"/templates/{proposal_id}"
+    detail = (await client.get(path)).json()
+    assert not detail["can_retry_analysis"]
+    assert (await client.get("/templates")).json()["proposals"] == [detail]
+    rejected = await client.post(
+        path + "/retry-analysis", json={"expected_revision": 0}
+    )
+    assert rejected.status_code == 409
+    assert rejected.json()["code"] == "template_analysis_not_retryable"
+    assert (await client.get(path)).json() == detail
+
+
+async def test_saved_template_review_omits_warnings(app: PortalTest) -> None:
+    client = app.client
+    await sign_in(client, "manager")
+    proposal_id = await upload_template(
+        client, "legacy-warnings", template_bytes("v2-ambiguous")
+    )
+    await app.work()
+    warnings = [
+        {
+            "code": "no_removable_block",
+            "message": "A missing value will leave the surrounding line in place.",
+            "severity": "warning",
+            "field_id": field_id,
+            "group_id": None,
+            "location": None,
+            "choices": [],
+        }
+        for field_id in ("candidate_name", "location")
+    ]
+    async with connect(app.url) as connection:
+        await connection.execute(
+            """
+            UPDATE template_proposals
+            SET review = jsonb_set(review, '{issues}', %s || (review -> 'issues'))
+            WHERE id = %s
+            """,
+            (Jsonb(warnings), proposal_id),
+        )
+
+    detail = (await client.get(f"/templates/{proposal_id}")).json()
+    assert [issue["code"] for issue in detail["issues"]] == ["ambiguous_target"]
+    assert len(detail["issues"][0]["choices"]) == 2
+    assert (await client.get("/templates")).json()["proposals"] == [detail]
+
+
+async def test_saved_template_choices_and_revision_checked_preview(
+    app: PortalTest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = app.client
+    await sign_in(client, "manager")
+    docx = template_bytes("v2-ambiguous")
+    proposal_id = await upload_template(client, "editable-legacy", docx)
+    path = f"/templates/{proposal_id}"
+    await app.work()
+    async with connect(app.url) as connection:
+        await connection.execute(
+            """
+            UPDATE template_proposals
+            SET editable_targets = NULL,
+              review = jsonb_set(
+                jsonb_set(review, '{issues,0,code}', '"overlapping_targets"'),
+                '{issues,0,choices}', '[]'
+              )
+            WHERE id = %s
+            """,
+            (proposal_id,),
+        )
+    calls = app.word.editable_calls
+    legacy = (await client.get("/templates")).json()["proposals"][0]
+    targets = legacy["editable_targets"]
+    assert legacy["issues"][0]["code"] == "overlapping_targets"
+    assert legacy["issues"][0]["choices"] == targets[0]["choices"]
+    assert len(targets[0]["choices"]) == 2
+    assert all(set(choice) == {"id", "context"} for choice in targets[0]["choices"])
+    assert app.word.editable_calls == calls + 1
+    for _ in range(2):
+        assert (await client.get(path)).json() == legacy
+        assert (await client.get("/templates")).json()["proposals"] == [legacy]
+    assert app.word.editable_calls == calls + 1
+
+    preview_path = path + "/preview"
+    blocked = await client.post(preview_path, json={"expected_revision": 1})
+    assert (
+        blocked.status_code == 409
+        and blocked.json()["code"] == "template_mapping_blocked"
+    )
+    assert app.word.preview_calls == 0
+    selection = {
+        "expected_revision": 1,
+        "field_id": targets[0]["field_id"],
+        "choice_id": targets[0]["choices"][0]["id"],
+    }
+    forged = await client.patch(
+        path + "/mapping", json={**selection, "choice_id": "forged"}
+    )
+    assert (
+        forged.status_code == 422 and forged.json()["code"] == "invalid_mapping_choice"
+    )
+    assert (await client.get(path)).json() == legacy
+    saved = await client.patch(path + "/mapping", json=selection)
+    assert saved.status_code == 200
+    review = saved.json()
+    assert review["revision"] == 2 and review["issues"] == []
+    assert (await client.get(path)).json() == review
+    assert (await client.get("/templates")).json()["proposals"] == [review]
+    stale = await client.post(preview_path, json={"expected_revision": 1})
+    assert stale.status_code == 409 and stale.json()["current_revision"] == 2
+    invalid_origin = await client.post(
+        preview_path,
+        json={"expected_revision": 2},
+        headers={"origin": "https://foreign.test"},
+    )
+    assert (
+        invalid_origin.status_code == 403
+        and invalid_origin.json()["code"] == "invalid_origin"
+    )
+
+    started, release = Event(), Event()
+    render = app.word.render_mapping_preview
+
+    def slow_render(data: bytes, mapping: MappingReview) -> bytes:
+        started.set()
+        assert release.wait(timeout=5)
+        return render(data, mapping)
+
+    monkeypatch.setattr(app.word, "render_mapping_preview", slow_render)
+    racing_preview = asyncio.create_task(
+        client.post(preview_path, json={"expected_revision": 2})
+    )
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        moved = await client.patch(
+            path + "/mapping",
+            json={
+                **selection,
+                "expected_revision": 2,
+                "choice_id": review["editable_targets"][0]["choices"][0]["id"],
+            },
+        )
+    finally:
+        release.set()
+        raced = await racing_preview
+    assert moved.status_code == 200 and moved.json()["revision"] == 3
+    assert (
+        raced.status_code == 409 and raced.json()["code"] == "template_proposal_changed"
+    )
+    assert raced.json()["current_revision"] == 3
+    monkeypatch.setattr(app.word, "render_mapping_preview", render)
+
+    def fail_final_validation(*_: object) -> None:
+        raise MappingValidationError()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(app.word, "validate_approved_mapping", fail_final_validation)
+        rejected = await client.post(preview_path, json={"expected_revision": 3})
+        assert (
+            rejected.status_code == 409
+            and rejected.json()["code"] == "template_mapping_blocked"
+        )
+        assert app.word.preview_calls == 1
+
+    download = await client.post(preview_path, json={"expected_revision": 3})
+    assert download.status_code == 200
+    assert download.headers["content-disposition"] == (
+        'attachment; filename="Fabrikam_Template_Preview.docx"'
+    )
+    assert download.headers["content-type"] == (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    )
+    original = [p.text for p in Document(BytesIO(docx)).paragraphs]
+    expected = original.copy()
+    target = max(
+        index
+        for index, paragraph in enumerate(original)
+        if paragraph.startswith("Membership:")
+    )
+    expected[target] = "Membership: Synthetic Engineering Guild"
+    assert [p.text for p in Document(BytesIO(download.content)).paragraphs] == expected
+    assert (await client.get(path)).json() == moved.json()
+    async with connect(app.url) as connection:
+        stored = await fetch(
+            connection,
+            "SELECT docx FROM template_proposals WHERE id = %s",
+            (proposal_id,),
+        )
+        assert stored is not None and stored["docx"] == docx
+        for table in ("candidates", "report_artifacts", "template_versions"):
+            assert await fetch(
+                connection, f"SELECT count(*) AS total FROM {table}"
+            ) == {"total": 0}
+    assert len(app.provider.calls) == 1
+    confirmed = await confirm(client, proposal_id, 3)
+    assert confirmed.status_code == 200 and not confirmed.json()["is_active"]
+    listing = (await client.get("/templates")).json()
+    assert listing["active_version_id"] is None
+    assert listing["proposals"][0]["editable_targets"] == []
 
 
 async def test_non_cv_replacement_preserves_previous_report_until_valid_rerun(
@@ -933,6 +1433,13 @@ async def test_keys_on_every_submission_and_loss_replay(app: PortalTest) -> None
         "/templates", files=template_files, headers=key("template")
     )
     assert template_upload.status_code == 202
+    async with connect(app.url) as connection:
+        await connection.execute(
+            """
+            UPDATE submissions SET response = response - 'editable_targets' - 'can_retry_analysis'
+            WHERE operation = 'template.upload' AND request_key = 'template'
+            """
+        )
     template_replay = await client.post(
         "/templates", files=template_files, headers=key("template")
     )
@@ -1348,6 +1855,20 @@ def test_generated_openapi_matches_workflow_operations() -> None:
     assert "active_template_version_id" in schemas["PositionDetail"]["properties"]
     for model in ("ReportAttempt", "ReportArtifact"):
         assert "warning_code" not in schemas[model]["properties"]
+    for action in ("retry-analysis", "preview"):
+        operation = generated["paths"][f"/templates/{{id}}/{action}"]["post"]
+        assert operation["x-access"] == "Manager"
+        assert operation["security"] == [{"session": []}]
+        body = operation["requestBody"]["content"]["application/json"]["schema"]
+        assert body["required"] == ["expected_revision"]
+    preview = generated["paths"]["/templates/{id}/preview"]["post"]["responses"]["200"]
+    assert "Content-Disposition" in preview["headers"]
+    assert list(preview["content"].values()) == [
+        {"schema": {"type": "string", "format": "binary"}}
+    ]
+    assert {"editable_targets", "can_retry_analysis"} <= set(
+        schemas["TemplateProposal"]["required"]
+    )
     assert generated == json.loads(Path("docs/openapi.json").read_text())
 
 
@@ -1410,3 +1931,50 @@ async def test_entra_route_authorization(
             )
         ).status_code == 403
         assert (await client.delete("/session")).status_code == 403
+
+
+async def test_manager_sees_specific_mapping_failure_and_can_retry(
+    app: PortalTest,
+) -> None:
+    from fabrikam.contracts.failures import TemplateFailure
+    from fabrikam.contracts.word import MappingValidationError
+
+    await sign_in(app.client, "manager")
+    proposal_id = await upload_template(app.client, "error-code", template_bytes())
+    app.provider.outcomes.append(
+        MappingValidationError(
+            "private model output", code=TemplateFailure.SCHEMA_EXTRA
+        )
+    )
+    await app.work()
+    path = f"/templates/{proposal_id}"
+    response = await app.client.get(path)
+    assert response.json()["error_code"] == "template_schema_extra"
+    assert "private model output" not in response.text
+    assert response.json()["can_retry_analysis"]
+    assert (
+        await app.client.post(
+            path + "/retry-analysis",
+            json={"expected_revision": response.json()["revision"]},
+        )
+    ).status_code == 202
+    await app.work()
+    assert (await app.client.get(path)).json()["review_state"] == "reviewable"
+
+
+async def test_sign_in_limits_repeated_failures_per_account(app: PortalTest) -> None:
+    for _ in range(10):
+        response = await app.client.post(
+            "/session", json={"username": "manager", "password": "incorrect"}
+        )
+        assert response.status_code == 401
+    blocked = await app.client.post(
+        "/session", json={"username": "manager", "password": USER_PASSWORD}
+    )
+    assert blocked.status_code == 429
+    await sign_in(app.client, "consultant")
+    async with connect(app.url) as connection:
+        await connection.execute(
+            "UPDATE login_attempts SET started_at = now() - interval '5 minutes'"
+        )
+    await sign_in(app.client, "manager")

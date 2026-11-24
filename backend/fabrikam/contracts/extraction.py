@@ -1,16 +1,29 @@
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
+from datetime import date
 from typing import Annotated, Literal
 
 from pydantic import Field as PydanticField
 
 from .base import ContractModel
+from .failures import ExtractionFailure
+from .report_dates import ReportDateStyle
 
 
 class RequestedField(ContractModel):
     id: str
     description: str
+
+
+class RequestedReportDate(RequestedField):
+    style: ReportDateStyle
+
+
+def formatted_report_dates(
+    fields: Iterable[RequestedReportDate], as_of: date
+) -> dict[str, str]:
+    return {field.id: field.style.display(as_of) for field in fields}
 
 
 class RequestedGroup(ContractModel):
@@ -21,6 +34,7 @@ class RequestedGroup(ContractModel):
 
 class ExtractionRequest(ContractModel):
     template_version_id: str
+    report_dates: tuple[RequestedReportDate, ...] = ()
     fields: tuple[RequestedField, ...]
     groups: tuple[RequestedGroup, ...]
 
@@ -83,7 +97,22 @@ class ResultItem(ContractModel):
 class ExtractionResult(ContractModel):
     is_cv: bool
     root: ResultItem
+    report_dates: dict[str, str] = PydanticField(
+        default_factory=dict, exclude_if=lambda dates: not dates
+    )
 
 
 class ExtractionError(ValueError):
-    pass
+    def __init__(
+        self, message: str = "", *, code: ExtractionFailure | None = None
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+type CvRepairReason = Literal["response_shape", "mapping_keys"]
+
+
+class CvExtractionRepair(ContractModel):
+    status: Literal["repair_ready", "repair_started"]
+    reason: CvRepairReason

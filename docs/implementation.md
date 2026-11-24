@@ -103,8 +103,8 @@ values and verified CV extraction. Apply deterministic replacements to a copy
 of the package. Replace split-run text without flattening the paragraph.
 Clone original paragraphs or table rows for nested repeated items. Preserve
 headers, footers, styles, tab stops, Comments, and fixed wording. Remove a
-missing field's mapped removable line. For an inline target, keep the label
-and blank its value. Use the mapping's rule across Positions.
+missing field's mapped removable line. Omit an ordinary field paragraph when
+all its values are missing. Preserve shared values and protected content. Use the mapping's rule across Positions.
 
 **Acceptance.** Generate synthetic DOCX fixtures at test time. Prove that a
 split-run placeholder renders with its surrounding formatting intact, that two

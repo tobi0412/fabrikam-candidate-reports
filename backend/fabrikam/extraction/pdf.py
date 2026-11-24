@@ -9,7 +9,7 @@ import pymupdf
 
 from fabrikam.contracts.extraction import PageBox
 from fabrikam.contracts.model import ModelImage
-from fabrikam.contracts.uploads import UploadFormatError
+from fabrikam.contracts.uploads import PDF_PAGE_LIMIT, UploadFormatError
 
 # MuPDF diagnostics can include strings from the PDF.
 pymupdf.TOOLS.mupdf_display_errors(False)
@@ -48,8 +48,14 @@ class DocumentPages:
 def _open_pdf(pdf_bytes: bytes) -> Iterator[pymupdf.Document]:
     try:
         with pymupdf.open(stream=pdf_bytes, filetype="pdf") as pdf:
-            if not pdf.is_pdf or pdf.needs_pass or pdf.page_count == 0:
+            if pdf.needs_pass:
+                raise UploadFormatError("pdf_password_required")
+            if pdf.page_count == 0:
+                raise UploadFormatError("pdf_empty")
+            if not pdf.is_pdf:
                 raise UploadFormatError("invalid_pdf")
+            if pdf.page_count > PDF_PAGE_LIMIT:
+                raise UploadFormatError("pdf_page_limit_exceeded")
             yield pdf
     except UploadFormatError:
         raise

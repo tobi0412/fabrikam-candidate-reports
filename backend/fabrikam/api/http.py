@@ -6,11 +6,18 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Literal, Self
 
 from fastapi import Request
 from psycopg.types.json import Jsonb
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    model_validator,
+)
 from python_multipart.exceptions import MultipartParseError
 from starlette.datastructures import UploadFile
 from starlette.formparsers import (
@@ -19,6 +26,7 @@ from starlette.formparsers import (
     parse_options_header,
 )
 
+from fabrikam.contracts.word import FieldChange
 from fabrikam.database import Connection, fetch
 
 LIMIT = 15 * 1024 * 1024
@@ -38,10 +46,6 @@ def not_found() -> ApiError:
 
 def invalid() -> ApiError:
     return ApiError(422, "invalid_request", "Check the request fields.")
-
-
-def malformed() -> ApiError:
-    return ApiError(400, "malformed_request", "The request could not be parsed.")
 
 
 def timestamp(value: datetime | None) -> str | None:
@@ -76,26 +80,63 @@ class PositionInput(Input):
     hiring_company: TrimmedText
 
 
-class ConfirmTemplate(Input):
+class TemplateRevision(Input):
     expected_revision: int = Field(ge=0)
 
 
-class MappingSelection(ConfirmTemplate):
+class ConfirmTemplate(TemplateRevision):
+    pass
+
+
+class MappingSelection(TemplateRevision):
     field_id: OpaqueId
     choice_id: OpaqueId
+
+
+class FieldMutation(TemplateRevision):
+    change: FieldChange
+
+
+class CorrectionRequest(TemplateRevision):
+    instruction: TrimmedText = Field(max_length=500)
+
+
+class DocumentViewRequest(TemplateRevision):
+    mode: Literal["original", "draft", "field", "location"]
+    original: bool = False
+    selected: OpaqueId | None = None
+    change: FieldChange | None = None
+    field_id: OpaqueId | None = None
+    choice_id: OpaqueId | None = None
+
+    @model_validator(mode="after")
+    def check_mode(self) -> Self:
+        if (
+            (self.change is not None) != (self.mode == "field")
+            or (self.field_id is not None) != (self.mode == "location")
+            or (self.choice_id is not None) != (self.mode == "location")
+        ):
+            raise ValueError("Unexpected document view options")
+        return self
+
+
+class FieldOptionsRequest(TemplateRevision):
+    field_id: OpaqueId | None = None
 
 
 def unique_object(pairs: list[tuple[str, object]]) -> HttpData:
     result: HttpData = {}
     for key, value in pairs:
         if key in result:
-            raise invalid()
+            raise ApiError(
+                422, "request_duplicate_property", "Send each JSON property only once."
+            )
         result[key] = value
     return result
 
 
 def invalid_constant(_: str) -> object:
-    raise malformed()
+    raise ApiError(400, "request_json_invalid", "Send a valid JSON value.")
 
 
 def require_media(request: Request, expected: bytes) -> dict[bytes, bytes]:
@@ -107,26 +148,64 @@ def require_media(request: Request, expected: bytes) -> dict[bytes, bytes]:
     return options
 
 
-async def read_json[T: Input](request: Request, model: type[T]) -> T:
+async def read_json[T: Input](
+    request: Request, model: type[T], *, limit: int | None = None
+) -> T:
     require_media(request, b"application/json")
+    if limit is None:
+        raw = await request.body()
+    else:
+        buffer = bytearray()
+        async for chunk in request.stream():
+            if len(buffer) + len(chunk) > limit:
+                raise ApiError(
+                    413, "request_too_large", "The request exceeds the size limit."
+                )
+            buffer.extend(chunk)
+        raw = bytes(buffer)
     try:
         data = json.loads(
-            await request.body(),
+            raw,
             object_pairs_hook=unique_object,
             parse_constant=invalid_constant,
         )
     except (UnicodeError, ValueError, RecursionError):
-        raise malformed() from None
+        raise ApiError(
+            400, "request_json_invalid", "The request body could not be read as JSON."
+        ) from None
     try:
         return model.model_validate(data)
-    except ValidationError:
-        raise invalid() from None
+    except ValidationError as error:
+        issue = error.errors(
+            include_input=False, include_url=False, include_context=False
+        )[0]
+        location = issue["loc"]
+        field = location[0] if location and location[0] in model.model_fields else None
+        if issue["type"] == "missing" and field:
+            raise ApiError(
+                422, "request_field_missing", f"Supply the required field {field}."
+            ) from None
+        if issue["type"] == "extra_forbidden":
+            raise ApiError(
+                422,
+                "request_extra_property",
+                "The request contains an unexpected property.",
+            ) from None
+        raise ApiError(
+            422,
+            "request_field_invalid",
+            f"Check the value of {field}."
+            if field
+            else "Check the combination of request fields.",
+        ) from None
 
 
 async def require_empty(request: Request) -> None:
     async for chunk in request.stream():
         if chunk:
-            raise invalid()
+            raise ApiError(
+                422, "request_body_unexpected", "Send this request with an empty body."
+            )
 
 
 class UploadParser(MultiPartParser):
@@ -143,7 +222,11 @@ async def read_uploads(
 ) -> AsyncIterator[list["Upload"]]:
     options = require_media(request, b"multipart/form-data")
     if not options.get(b"boundary"):
-        raise malformed()
+        raise ApiError(
+            400,
+            "upload_boundary_missing",
+            "The upload is missing its multipart boundary.",
+        )
     parser = UploadParser(
         request.headers,
         request.stream(),
@@ -153,10 +236,16 @@ async def read_uploads(
     try:
         form = await parser.parse()
     except (MultiPartException, MultipartParseError):
-        raise malformed() from None
+        raise ApiError(
+            400, "upload_multipart_invalid", "The multipart upload could not be parsed."
+        ) from None
     try:
         if not parser.ended:
-            raise malformed()
+            raise ApiError(
+                400,
+                "upload_incomplete",
+                "The upload ended before the file transfer was complete.",
+            )
         parts = form.multi_items()
         field = "files" if batch else "file"
         files = [
@@ -165,7 +254,11 @@ async def read_uploads(
             if name == field and isinstance(value, UploadFile)
         ]
         if not files or len(parts) != len(files) or (not batch and len(files) != 1):
-            raise invalid()
+            raise ApiError(
+                422,
+                "upload_parts_invalid",
+                f"Send the file upload under the {field} field.",
+            )
         yield [await read_file(file, extension) for file in files]
     finally:
         await form.close()

@@ -1,3 +1,4 @@
+from datetime import date
 from typing import Protocol
 
 from fabrikam import docx
@@ -9,7 +10,14 @@ from fabrikam.contracts.extraction import (
 )
 from fabrikam.contracts.model import ModelExecutor
 from fabrikam.contracts.render import PositionValues, RenderedReport
-from fabrikam.contracts.word import MappingReview, MappingSummary, TemplateMapping
+from fabrikam.contracts.word import (
+    EditableFieldTargets,
+    FieldChange,
+    FieldEditorOptions,
+    MappingReview,
+    MappingSummary,
+    TemplateMapping,
+)
 from fabrikam.extraction import two_stage
 
 
@@ -21,12 +29,34 @@ class WordEngine(Protocol):
     def describe_mapping(
         self, docx_bytes: bytes, review: MappingReview
     ) -> MappingSummary: ...
+    def editable_targets(
+        self, docx_bytes: bytes, review: MappingReview
+    ) -> tuple[EditableFieldTargets, ...]: ...
     def select_mapping_target(
         self, docx_bytes: bytes, review: MappingReview, *, field_id: str, choice_id: str
+    ) -> MappingReview: ...
+    def field_editor_options(
+        self,
+        docx_bytes: bytes,
+        review: MappingReview,
+        *,
+        field_id: str | None,
+        draft_key: str,
+    ) -> FieldEditorOptions: ...
+    def change_mapping_field(
+        self,
+        docx_bytes: bytes,
+        review: MappingReview,
+        change: FieldChange,
+        *,
+        draft_key: str,
     ) -> MappingReview: ...
     def validate_approved_mapping(
         self, docx_bytes: bytes, mapping: TemplateMapping
     ) -> None: ...
+    def render_mapping_preview(
+        self, docx_bytes: bytes, review: MappingReview
+    ) -> bytes: ...
     def build_extraction_request(
         self, template_version_id: str, mapping: TemplateMapping
     ) -> ExtractionRequest: ...
@@ -47,6 +77,8 @@ class PdfEngine(Protocol):
         request: ExtractionRequest,
         *,
         executor: ModelExecutor,
+        position: PositionValues | None = None,
+        report_date: date | None = None,
         selection: CvSelection | None = None,
         save_selection: SaveCvSelection | None = None,
     ) -> ExtractionResult: ...

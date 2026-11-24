@@ -39,6 +39,13 @@ async function send(path: string, mutation?: Mutation, signal?: AbortSignal) {
     headers,
     body,
     signal,
+  }).catch((error: unknown) => {
+    if (signal?.aborted) throw error;
+    throw new PortalError(
+      0,
+      "portal_connection_failed",
+      "Your browser could not reach the portal. Check your connection and try again."
+    );
   });
   if (!res.ok) {
     if (res.status === 401 && path !== "/session")
@@ -54,8 +61,8 @@ async function send(path: string, mutation?: Mutation, signal?: AbortSignal) {
         )
       : new PortalError(
           res.status,
-          "internal_error",
-          "The request could not be completed."
+          "portal_error_response_invalid",
+          "The portal returned an unreadable error response."
         );
   }
   return res;
@@ -74,15 +81,67 @@ export async function read<T>(
 export async function mutate<T>(
   path: string,
   schema: ZodMiniType<T>,
-  mutation: Mutation
+  mutation: Mutation,
+  signal?: AbortSignal
 ): Promise<T> {
-  const response = await send(path, mutation);
+  const response = await send(path, mutation, signal);
   const payload: unknown = await response.json();
   return schema.parse(payload);
 }
 
-export async function remove(path: string, method: "POST" | "DELETE") {
-  await send(path, { method });
+export async function remove(
+  path: string,
+  method: "POST" | "DELETE",
+  body?: object
+) {
+  await send(path, { method, body });
+}
+
+const wordMediaType =
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+function attachmentFilename(header: string) {
+  const ascii = /(?:^|;)\s*filename\s*=\s*(?:"([^"]+)"|([^;]+))/i.exec(header);
+  const utf8 = /(?:^|;)\s*filename\*\s*=\s*UTF-8'[^']*'([^;]+)/i.exec(header);
+  let filename = ascii?.[1] ?? ascii?.[2];
+  if (utf8) {
+    try {
+      filename = decodeURIComponent(utf8[1].trim());
+    } catch {
+      // Use the fallback filename if the extended parameter is malformed.
+    }
+  }
+  const safe = filename?.split(/[\\/]/).pop()?.trim();
+  return safe && /\.docx$/i.test(safe)
+    ? safe
+    : "Fabrikam_Template_Preview.docx";
+}
+
+export async function downloadWordPreview(
+  path: string,
+  expectedRevision: number
+) {
+  const response = await send(path, {
+    method: "POST",
+    body: { expected_revision: expectedRevision },
+  });
+  if (response.headers.get("content-type")?.split(";")[0] !== wordMediaType) {
+    throw new PortalError(
+      response.status,
+      "invalid_preview",
+      "The preview did not return a Word document. Try downloading it again."
+    );
+  }
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = attachmentFilename(
+    response.headers.get("content-disposition") ?? ""
+  );
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function fileForm(file: File) {

@@ -1,3 +1,4 @@
+import json
 from collections.abc import Callable
 from io import BytesIO
 from pathlib import Path
@@ -19,11 +20,10 @@ from fabrikam.contracts.model import ModelRequest, ModelResponse
 from fabrikam.contracts.render import PositionValues, RenderError
 from fabrikam.contracts.uploads import UploadFormatError
 from fabrikam.contracts.word import (
-    BlockTarget,
-    ElementPath,
     InvalidMappingChoice,
     MappingValidationError,
     PositionSource,
+    ProtectedRegion,
     TextTarget,
 )
 from fabrikam.docx import (
@@ -35,14 +35,24 @@ from fabrikam.docx import (
     validate_approved_mapping,
     validate_docx_upload,
 )
-from fabrikam.docx.analysis import Proposal, ProposedField, ProposedTarget
+from fabrikam.docx.analysis import (
+    Proposal,
+    ProposedField,
+    ProposedTarget,
+    analyze_inventory,
+)
+from fabrikam.docx.package import Package
 from pydantic import ValidationError
 
 from tests.fixtures.documents import template_bytes
 from tests.fixtures.template_analysis import (
     template_analysis_proposal,
     template_analysis_response,
+    template_target,
 )
+
+pytestmark = pytest.mark.usefixtures("stub_template_reflection")
+
 
 POSITION = PositionValues(job_title="Platform Lead", hiring_company="Example Hiring")
 
@@ -60,10 +70,14 @@ class StubExecutor:
         return self.respond(request)
 
 
-def _with_proposal(change: Callable[[Proposal], Proposal]) -> StubExecutor:
+def _with_proposal(
+    change: Callable[[Proposal, ModelRequest], Proposal],
+) -> StubExecutor:
     def respond(request: ModelRequest) -> ModelResponse:
         return ModelResponse(
-            output_json=change(template_analysis_proposal(request)).model_dump_json()
+            output_json=change(
+                template_analysis_proposal(request), request
+            ).model_dump_json()
         )
 
     return StubExecutor(respond)
@@ -102,7 +116,7 @@ async def test_v2_formats_split_runs_and_protects_comments() -> None:
     mapping = review.mapping
     assert len(executor.requests) == 1
     assert not executor.requests[0].images
-    assert {issue.code for issue in review.issues} == {"no_removable_block"}
+    assert review.issues == ()
 
     request = build_extraction_request("template-v2", mapping)
     assert request.template_version_id == "template-v2"
@@ -120,8 +134,9 @@ async def test_v2_formats_split_runs_and_protects_comments() -> None:
     assert summary.candidate_name_field_id == "candidate_name"
     assert summary.fields[-1].can_remove_line
     assert summary.groups[0].groups[0].group_id == "roles"
-    assert summary.protected_regions[-1].context.endswith(
-        "Comments / [Add your assessment in Word]"
+    assert any(
+        region.context.endswith("Comments / [Add your assessment in Word]")
+        for region in summary.protected_regions
     )
 
     result = _result()
@@ -170,10 +185,33 @@ async def test_missing_values_follow_the_same_mapping_across_positions() -> None
         rendered = render_report(source, mapping, position, result)
         output = Document(BytesIO(rendered.docx_bytes))
         lines = [paragraph.text for paragraph in output.paragraphs]
-        assert "Membership: " in lines
+        assert not any(line.startswith("Membership:") for line in lines)
         assert not any(line.startswith("Location:") for line in lines)
         assert f"Assignment: {position.job_title}" in lines
         assert output.paragraphs[-1]._p.xml == original.paragraphs[-1]._p.xml
+
+
+async def test_missing_field_preserves_protected_text_on_its_line() -> None:
+    source = template_bytes("v2")
+    mapping = (await analyze_template(source, executor=StubExecutor())).mapping
+    membership = next(f for f in mapping.fields if f.id == "professional_membership")
+    assert isinstance(membership.target, TextTarget)
+    label = membership.target.model_copy(
+        update={"start": 0, "end": membership.target.start}
+    )
+    mapping = mapping.model_copy(
+        update={
+            "protected_regions": (
+                *mapping.protected_regions,
+                ProtectedRegion(kind="fixed_text", region=label),
+            ),
+        }
+    )
+    result = _result()
+    result.root.fields.pop(membership.id)
+    rendered = render_report(source, mapping, POSITION, result)
+    output = Document(BytesIO(rendered.docx_bytes))
+    assert "Membership: " in [p.text for p in output.paragraphs]
 
 
 @pytest.mark.parametrize("variant", ["v1", "v1-table"])
@@ -250,10 +288,10 @@ async def test_partial_report_drops_the_empty_career_prototype(
     lines = [p.text for p in output.paragraphs]
     assert "Assignment: Platform Lead" in lines
     assert "Confidential for Example Hiring." in lines
-    assert "Candidate: " in lines
+    assert not any(line.startswith("Candidate:") for line in lines)
     assert not any(line.startswith(("Employer", "Role", "Location")) for line in lines)
     if variant == "v2":
-        assert "Membership: " in lines
+        assert not any(line.startswith("Membership:") for line in lines)
     else:
         assert not output.tables[0].rows
 
@@ -261,7 +299,7 @@ async def test_partial_report_drops_the_empty_career_prototype(
 async def test_ambiguous_mapping_selection_renders_only_the_chosen_location() -> None:
     source = template_bytes("v2-ambiguous")
 
-    def reverse_choice_order(proposal: Proposal) -> Proposal:
+    def reverse_choice_order(proposal: Proposal, _request: ModelRequest) -> Proposal:
         field = proposal.fields[3]
         membership = field.model_copy(update={"candidates": field.candidates[::-1]})
         return proposal.model_copy(
@@ -269,7 +307,7 @@ async def test_ambiguous_mapping_selection_renders_only_the_chosen_location() ->
         )
 
     executor = _with_proposal(reverse_choice_order)
-    review = await analyze_template(source, executor=executor)
+    review = await analyze_inventory(Package(source), executor=executor)
     (issue,) = (issue for issue in review.issues if issue.severity == "blocking")
     assert issue.code == "ambiguous_target"
     assert issue.field_id == "professional_membership"
@@ -313,7 +351,7 @@ async def test_unsupported_target_opens_but_blocks_confirmation() -> None:
     review = await analyze_template(source, executor=StubExecutor())
     (issue,) = (issue for issue in review.issues if issue.severity == "blocking")
     assert issue.code == "unsupported_structure"
-    assert issue.field_id == "professional_membership"
+    assert issue.field_id == "membership"
     assert issue.location is not None and "text box" in issue.location
     assert not issue.choices
     with pytest.raises(MappingValidationError):
@@ -325,7 +363,7 @@ async def test_unsupported_target_opens_but_blocks_confirmation() -> None:
 async def test_digest_and_overlapping_targets_block_approval() -> None:
     source = template_bytes("v2")
 
-    def overlap(proposal: Proposal) -> Proposal:
+    def overlap(proposal: Proposal, _request: ModelRequest) -> Proposal:
         field = proposal.fields[3].model_copy(
             update={"candidates": proposal.fields[0].candidates}
         )
@@ -333,7 +371,7 @@ async def test_digest_and_overlapping_targets_block_approval() -> None:
             update={"fields": (*proposal.fields[:3], field, proposal.fields[4])}
         )
 
-    review = await analyze_template(source, executor=_with_proposal(overlap))
+    review = await analyze_inventory(Package(source), executor=_with_proposal(overlap))
     assert {
         (issue.field_id, issue.code)
         for issue in review.issues
@@ -361,18 +399,13 @@ async def test_digest_and_overlapping_targets_block_approval() -> None:
 async def test_only_safe_alternatives_are_offered() -> None:
     source = template_bytes("v2-ambiguous")
 
-    def add_invalid(proposal: Proposal) -> Proposal:
+    def add_invalid(proposal: Proposal, _request: ModelRequest) -> Proposal:
         field = proposal.fields[3]
         first = field.candidates[0]
-        tab_spanning = (
-            proposal.groups[0]
-            .fields[0]
-            .candidates[0]
-            .target.model_copy(update={"start": 0})
-        )
-        invalid = ProposedTarget(
-            target=first.target.model_copy(update={"end": 999}), removable_block=None
-        )
+        paragraph, _, end = proposal.groups[0].fields[0].candidates[0].target
+        tab_spanning = (paragraph, 0, end)
+        paragraph, start, _ = first.target
+        invalid = ProposedTarget(target=(paragraph, start, 999))
         membership = field.model_copy(
             update={
                 "candidates": (
@@ -388,12 +421,57 @@ async def test_only_safe_alternatives_are_offered() -> None:
             update={"fields": (*proposal.fields[:3], membership, proposal.fields[4])}
         )
 
-    review = await analyze_template(source, executor=_with_proposal(add_invalid))
+    review = await analyze_inventory(
+        Package(source), executor=_with_proposal(add_invalid)
+    )
     (issue,) = (issue for issue in review.issues if issue.severity == "blocking")
     assert [choice.context for choice in issue.choices] == [
         "Qualifications / Membership",
         "Career summary / Membership",
     ]
+
+
+async def test_model_locations_resolve_to_the_original_word_paths() -> None:
+    def respond(request: ModelRequest) -> ModelResponse:
+        paragraphs = json.loads(request.input_text)["paragraphs"]
+        paragraph = next(row for row in paragraphs if "[NAME]" in row["text"])
+        start = paragraph["text"].index("[NAME]")
+        return ModelResponse(
+            output_json=json.dumps(
+                {
+                    "fields": [
+                        {
+                            "id": "candidate_name",
+                            "label": "Candidate",
+                            "description": "Full name",
+                            "candidates": [
+                                {
+                                    "target": [
+                                        paragraph["id"],
+                                        start,
+                                        start + len("[NAME]"),
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                    "groups": [],
+                    "protected_regions": [],
+                    "candidate_name_field_id": "candidate_name",
+                }
+            )
+        )
+
+    source = template_bytes()
+    review = await analyze_inventory(Package(source), executor=StubExecutor(respond))
+    (field,) = review.mapping.fields
+    assert field.target is not None
+    assert field.target.paragraph.part == "word/document.xml"
+    assert field.target.paragraph.children == (0, 1)
+    assert (
+        describe_mapping(source, review).fields[0].target_context
+        == "Candidate report / Candidate"
+    )
 
 
 async def test_invalid_model_payload_is_a_failed_analysis() -> None:
@@ -418,13 +496,15 @@ async def test_renderer_rejects_wrong_scopes_and_empty_items() -> None:
     for field_id in ("employer", "assignment_title", "invented"):
         result = _result()
         result.root.fields[field_id] = None
-        with pytest.raises(RenderError, match="outside their mapped scope"):
+        with pytest.raises(RenderError, match="outside their mapped scope") as error:
             render_report(source, mapping, POSITION, result)
+        assert error.value.code == "report_field_scope"
 
     result = _result()
     result.root.groups["employment"] = (ResultItem(fields={}, groups={}),)
-    with pytest.raises(RenderError, match="empty repeat item"):
+    with pytest.raises(RenderError, match="empty repeat item") as error:
         render_report(source, mapping, POSITION, result)
+    assert error.value.code == "report_empty_record"
 
 
 async def test_word_text_is_literal_and_preserves_surrounding_formatting() -> None:
@@ -473,7 +553,7 @@ async def test_unsupported_word_structures_block_approval(
         and (
             issue.group_id == "roles"
             if invalid == "merged-row"
-            else issue.field_id == "professional_membership"
+            else issue.field_id == "membership"
         )
         for issue in review.issues
     )
@@ -486,43 +566,35 @@ async def test_nested_missing_value_removes_only_the_mapped_line() -> None:
     doc.tables[0].cell(1, 1).add_paragraph("Level: [LEVEL]")
     source = _save(doc)
 
-    def add_level(proposal: Proposal) -> Proposal:
+    def add_level(proposal: Proposal, request: ModelRequest) -> Proposal:
         employer = proposal.groups[0]
         role = employer.groups[0]
         title = role.fields[0]
-        path = title.candidates[0].target.paragraph
-        cell_path = path.model_copy(update={"children": path.children[:-1]})
-        index = path.children[-1] + 1
-        level_path = path.model_copy(update={"children": (*cell_path.children, index)})
         level = ProposedField(
             id="level",
             label="Level",
             description="The level stated for this role",
             source=title.source,
-            candidates=(
-                ProposedTarget(
-                    target=TextTarget(
-                        kind="text", paragraph=level_path, start=7, end=14
-                    ),
-                    removable_block=BlockTarget(
-                        kind="block", container=cell_path, start=index, end=index + 1
-                    ),
-                ),
-            ),
+            candidates=(template_target(request, "[LEVEL]", removable=True),),
         )
         role = role.model_copy(update={"fields": (*role.fields, level)})
         employer = employer.model_copy(update={"groups": (role,)})
         return proposal.model_copy(update={"groups": (employer,)})
 
     mapping = (
-        await analyze_template(source, executor=_with_proposal(add_level))
+        await analyze_inventory(Package(source), executor=_with_proposal(add_level))
     ).mapping
     result = _result(v2=False)
     result.root.groups["employment"][0].groups["roles"][0].fields["level"] = _value(
         "Senior"
     )
+    employment = result.root.groups["employment"][0]
+    employment.groups["roles"] += (
+        ResultItem(fields={"level": _value("Junior")}, groups={}),
+    )
     rendered = render_report(source, mapping, POSITION, result)
     rows = Document(BytesIO(rendered.docx_bytes)).tables[0].rows
+    assert [p.text for p in rows[3].cells[1].paragraphs] == ["Level: Junior"]
     assert rows[1].cells[1].paragraphs[-1].text == "Level: Senior"
     assert [p.text for p in rows[2].cells[1].paragraphs] == [
         "Lead Engineer — Mar 2023–Present",
@@ -535,23 +607,19 @@ async def test_position_target_in_header_preserves_other_parts() -> None:
     header.add_run(" [CLIENT]").bold = True
     source = _save(doc)
 
-    def add_header_field(proposal: Proposal) -> Proposal:
-        path = ElementPath(part="word/header1.xml", children=(0,))
+    def add_header_field(proposal: Proposal, request: ModelRequest) -> Proposal:
         field = ProposedField(
             id="header_client",
             label="Header client",
             description="Hiring company in the header",
             source=PositionSource(kind="position", key="hiring_company"),
-            candidates=(
-                ProposedTarget(
-                    target=TextTarget(kind="text", paragraph=path, start=16, end=24),
-                    removable_block=None,
-                ),
-            ),
+            candidates=(template_target(request, "[CLIENT]"),),
         )
         return proposal.model_copy(update={"fields": (*proposal.fields, field)})
 
-    review = await analyze_template(source, executor=_with_proposal(add_header_field))
+    review = await analyze_inventory(
+        Package(source), executor=_with_proposal(add_header_field)
+    )
     rendered = render_report(source, review.mapping, POSITION, _result(v2=False))
     header = Document(BytesIO(rendered.docx_bytes)).sections[0].header.paragraphs[0]
     assert header.text == "Fabrikam Search Example Hiring"
@@ -564,13 +632,15 @@ async def test_position_target_in_header_preserves_other_parts() -> None:
 async def test_selection_recomputes_other_ambiguous_fields() -> None:
     source = template_bytes("v2-ambiguous")
 
-    def add_field_with_shared_choices(proposal: Proposal) -> Proposal:
+    def add_field_with_shared_choices(
+        proposal: Proposal, _request: ModelRequest
+    ) -> Proposal:
         membership = proposal.fields[3]
         other = membership.model_copy(update={"id": "other_membership"})
         return proposal.model_copy(update={"fields": (*proposal.fields, other)})
 
-    review = await analyze_template(
-        source, executor=_with_proposal(add_field_with_shared_choices)
+    review = await analyze_inventory(
+        Package(source), executor=_with_proposal(add_field_with_shared_choices)
     )
     membership, other = (
         issue for issue in review.issues if issue.code == "ambiguous_target"
