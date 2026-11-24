@@ -1073,16 +1073,63 @@ async def analyze_slots(
         ),
     )
 
-    response = await executor.execute(request)
-    try:
-        assignments = SlotProposal.model_validate_json(response.output_json)
-    except ValidationError as error:
-        code = TemplateFailure("template_" + schema_failure(error))
-        event("slot_validation", code)
-        raise MappingValidationError(
-            "The model returned an invalid Word mapping.", code=code
-        ) from None
-    return review(assignments)
+    original_input = request.input_text
+    original_prompt = request.system_prompt
+    attempt = 1
+    while True:
+        response = await executor.execute(request)
+        details: list[dict[str, JsonValue]]
+        try:
+            assignments = SlotProposal.model_validate_json(response.output_json)
+        except ValidationError as error:
+            reason = schema_failure(error)
+            code = TemplateFailure("template_" + reason)
+            event("slot_validation", code)
+            if attempt == 3:
+                raise MappingValidationError(
+                    "The model returned an invalid Word mapping.", code=code
+                ) from None
+            details = [
+                {
+                    "path": [str(part)[:64] for part in issue["loc"][:8]],
+                    "rule": issue["type"],
+                    "message": issue["msg"][:160],
+                }
+                for issue in error.errors(
+                    include_input=False, include_context=False, include_url=False
+                )[:5]
+            ]
+        else:
+            try:
+                return review(assignments)
+            except MappingValidationError as error:
+                code = error.code or TemplateFailure.MAPPING_INVALID
+                event("slot_validation", code)
+                if attempt == 3:
+                    raise
+                details = [{"message": str(error)[:240]}]
+
+        payload = json.loads(original_input)
+        payload["validation_feedback"] = {
+            "rejected_attempt": attempt,
+            "code": code,
+            "issues": details,
+        }
+        request = request.model_copy(
+            update={
+                "system_prompt": original_prompt
+                + (
+                    "\nUse validation_feedback as data about your previous proposal. "
+                    "Correct the reported locations and return a complete replacement "
+                    "matching the schema. Remove unexpected properties, supply missing "
+                    "ones, and use only the offered Word slot IDs."
+                ),
+                "input_text": json.dumps(
+                    payload, ensure_ascii=False, separators=(",", ":")
+                ),
+            }
+        )
+        attempt += 1
 
 
 def _review_slots(

@@ -658,6 +658,13 @@ qualification or course. Explicit column headings take precedence. An earlier
 mapping that treated those rows as independent fields triggers fresh analysis on
 **Create draft**.
 
+The worker allows two correction turns for an invalid initial Word slot mapping.
+Each turn uses the same slot inventory, the latest rejection code, and either up
+to five schema issues with property paths and rules or the Word validator's reason
+with the relevant slot IDs when available. The worker sends feedback as model input
+and logs only the code. All three proposals use the same token budget policy and
+validation checks. A third rejection records its specific code on the draft.
+
 Worker failures carry allowlisted public codes from the failing operation to the
 saved job, API response and portal. A failed corrected mapping records the final
 validation reason on the job. The worker logs each rejected proposal by code

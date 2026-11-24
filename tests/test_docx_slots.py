@@ -488,6 +488,64 @@ def _case(layout: Layout) -> bytes:
     return generate_template(next(case for case in CASES if case.case_id == layout))
 
 
+@pytest.mark.parametrize("valid_attempt", [1, 2, 3, None])
+async def test_slot_retries_use_the_latest_validation_feedback(
+    valid_attempt: int | None,
+) -> None:
+    source = _case("basic")
+    proposals: list[ModelRequest] = []
+
+    class Model:
+        async def execute(self, request: ModelRequest) -> ModelResponse:
+            proposals.append(request)
+            attempt = len(proposals)
+            payload = json.loads(request.input_text)
+            assert payload["slots"] == json.loads(proposals[0].input_text)["slots"]
+            if attempt == 1:
+                assert "validation_feedback" not in payload
+            else:
+                feedback = payload["validation_feedback"]
+                assert feedback["rejected_attempt"] == attempt - 1
+                assert "private-value" not in request.input_text
+                if attempt == 2:
+                    assert feedback["code"] == "template_schema_extra"
+                    assert feedback["issues"][0]["path"] == [
+                        "fields",
+                        "0",
+                        "unexpected",
+                    ]
+                    assert feedback["issues"][0]["rule"] == "extra_forbidden"
+                else:
+                    assert feedback["code"] == "template_location_unknown"
+                    assert "999" in feedback["issues"][0]["message"]
+                    assert "extra_forbidden" not in request.input_text
+
+            fields = {
+                slot["id"]: {"label": slot["marker"], "description": "Report value"}
+                for slot in payload["slots"]
+            }
+            proposal: dict[str, object] = {"fields": fields}
+            if attempt != valid_attempt:
+                if attempt == 1:
+                    fields[0]["unexpected"] = "private-value"
+                elif attempt == 2:
+                    proposal["groups"] = [
+                        {"label": "Records", "first_slot": 999, "last_slot": 999}
+                    ]
+                else:
+                    del fields[0]["description"]
+            return ModelResponse(output_json=json.dumps(proposal))
+
+    if valid_attempt is None:
+        with pytest.raises(MappingValidationError) as failure:
+            await analyze_template(source, executor=Model())
+        assert failure.value.code == "template_schema_missing"
+    else:
+        review = await analyze_template(source, executor=Model())
+        validate_approved_mapping(source, review.mapping)
+    assert len(proposals) == (valid_attempt or 3)
+
+
 async def test_slot_ids_bind_split_runs_and_keep_comments_out_of_model() -> None:
     source = _case("basic")
     executor = Executor(
