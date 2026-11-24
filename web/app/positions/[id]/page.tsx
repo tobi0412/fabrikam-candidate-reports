@@ -27,16 +27,16 @@ import {
   type FileIssue,
   type Position,
 } from "../../../lib/contract";
+import { PageSkeleton } from "../../../lib/page-skeleton";
 import {
   ConfirmAction,
   DateLabel,
   ErrorMessage,
   Icon,
-  Loading,
   isPending,
   jobError,
-  PortalShell,
   Status,
+  useAccount,
   usePolling,
   Workflow,
 } from "../../../lib/ui";
@@ -678,7 +678,7 @@ function PositionView({ id, manager }: { id: string; manager: boolean }) {
       ) : error ? (
         <button onClick={() => void refresh()}>Reload position</button>
       ) : (
-        <Loading>Loading position…</Loading>
+        <PageSkeleton page="position" />
       )}
     </>
   );
@@ -686,11 +686,6 @@ function PositionView({ id, manager }: { id: string; manager: boolean }) {
 
 export default function PositionPage() {
   const { id } = useParams<{ id: string }>();
-  return (
-    <PortalShell section="positions">
-      {(account) => (
-        <PositionView key={id} id={id} manager={account.role === "Manager"} />
-      )}
-    </PortalShell>
-  );
+  const account = useAccount();
+  return <PositionView key={id} id={id} manager={account.role === "Manager"} />;
 }

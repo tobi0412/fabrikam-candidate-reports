@@ -460,6 +460,10 @@ Template management follows upload, review, and activation. Show the active temp
 
 Use in-app confirmations for deleting candidates or positions and canceling proposals. Focus the safe action on open, restore focus when dismissed, and keep request failures in the dialog so users can retry. The portal uses the existing session, role and API contracts for these actions.
 
+### Portal loading during navigation
+
+Keep the portal shell and session mounted in the shared layout during client-side navigation. Show a skeleton matching the Positions directory, position shortlist, or Templates page until the initial data arrives. Show placeholders for account controls while the initial session check is pending. The backend continues to authorize each request, and a 401 from a page request still returns the user to sign-in.
+
 ### Template correction workspace design
 
 Keep the saved proposal as the unit of Manager review. Reuse its Word source and analysis job for manual recovery. Increment the proposal revision when accepting a recovery and again when publishing the new draft so an old browser cannot overwrite it. A repeated request for the same in-flight recovery returns its current status.

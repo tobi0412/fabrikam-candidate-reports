@@ -10,13 +10,13 @@ import {
   type Proposal,
   type TemplateList,
 } from "../../lib/contract";
+import { PageSkeleton } from "../../lib/page-skeleton";
 import {
   DateLabel,
   ErrorMessage,
   Icon,
-  Loading,
   isPending,
-  PortalShell,
+  useAccount,
   usePolling,
   Workflow,
 } from "../../lib/ui";
@@ -119,6 +119,8 @@ function Templates() {
   const active = library?.versions.find((item) => item.is_active);
   const versionHeading = useRef<HTMLHeadingElement>(null);
 
+  if (!library && !error) return <PageSkeleton page="templates" />;
+
   return (
     <>
       <header className="page-heading">
@@ -171,12 +173,9 @@ function Templates() {
           notice && <p className="notice success">{notice}</p>
         )}
       </div>
-      {!library &&
-        (error ? (
-          <button onClick={() => void refresh()}>Reload Templates</button>
-        ) : (
-          <Loading>Loading Templates…</Loading>
-        ))}
+      {!library && (
+        <button onClick={() => void refresh()}>Reload Templates</button>
+      )}
       <div className="template-workspace">
         <section
           className="surface template-upload"
@@ -344,21 +343,16 @@ function Templates() {
 }
 
 export default function TemplatesPage() {
-  return (
-    <PortalShell section="templates">
-      {(account) =>
-        account.role === "Manager" ? (
-          <Templates />
-        ) : (
-          <section className="surface">
-            <h1>Templates</h1>
-            <p className="muted">
-              A Manager account is required to manage templates.
-            </p>
-            <Link href="/">Return to positions</Link>
-          </section>
-        )
-      }
-    </PortalShell>
+  const account = useAccount();
+  return account.role === "Manager" ? (
+    <Templates />
+  ) : (
+    <section className="surface">
+      <h1>Templates</h1>
+      <p className="muted">
+        A Manager account is required to manage templates.
+      </p>
+      <Link href="/">Return to positions</Link>
+    </section>
   );
 }

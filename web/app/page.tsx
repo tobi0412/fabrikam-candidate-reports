@@ -4,14 +4,8 @@ import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { message, mutate, read } from "../lib/api";
 import { positionList, positionSummary } from "../lib/contract";
-import {
-  DateLabel,
-  ErrorMessage,
-  Icon,
-  Loading,
-  PortalShell,
-  Workflow,
-} from "../lib/ui";
+import { PageSkeleton } from "../lib/page-skeleton";
+import { DateLabel, ErrorMessage, Icon, Workflow } from "../lib/ui";
 import { useSubmit } from "../lib/use-submit";
 
 const positionFields = [
@@ -23,7 +17,7 @@ const positionFields = [
   },
 ] as const;
 
-function Positions() {
+export default function Positions() {
   const [list, setList] =
     useState<ReturnType<typeof positionList.parse>["positions"]>();
   const [creating, setCreating] = useState(false);
@@ -117,6 +111,8 @@ function Positions() {
       }
     });
   }
+
+  if (!list && !loadError) return <PageSkeleton page="positions" />;
 
   const query = search.trim().toLocaleLowerCase();
   const visible = list?.filter(
@@ -315,7 +311,7 @@ function Positions() {
                   start a shortlist.
                 </p>
               )
-            ) : loadError ? (
+            ) : (
               <>
                 <ErrorMessage>{loadError}</ErrorMessage>
                 <button
@@ -327,8 +323,6 @@ function Positions() {
                   Reload positions
                 </button>
               </>
-            ) : (
-              <Loading>Loading positions…</Loading>
             )}
           </div>
         )}
@@ -344,8 +338,4 @@ function Positions() {
       </section>
     </>
   );
-}
-
-export default function Home() {
-  return <PortalShell section="positions">{() => <Positions />}</PortalShell>;
 }
