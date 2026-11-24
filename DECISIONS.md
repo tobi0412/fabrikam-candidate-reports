@@ -369,6 +369,32 @@ Store synthetic smoke data locally until the hosted evaluation is authorized.
 The release creates no log analytics workspace. Treat any change to data
 retention, identity, or access as a separate product decision.
 
+### Hosted evaluation in rg-microapp
+
+The evaluation uses the East US Container Apps environment and a Central US
+PostgreSQL Flexible Server. The subscription rejected East US PostgreSQL
+provisioning and allows one Container Apps environment. Database connections
+cross regions over TLS. The PostgreSQL firewall permits the reported application
+egress addresses. Adjacent addresses may share a rule if the range contains
+only reported addresses.
+
+Build Linux AMD64 images locally and push them to the registry because this
+subscription declined ACR Tasks builds. The operator supplies the Azure OpenAI
+key after deployment through the worker's model-credential secret. The worker
+waits until that secret is set and its revision restarts before claiming jobs.
+
+Routine Bicep deployments read the installed image digests, model configuration
+and application secrets in Azure. Secure parameters carry the credentials into
+the app deployment. An operator may supply new image digests for a release.
+After deleting the apps, bootstrap their credentials from the release secret
+store, provision the password accounts, and verify both roles before enabling external ingress.
+
+The bootstrap template retains the registered client settings for optional Entra deployments. In Entra mode, routine
+redeploys use the expected hosted registration or an explicit replacement ID.
+If installed gateway settings have drifted, the deployment keeps ingress
+private, reapplies the settings and reports failure. The operator verifies
+assignments before retrying. The environment disables application log export.
+
 ### Portal · Position activity and Word mapping review
 
 The dashboard uses the Position summary list as its only Position read. The shortlist count appears on Position detail, where the response includes Candidates. Report availability and the latest attempt are shown separately because a failed or pending attempt can coexist with a downloadable report.

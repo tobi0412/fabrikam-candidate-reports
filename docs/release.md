@@ -2,13 +2,48 @@
 
 Build from an integrated commit that contains the portal, worker, model adapter, document engine, and migrations. Use synthetic Word and PDF fixtures for smoke tests. Keep local reference materials, CVs, reports, database dumps, and credentials outside the build context and release record.
 
-## Hosted evaluation
+## Redeploy the hosted evaluation
 
-The live demo uses the portal’s username and password form. Use the hosted redeploy
-instructions on the infrastructure branch to preserve this configuration.
-[Hosted deployment runbook](https://github.com/tobi0412/fabrikam-candidate-reports/blob/chore/azure-infra/docs/release.md#redeploy-the-hosted-evaluation)
+Run this from the repository root, signed in to Azure CLI.
+The deployment identity needs permission to deploy the apps and read their Container App secrets.
 
-The Azure deployment commands in this branch describe the optional Entra configuration.
+```bash
+az deployment group create --subscription 4eef7ddf-db1a-432e-8dce-e923fa38d71a \
+  --resource-group rg-microapp --name fabrikam-redeploy \
+  --template-file infra/redeploy.bicep --query properties.outputs.portalUrl.value -o tsv
+```
+
+The hosted evaluation uses password accounts in PostgreSQL. The redeploy template defaults to
+`passwordLogin=true`. It reuses the installed image digests and server-side secrets.
+When changing authentication modes, first use `privatePortal=true` to stage the revision
+with internal ingress. Verify that only the new password-mode revision is active and that
+both containers use `PORTAL_AUTH_MODE=local` before enabling external ingress.
+
+Provision the four usernames from `.env.example` with unique hosted passwords. Run
+`python -m fabrikam.compose_setup` with the release image inside the database allowlist.
+Supply the two account arrays as runtime secrets. Verify a Manager can open the template
+list, a Consultant receives HTTP 403, and signing out invalidates the session.
+To release new images, apply their migrations first, then pass immutable `webImage` and
+`backendImage` parameters. The Entra setup instructions below apply to the optional
+`passwordLogin=false` deployment mode.
+
+### Rebuild after resources have been removed
+
+Use the following order for the same hosted evaluation. Keep the published images, registry pull
+identity and role assignment, and the single-tenant Entra registration. See the setup sections
+below to recreate these prerequisites. Set the subscription once in your deployment shell.
+
+```bash
+az account set --subscription 4eef7ddf-db1a-432e-8dce-e923fa38d71a
+export AZURE_RG=rg-microapp ACA_ENVIRONMENT=fabrikam-env POSTGRES_NAME=fabrikam-pg-53a91264
+```
+
+1. If the environment or database needs rebuilding, supply `POSTGRES_ADMIN_PASSWORD` from the release secret store. Use the existing administrator password when retaining a server. Run `az deployment group create -g rg-microapp --parameters infra/hosted-foundation.bicepparam -o none`. The environment is in East US and PostgreSQL is in Central US. A new server starts with an empty database. Restore a backup to recover existing reports.
+2. For a new database, continue at the migration-runner firewall step below. The hosted foundation already provisioned both regions. Create the application login and run migrations. Supply its hosted TLS connection string as `DATABASE_URL`. Use the backend image pinned in `infra/hosted-bootstrap.bicepparam` to migrate a clean database.
+3. The bootstrap template retains the Entra registration settings for the optional gateway. Verify the Web redirect URI if enabling Entra. Supply the approved `PORTAL_ENTRA_CLIENT_ID`, its matching `PORTAL_ENTRA_CLIENT_SECRET`, `AZURE_OPENAI_ENDPOINT` and `AZURE_OPENAI_DEPLOYMENT` in the release shell. Optionally supply `AZURE_OPENAI_API_KEY`, or set the worker secret `model-credential` and restart its active revision later.
+4. Recreate the apps with private ingress using `az deployment group create -g rg-microapp --parameters infra/hosted-bootstrap.bicepparam -o none`. This first-install step sets application secrets from the environment. Use the redeploy command above for subsequent updates.
+5. Run `az deployment group create -g rg-microapp --template-file infra/hosted-egress.bicep -o none` to allowlist the new app egress addresses on PostgreSQL. On an existing firewall, review obsolete rules after connectivity has been verified.
+6. Provision and verify the password accounts as described above. Run the redeploy command above to enable public HTTPS and print the URL. Follow the hosted verification steps below.
 
 ## Build the images
 
@@ -21,6 +56,8 @@ export RELEASE_SHA
   set -euo pipefail
   context=$(mktemp -d)
   trap 'rm -rf "$context"' EXIT
+  # The backend runs as a non-root user and must be able to read the archived source.
+  umask 022
   git archive "$RELEASE_SHA" .dockerignore Dockerfile.backend Dockerfile.web \
     pyproject.toml uv.lock backend/fabrikam web | tar -xf - -C "$context"
   docker build --platform linux/amd64 -f "$context/Dockerfile.backend" \
@@ -48,14 +85,14 @@ Open `http://localhost:3000` and sign in with both roles. Check that `GET /api/v
 
 Use Bash, Azure CLI, Docker, and `psql`. Use an authorized resource group in the target Azure subscription. Set the following environment variables before deploying.
 
-| Variables                                                         | Values                                                                                                             |
-| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `AZURE_RG`, `AZURE_REGION`                                        | Target resource group and region. Use the same region for the foundation and apps.                                 |
-| `ACA_ENVIRONMENT`, `PORTAL_NAME`, `WORKER_NAME`                   | Consumption environment name and two distinct Container App names.                                                 |
-| `POSTGRES_NAME`, `POSTGRES_ADMIN`                                 | Globally unique Flexible Server name and bootstrap administrator login.                                            |
-| `ACR_NAME`, `ACR_LOGIN_SERVER`, `ACR_PULL_IDENTITY_ID`            | Existing private Azure Container Registry, its login server, and the resource ID of a user-assigned pull identity. |
-| `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`                | Endpoint and deployment supplied for the evaluation.                                                               |
-| `POSTGRES_ADMIN_PASSWORD`, `DATABASE_URL`, `AZURE_OPENAI_API_KEY` | Secret values supplied by the operator. The Bicep parameter files read these from the process environment.         |
+| Variables                                                         | Values                                                                                                                                                 |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `AZURE_RG`, `AZURE_REGION`                                        | Target resource group and region. Use the Container Apps environment region for the apps. The hosted foundation sets the PostgreSQL region separately. |
+| `ACA_ENVIRONMENT`, `PORTAL_NAME`, `WORKER_NAME`                   | Consumption environment name and two distinct Container App names.                                                                                     |
+| `POSTGRES_NAME`, `POSTGRES_ADMIN`                                 | Globally unique Flexible Server name and bootstrap administrator login.                                                                                |
+| `ACR_NAME`, `ACR_LOGIN_SERVER`, `ACR_PULL_IDENTITY_ID`            | Existing private Azure Container Registry, its login server, and the resource ID of a user-assigned pull identity.                                     |
+| `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`                | Endpoint and deployment supplied for the evaluation.                                                                                                   |
+| `POSTGRES_ADMIN_PASSWORD`, `DATABASE_URL`, `AZURE_OPENAI_API_KEY` | Secret values supplied by the operator. The Bicep parameter files read these from the process environment.                                             |
 
 Give the pull identity permission to read both image repositories and enable ARM audience authentication on the registry. Authenticate your build client with push permission using `az acr login --name "$ACR_NAME"`. Keep shell tracing and Azure CLI debug output off when using secret values. Container Apps passes the database URI to the API and worker through `secretRef`, and passes the model credential to the worker. If you rotate a secret without changing the image or app template, restart the active revisions that use that secret. [Managed identity for image pulls](https://learn.microsoft.com/en-us/azure/container-apps/managed-identity-image-pull)
 
@@ -116,16 +153,20 @@ the migration repairs the download pointers. Start the upgraded processes
 together after migration. Existing queued jobs keep their saved template and
 CV revision. Historical artifacts stay in PostgreSQL.
 
-On the first release, deploy the foundation. The PostgreSQL firewall starts with no allowlist entries. Set `RELEASE_IP` to the public IPv4 address of your authorized migration runner. Add a temporary rule for that address. Use the same temporary rule for migrations on later releases.
+For a fresh installation outside the hosted evaluation, deploy the foundation. The PostgreSQL firewall starts with no allowlist entries. Set `RELEASE_IP` to the public IPv4 address of your authorized migration runner. Add a temporary rule for that address. Use the same temporary rule for migrations on later releases.
 
 ```bash
 az deployment group create --resource-group "$AZURE_RG" \
   --parameters infra/foundation.bicepparam --output none
+```
 
+After the foundation exists, allow the migration runner.
+
+```bash
 postgres_host=$(az postgres flexible-server show --resource-group "$AZURE_RG" \
   --name "$POSTGRES_NAME" --query fullyQualifiedDomainName -o tsv)
 az postgres flexible-server firewall-rule create --resource-group "$AZURE_RG" \
-  --name "$POSTGRES_NAME" --rule-name release-runner \
+  --server-name "$POSTGRES_NAME" --name release-runner \
   --start-ip-address "$RELEASE_IP" --end-ip-address "$RELEASE_IP" --output none
 ```
 
@@ -149,12 +190,12 @@ Remove the temporary firewall rule after the migration and account setup, includ
 
 ```bash
 az postgres flexible-server firewall-rule delete --resource-group "$AZURE_RG" \
-  --name "$POSTGRES_NAME" --rule-name release-runner --yes --output none
+  --server-name "$POSTGRES_NAME" --name release-runner --yes --output none
 ```
 
 ### Allow app egress and release
 
-On the first release, deploy both apps in bootstrap mode. Their containers stay idle and the portal has internal ingress and the worker has ingress disabled. This makes their outbound addresses available before the worker tries to connect to PostgreSQL.
+On the first release, deploy both apps in bootstrap mode. The web container answers its startup probe on internal ingress. The API and worker stay idle, and the worker has no ingress. This makes their outbound addresses available before the worker tries to connect to PostgreSQL.
 
 ```bash
 BOOTSTRAP=true az deployment group create --resource-group "$AZURE_RG" \
@@ -180,13 +221,13 @@ Fetch the outbound addresses of both apps. Create one firewall rule per unique a
       exit 1
     fi
     az postgres flexible-server firewall-rule create --resource-group "$AZURE_RG" \
-      --name "$POSTGRES_NAME" --rule-name "aca-${ip//./-}" \
+      --server-name "$POSTGRES_NAME" --name "aca-${ip//./-}" \
       --start-ip-address "$ip" --end-ip-address "$ip" --output none
   done
 )
 ```
 
-Deploy both release images with bootstrap disabled. This starts the worker and enables public HTTPS on Next.js port 3000. Next.js forwards API requests to FastAPI on the shared loopback interface. The worker has no ingress.
+Deploy both release images with bootstrap disabled. This starts the configured worker and enables public HTTPS on Next.js port 3000. Next.js forwards API requests to FastAPI on the shared loopback interface. The worker has no ingress.
 
 ```bash
 BOOTSTRAP=false az deployment group create --resource-group "$AZURE_RG" \
@@ -201,7 +242,7 @@ Check the current outbound IPs again after the rollout. Add any new addresses an
 
 ### Verify the hosted release
 
-1. Open the portal over HTTPS. For the hosted demo, confirm the portal displays its username and password form. In Entra mode, verify the Microsoft redirect. Sign in with a Manager and a Consultant in separate browser sessions. Confirm each role via `GET /api/v1/session`, and verify that signing out ends the session and protected API routes return HTTP 401.
+1. After a cold start, wait for the API to answer through the portal proxy. A successful web page load alone only verifies Next.js. Open the portal over HTTPS. Confirm the hosted evaluation displays its username and password form. Sign in with a Manager and a Consultant in separate browser sessions. Confirm each role via `GET /api/v1/session`, sign out, and verify the same endpoint returns HTTP 401. When deploying in optional Entra mode, verify the Microsoft redirect and assigned roles instead.
 2. Verify that a Consultant gets HTTP 403 from `GET /api/v1/templates`. Verify that a request to change state with a mismatched `Origin` gets HTTP 403.
 3. As the Manager, upload a synthetic Word template, review the proposal, confirm the mapping, and activate the version.
 4. As the Consultant, create a synthetic Position, upload a synthetic PDF, and wait for the job to succeed. Download the Word report. Open it and check the synthetic candidate values, assignment title, and saved formatting.

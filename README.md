@@ -92,7 +92,7 @@ Store local credentials in `.env` and keep it outside version control. Keep CVs,
 
 ## Deployment and release plan
 
-The hosted evaluation uses the portal’s username and password form. The four example usernames have separate hosted passwords. FastAPI checks the database session and role on protected requests. The infrastructure checkout on `chore/azure-infra` contains the hosted release settings.
+The hosted evaluation uses the portal’s username and password form. The four example usernames have separate hosted passwords. FastAPI checks the database session and role on protected requests. Use the [hosted deployment runbook](docs/release.md#redeploy-the-hosted-evaluation) to redeploy the demo.
 
 The hosted evaluation configuration uses Azure Container Apps on the Consumption workload profile, with one HTTPS web/API app and a separate worker app whose ingress is disabled. Azure Database for PostgreSQL Flexible Server will use a firewall allowlist for Container Apps outbound IPs and a connection configured with `sslmode=require`. The worker that holds the PostgreSQL advisory lock can start model calls. Claim tokens guard attempt writes after a worker takes over.
 
