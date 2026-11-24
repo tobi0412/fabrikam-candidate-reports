@@ -1823,3 +1823,32 @@ async def test_entra_route_authorization(
             )
         ).status_code == 403
         assert (await client.delete("/session")).status_code == 403
+
+
+async def test_manager_sees_specific_mapping_failure_and_can_retry(
+    app: PortalTest,
+) -> None:
+    from fabrikam.contracts.failures import TemplateFailure
+    from fabrikam.contracts.word import MappingValidationError
+
+    await sign_in(app.client, "manager")
+    proposal_id = await upload_template(app.client, "error-code", template_bytes())
+    app.provider.outcomes.append(
+        MappingValidationError(
+            "private model output", code=TemplateFailure.SCHEMA_EXTRA
+        )
+    )
+    await app.work()
+    path = f"/templates/{proposal_id}"
+    response = await app.client.get(path)
+    assert response.json()["error_code"] == "template_schema_extra"
+    assert "private model output" not in response.text
+    assert response.json()["can_retry_analysis"]
+    assert (
+        await app.client.post(
+            path + "/retry-analysis",
+            json={"expected_revision": response.json()["revision"]},
+        )
+    ).status_code == 202
+    await app.work()
+    assert (await app.client.get(path)).json()["review_state"] == "reviewable"

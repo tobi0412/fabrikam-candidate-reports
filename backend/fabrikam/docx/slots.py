@@ -10,6 +10,7 @@ from typing import Literal, NotRequired, TypedDict, cast
 from pydantic import JsonValue, ValidationError
 
 from fabrikam.analysis_diagnostics import event, schema_failure
+from fabrikam.contracts.failures import TemplateFailure
 from fabrikam.contracts.model import ModelExecutor, ModelRequest
 from fabrikam.contracts.word import (
     BlockTarget,
@@ -860,7 +861,10 @@ def _review_slots(
 
     def slot_at(index: int) -> Slot:
         if not 0 <= index < len(slots) or not slots[index].valid:
-            raise MappingValidationError("The model used an unknown Word location.")
+            raise MappingValidationError(
+                f"Slot {index} is unavailable. Use a slot ID from the input.",
+                code=TemplateFailure.LOCATION_UNKNOWN,
+            )
         return slots[index]
 
     def add_field(index: int, item: SlotField, groups: tuple[RepeatGroup, ...]) -> None:
@@ -1039,7 +1043,8 @@ def _review_slots(
                 reason = "repeat_unresolved"
             event("slot_validation", reason)
             raise MappingValidationError(
-                "The model did not select a valid repeat block."
+                f"Repeat boundaries {item.first_slot} to {item.last_slot} failed {reason}. Choose an ordered range within one Word story.",
+                code=TemplateFailure.REPEAT_INVALID,
             )
         group_id = identifier(item.label, "group")
         if block == parent:

@@ -603,3 +603,9 @@ After the CV classification is saved, allow one targeted repair for a structured
 Follow template analysis by checkpointing the repair before dispatch and marking it started in the token reservation transaction. Persist only the repair status and a fixed reason code. Use the saved CV classification and job snapshot when resuming. An HTTP 429 follows the shared retry policy and resumes the same repair. An interrupted dispatch with an unknown outcome spends the repair.
 
 If the approved template includes report dates, the repair request includes the same date fields, formats and pinned job date as the initial extraction.
+
+Worker failures carry allowlisted public codes from the failing operation to the
+saved job, API response and portal. A failed corrected mapping records the final
+validation reason on the job. The worker logs each rejected proposal by code
+with the existing hashed job identifier. Historical jobs retain the code captured
+at the time. Public errors exclude uploaded content and raw provider responses.

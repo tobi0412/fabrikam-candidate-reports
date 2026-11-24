@@ -20,6 +20,7 @@ from fabrikam.contracts.extraction import (
     CvSelection,
     ExtractionResult,
 )
+from fabrikam.contracts.failures import ModelFailure
 from fabrikam.contracts.model import (
     ModelExecutionError,
     ModelProvider,
@@ -424,10 +425,10 @@ class Executor:
             or any(page < 1 for page in pages)
             or len(pages) != len(set(pages))
         ):
-            raise ModelExecutionError("model_call_failed")
+            raise ModelExecutionError(ModelFailure.REQUEST_INVALID)
         estimate = self.provider.estimate_input_tokens(request)
         if type(estimate) is not int or estimate < 0:
-            raise ModelExecutionError("model_call_failed")
+            raise ModelExecutionError(ModelFailure.REQUEST_INVALID)
         tokens = estimate + request.max_output_tokens
         if tokens > BUDGET:
             raise ModelExecutionError("model_request_over_budget")

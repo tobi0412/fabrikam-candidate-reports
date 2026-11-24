@@ -1787,79 +1787,6 @@
   },
   "components": {
     "schemas": {
-      "DocumentPage": {
-        "properties": {
-          "width": {
-            "type": "number",
-            "minimum": 36.0,
-            "title": "Width"
-          },
-          "height": {
-            "type": "number",
-            "minimum": 36.0,
-            "title": "Height"
-          },
-          "image": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9+/]+={0,2}$",
-            "title": "Image"
-          },
-          "text": {
-            "type": "string",
-            "maxLength": 25000,
-            "title": "Text"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": ["width", "height", "image", "text"],
-        "title": "DocumentPage"
-      },
-      "DocumentLocation": {
-        "properties": {
-          "page": {
-            "type": "integer",
-            "exclusiveMaximum": 24.0,
-            "minimum": 0.0,
-            "title": "Page"
-          },
-          "top": {
-            "type": "number",
-            "maximum": 1.0,
-            "minimum": 0.0,
-            "title": "Top"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": ["page", "top"],
-        "title": "DocumentLocation"
-      },
-      "DocumentPages": {
-        "properties": {
-          "pages": {
-            "items": {
-              "$ref": "#/components/schemas/DocumentPage"
-            },
-            "type": "array",
-            "maxItems": 24,
-            "minItems": 1,
-            "title": "Pages"
-          },
-          "locations": {
-            "additionalProperties": {
-              "$ref": "#/components/schemas/DocumentLocation"
-            },
-            "type": "object",
-            "maxProperties": 5000,
-            "title": "Locations"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": ["pages", "locations"],
-        "title": "DocumentPages"
-      },
       "AcceptedFile": {
         "properties": {
           "file_index": {
@@ -1887,6 +1814,9 @@
         "anyOf": [
           {
             "$ref": "#/components/schemas/JobError"
+          },
+          {
+            "$ref": "#/components/schemas/TemplateFailure"
           },
           {
             "type": "string",
@@ -1971,6 +1901,202 @@
         ],
         "title": "CandidateStatus"
       },
+      "CorrectionSuggestion": {
+        "properties": {
+          "operation": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LocationCorrection"
+              },
+              {
+                "$ref": "#/components/schemas/EditField"
+              }
+            ],
+            "title": "Operation",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "edit": "#/components/schemas/EditField",
+                "location": "#/components/schemas/LocationCorrection"
+              }
+            }
+          },
+          "context": {
+            "type": "string",
+            "title": "Context"
+          },
+          "paragraph_id": {
+            "type": "string",
+            "title": "Paragraph Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["operation", "context", "paragraph_id"],
+        "title": "CorrectionSuggestion"
+      },
+      "DocumentLocation": {
+        "properties": {
+          "page": {
+            "type": "integer",
+            "exclusiveMaximum": 24.0,
+            "minimum": 0.0,
+            "title": "Page"
+          },
+          "top": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Top"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["page", "top"],
+        "title": "DocumentLocation"
+      },
+      "DocumentOutline": {
+        "properties": {
+          "fields": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ReviewPosition"
+            },
+            "type": "object",
+            "title": "Fields"
+          },
+          "groups": {
+            "additionalProperties": {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Groups"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["fields", "groups"],
+        "title": "DocumentOutline"
+      },
+      "DocumentPage": {
+        "properties": {
+          "width": {
+            "type": "number",
+            "minimum": 36.0,
+            "title": "Width"
+          },
+          "height": {
+            "type": "number",
+            "minimum": 36.0,
+            "title": "Height"
+          },
+          "image": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9+/]+={0,2}$",
+            "title": "Image"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 25000,
+            "title": "Text"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["width", "height", "image", "text"],
+        "title": "DocumentPage"
+      },
+      "DocumentPages": {
+        "properties": {
+          "pages": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentPage"
+            },
+            "type": "array",
+            "maxItems": 24,
+            "minItems": 1,
+            "title": "Pages"
+          },
+          "locations": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/DocumentLocation"
+            },
+            "type": "object",
+            "maxProperties": 5000,
+            "title": "Locations"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["pages", "locations"],
+        "title": "DocumentPages"
+      },
+      "EditField": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "$ref": "#/components/schemas/FieldText"
+          },
+          "description": {
+            "$ref": "#/components/schemas/FieldText"
+          },
+          "source": {
+            "discriminator": {
+              "mapping": {
+                "cv": "#/components/schemas/CVSource",
+                "position": "#/components/schemas/PositionSource"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CVSource"
+              },
+              {
+                "$ref": "#/components/schemas/PositionSource"
+              }
+            ],
+            "title": "Source"
+          },
+          "group_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group Id"
+          },
+          "choice_id": {
+            "title": "Choice Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "edit",
+            "title": "Kind",
+            "type": "string"
+          },
+          "field_id": {
+            "title": "Field Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "description",
+          "source",
+          "group_id",
+          "choice_id",
+          "kind",
+          "field_id"
+        ],
+        "title": "EditField",
+        "type": "object"
+      },
       "EditableTargets": {
         "properties": {
           "field_id": {
@@ -1988,6 +2114,19 @@
         "type": "object",
         "required": ["field_id", "choices"],
         "title": "EditableTargets"
+      },
+      "ExtractionFailure": {
+        "type": "string",
+        "enum": [
+          "cv_result_schema",
+          "cv_selection_schema",
+          "cv_selection_inconsistent",
+          "cv_region_invalid",
+          "cv_unknown_field",
+          "cv_text_conflict",
+          "cv_saved_selection_invalid"
+        ],
+        "title": "ExtractionFailure"
       },
       "FieldEditorOptions": {
         "properties": {
@@ -2161,6 +2300,12 @@
         "required": ["group_id", "path", "choices"],
         "title": "FieldSection"
       },
+      "FieldText": {
+        "maxLength": 2000,
+        "minLength": 1,
+        "pattern": "^[^\\x00]+$",
+        "type": "string"
+      },
       "FileIssue": {
         "properties": {
           "file_index": {
@@ -2197,17 +2342,46 @@
         "title": "GenerationQueued"
       },
       "JobError": {
-        "type": "string",
-        "enum": [
-          "model_rate_limited",
-          "model_request_over_budget",
-          "model_call_failed",
-          "internal_error"
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/ModelFailure"
+          },
+          {
+            "type": "string",
+            "enum": [
+              "model_rate_limited",
+              "model_request_over_budget",
+              "model_call_failed",
+              "internal_error"
+            ]
+          }
         ]
       },
       "JobState": {
         "type": "string",
         "enum": ["queued", "running", "retry_wait", "succeeded", "failed"]
+      },
+      "LocationCorrection": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "location",
+            "title": "Kind",
+            "default": "location"
+          },
+          "field_id": {
+            "type": "string",
+            "title": "Field Id"
+          },
+          "choice_id": {
+            "type": "string",
+            "title": "Choice Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["field_id", "choice_id"],
+        "title": "LocationCorrection"
       },
       "MappingIssueCode": {
         "type": "string",
@@ -2274,6 +2448,24 @@
           "candidate_name_field_id"
         ],
         "title": "MappingSummary"
+      },
+      "ModelFailure": {
+        "type": "string",
+        "enum": [
+          "model_request_invalid",
+          "model_access_denied",
+          "model_deployment_missing",
+          "model_request_rejected",
+          "model_unavailable",
+          "model_connection_failed",
+          "model_timed_out",
+          "model_transport_failed",
+          "model_response_invalid",
+          "model_response_empty",
+          "model_output_truncated",
+          "model_content_filtered"
+        ],
+        "title": "ModelFailure"
       },
       "PositionDetail": {
         "properties": {
@@ -2483,10 +2675,37 @@
         ],
         "title": "ReportAttempt"
       },
+      "ReportDateStyle": {
+        "additionalProperties": false,
+        "properties": {
+          "pattern": {
+            "default": "yyyy-MM-dd",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Pattern",
+            "type": "string"
+          },
+          "locale": {
+            "default": "en",
+            "maxLength": 32,
+            "minLength": 2,
+            "title": "Locale",
+            "type": "string"
+          }
+        },
+        "title": "ReportDateStyle",
+        "type": "object"
+      },
       "ReportError": {
         "anyOf": [
           {
             "$ref": "#/components/schemas/JobError"
+          },
+          {
+            "$ref": "#/components/schemas/ExtractionFailure"
+          },
+          {
+            "$ref": "#/components/schemas/ReportFailure"
           },
           {
             "type": "string",
@@ -2497,6 +2716,18 @@
             ]
           }
         ]
+      },
+      "ReportFailure": {
+        "type": "string",
+        "enum": [
+          "report_field_scope",
+          "report_evidence_missing",
+          "report_empty_record",
+          "report_mapping_invalid",
+          "report_word_unreadable",
+          "report_write_failed"
+        ],
+        "title": "ReportFailure"
       },
       "ReviewChoice": {
         "properties": {
@@ -2603,6 +2834,29 @@
         "required": ["group_id", "context", "fields", "groups"],
         "title": "ReviewGroup"
       },
+      "ReviewHeading": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "order": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Order"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["id", "label", "order"],
+        "title": "ReviewHeading"
+      },
       "ReviewIssue": {
         "properties": {
           "code": {
@@ -2670,6 +2924,28 @@
         ],
         "title": "ReviewIssue"
       },
+      "ReviewPosition": {
+        "properties": {
+          "order": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Order"
+          },
+          "headings": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewHeading"
+            },
+            "type": "array",
+            "title": "Headings"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["order", "headings"],
+        "title": "ReviewPosition"
+      },
       "ReviewRegion": {
         "properties": {
           "kind": {
@@ -2734,6 +3010,68 @@
         "type": "object",
         "required": ["account_id", "username", "role", "expires_at"],
         "title": "Session"
+      },
+      "TemplateCorrection": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "state": {
+            "$ref": "#/components/schemas/JobState"
+          },
+          "suggestion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CorrectionSuggestion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": ["job_id", "revision", "state"],
+        "title": "TemplateCorrection"
+      },
+      "TemplateFailure": {
+        "type": "string",
+        "enum": [
+          "template_word_unreadable",
+          "template_schema_extra",
+          "template_schema_missing",
+          "template_schema_invalid_json",
+          "template_schema_invalid_value",
+          "template_location_unknown",
+          "template_repeat_invalid",
+          "template_alternate_layout_invalid",
+          "template_omission_conflict",
+          "template_name_invalid",
+          "template_metadata_invalid",
+          "template_source_mismatch",
+          "template_reflection_invalid",
+          "template_reflection_location_invalid",
+          "template_mapping_invalid",
+          "template_mapping_failed",
+          "template_summary_failed",
+          "template_targets_failed"
+        ],
+        "title": "TemplateFailure"
       },
       "TemplateList": {
         "properties": {
@@ -2977,70 +3315,6 @@
         "title": "AddField",
         "type": "object"
       },
-      "EditField": {
-        "additionalProperties": false,
-        "properties": {
-          "label": {
-            "$ref": "#/components/schemas/FieldText"
-          },
-          "description": {
-            "$ref": "#/components/schemas/FieldText"
-          },
-          "source": {
-            "discriminator": {
-              "mapping": {
-                "cv": "#/components/schemas/CVSource",
-                "position": "#/components/schemas/PositionSource"
-              },
-              "propertyName": "kind"
-            },
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/CVSource"
-              },
-              {
-                "$ref": "#/components/schemas/PositionSource"
-              }
-            ],
-            "title": "Source"
-          },
-          "group_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Group Id"
-          },
-          "choice_id": {
-            "title": "Choice Id",
-            "type": "string"
-          },
-          "kind": {
-            "const": "edit",
-            "title": "Kind",
-            "type": "string"
-          },
-          "field_id": {
-            "title": "Field Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "label",
-          "description",
-          "source",
-          "group_id",
-          "choice_id",
-          "kind",
-          "field_id"
-        ],
-        "title": "EditField",
-        "type": "object"
-      },
       "FieldChange": {
         "discriminator": {
           "mapping": {
@@ -3061,12 +3335,6 @@
             "$ref": "#/components/schemas/RemoveField"
           }
         ]
-      },
-      "FieldText": {
-        "maxLength": 2000,
-        "minLength": 1,
-        "pattern": "^[^\\x00]+$",
-        "type": "string"
       },
       "RemoveField": {
         "additionalProperties": false,
@@ -3096,191 +3364,6 @@
             "type": "string"
           }
         }
-      },
-      "DocumentOutline": {
-        "properties": {
-          "fields": {
-            "additionalProperties": {
-              "$ref": "#/components/schemas/ReviewPosition"
-            },
-            "type": "object",
-            "title": "Fields"
-          },
-          "groups": {
-            "additionalProperties": {
-              "items": {
-                "type": "integer"
-              },
-              "type": "array"
-            },
-            "type": "object",
-            "title": "Groups"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": ["fields", "groups"],
-        "title": "DocumentOutline"
-      },
-      "ReviewHeading": {
-        "properties": {
-          "id": {
-            "type": "string",
-            "title": "Id"
-          },
-          "label": {
-            "type": "string",
-            "title": "Label"
-          },
-          "order": {
-            "items": {
-              "type": "integer"
-            },
-            "type": "array",
-            "title": "Order"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": ["id", "label", "order"],
-        "title": "ReviewHeading"
-      },
-      "ReviewPosition": {
-        "properties": {
-          "order": {
-            "items": {
-              "type": "integer"
-            },
-            "type": "array",
-            "title": "Order"
-          },
-          "headings": {
-            "items": {
-              "$ref": "#/components/schemas/ReviewHeading"
-            },
-            "type": "array",
-            "title": "Headings"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": ["order", "headings"],
-        "title": "ReviewPosition"
-      },
-      "CorrectionSuggestion": {
-        "properties": {
-          "operation": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/LocationCorrection"
-              },
-              {
-                "$ref": "#/components/schemas/EditField"
-              }
-            ],
-            "title": "Operation",
-            "discriminator": {
-              "propertyName": "kind",
-              "mapping": {
-                "edit": "#/components/schemas/EditField",
-                "location": "#/components/schemas/LocationCorrection"
-              }
-            }
-          },
-          "context": {
-            "type": "string",
-            "title": "Context"
-          },
-          "paragraph_id": {
-            "type": "string",
-            "title": "Paragraph Id"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": ["operation", "context", "paragraph_id"],
-        "title": "CorrectionSuggestion"
-      },
-      "LocationCorrection": {
-        "properties": {
-          "kind": {
-            "type": "string",
-            "const": "location",
-            "title": "Kind",
-            "default": "location"
-          },
-          "field_id": {
-            "type": "string",
-            "title": "Field Id"
-          },
-          "choice_id": {
-            "type": "string",
-            "title": "Choice Id"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": ["field_id", "choice_id"],
-        "title": "LocationCorrection"
-      },
-      "TemplateCorrection": {
-        "properties": {
-          "job_id": {
-            "type": "string",
-            "title": "Job Id"
-          },
-          "revision": {
-            "type": "integer",
-            "title": "Revision"
-          },
-          "state": {
-            "$ref": "#/components/schemas/JobState"
-          },
-          "suggestion": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/CorrectionSuggestion"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "error_code": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/JobError"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "type": "object",
-        "required": ["job_id", "revision", "state"],
-        "title": "TemplateCorrection"
-      },
-      "ReportDateStyle": {
-        "additionalProperties": false,
-        "properties": {
-          "pattern": {
-            "default": "yyyy-MM-dd",
-            "maxLength": 64,
-            "minLength": 1,
-            "title": "Pattern",
-            "type": "string"
-          },
-          "locale": {
-            "default": "en",
-            "maxLength": 32,
-            "minLength": 2,
-            "title": "Locale",
-            "type": "string"
-          }
-        },
-        "title": "ReportDateStyle",
-        "type": "object"
       }
     },
     "securitySchemes": {

@@ -22,6 +22,7 @@ from fabrikam.contracts.extraction import (
     SaveCvSelection,
     TextRegion,
 )
+from fabrikam.contracts.failures import ExtractionFailure
 from fabrikam.contracts.model import (
     ModelExecutor,
     ModelImage,
@@ -184,7 +185,9 @@ def _crop_image(region: ImageRegion, source: pymupdf.Pixmap, label: int) -> _Cro
     )
     bounds = pymupdf.IRect(box)
     if bounds.is_empty:
-        raise ExtractionError("invalid_extraction_result")
+        raise ExtractionError(
+            "invalid_extraction_result", code=ExtractionFailure.REGION_INVALID
+        )
     pixmap = pymupdf.Pixmap(source.colorspace, bounds, False)
     pixmap.copy(source, bounds)
     image = ModelImage(page=label, png_bytes=pixmap.tobytes("png"))

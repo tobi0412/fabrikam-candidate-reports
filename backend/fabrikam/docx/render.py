@@ -17,17 +17,20 @@ from fabrikam.contracts.extraction import (
     ResultItem,
     formatted_report_dates,
 )
+from fabrikam.contracts.failures import ReportFailure
 from fabrikam.contracts.render import (
     PositionValues,
     RenderedReport,
     RenderError,
 )
+from fabrikam.contracts.uploads import UploadFormatError
 from fabrikam.contracts.word import (
     BlockTarget,
     CVSource,
     Field,
     FieldTarget,
     InsertionTarget,
+    MappingValidationError,
     PositionSource,
     RepeatGroup,
     TemplateMapping,
@@ -106,14 +109,16 @@ def _check_result(
     groups_by_id = {group.id: group for group in groups}
     if result.fields.keys() - cv_ids or result.groups.keys() - groups_by_id.keys():
         raise RenderError(
-            "The extraction result contains keys outside their mapped scope."
+            "The extraction result contains keys outside their mapped scope.",
+            code=ReportFailure.FIELD_SCOPE,
         )
     supported = False
     for value in result.fields.values():
         if value is not None:
             if not value.value.strip() or not value.evidence:
                 raise RenderError(
-                    "The extraction result contains an unsupported value."
+                    "The extraction result contains an unsupported value.",
+                    code=ReportFailure.EVIDENCE_MISSING,
                 )
             supported = True
     for id_, items in result.groups.items():
@@ -121,7 +126,8 @@ def _check_result(
         for item in items:
             if not _check_result(item, group.fields, group.groups):
                 raise RenderError(
-                    "The extraction result contains an empty repeat item."
+                    "The extraction result contains an empty repeat item.",
+                    code=ReportFailure.EMPTY_RECORD,
                 )
             supported = True
     return supported
@@ -195,7 +201,10 @@ class Renderer:
         for field in fields:
             target = field.target
             if target is None:
-                raise RenderError("The mapping has an unresolved target.")
+                raise RenderError(
+                    "The mapping has an unresolved target.",
+                    code=ReportFailure.MAPPING_INVALID,
+                )
             self.changed_parts.add(target.paragraph.part)
             if isinstance(field.source, PositionSource):
                 value = (
@@ -337,6 +346,16 @@ def render_report(
             mapping.fields, mapping.groups, extraction.root, lambda element: element
         )
         docx_bytes = package.write(renderer.changed_parts)
+    except UploadFormatError:
+        raise RenderError(
+            "The saved Word file could not be opened.",
+            code=ReportFailure.WORD_UNREADABLE,
+        ) from None
+    except MappingValidationError:
+        raise RenderError(
+            "The approved mapping cannot be applied.",
+            code=ReportFailure.MAPPING_INVALID,
+        ) from None
     except RenderError:
         raise
     except (
@@ -347,7 +366,8 @@ def render_report(
         etree.LxmlError,
     ):
         raise RenderError(
-            "The report could not be rendered from the supplied Word mapping and values."
+            "The report could not be rendered from the supplied Word mapping and values.",
+            code=ReportFailure.WRITE_FAILED,
         ) from None
 
     name = extraction.root.fields.get(mapping.candidate_name_field_id or "")

@@ -89,7 +89,7 @@ function acceptedFile(candidate: Candidate, index: number) {
 }
 
 const fullCvInstruction =
-  "Upload the candidate's full CV to generate a report.";
+  "Upload the candidate's full CV to generate a report. (not_a_cv)";
 
 test("a Consultant can retry a mixed batch across activation and replace a rejected file", async ({
   page,
@@ -828,7 +828,7 @@ test("a Manager recovers the same proposal, corrects its nested fields, and prev
     analysis_job_id: "original-analysis",
     analysis_state: "failed",
     next_attempt_at: null,
-    error_code: "model_call_failed",
+    error_code: "template_schema_extra",
     review_state: "pending",
     confirmed_version_id: null,
     mapping: null,
@@ -1017,6 +1017,9 @@ test("a Manager recovers the same proposal, corrects its nested fields, and prev
     name: "Preview sample Word report",
   });
   const confirm = card.getByRole("button", { name: "Confirm template" });
+  await expect(
+    card.getByText(/unexpected property.*template_schema_extra/)
+  ).toBeVisible();
   await expect(retry).toBeEnabled();
   await retry.evaluate((button) => {
     if (!(button instanceof HTMLButtonElement))

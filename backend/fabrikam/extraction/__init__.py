@@ -11,6 +11,7 @@ from fabrikam.contracts.extraction import (
     RequestedField,
     RequestedGroup,
 )
+from fabrikam.contracts.failures import ExtractionFailure
 from fabrikam.contracts.model import ModelExecutor, ModelImage, ModelRequest
 
 from .evidence import model_response_schema, preserves_text, validate_result
@@ -222,5 +223,7 @@ async def extract_cv(
         and result.is_cv
         and not preserves_text(text_result.root, result.root)
     ):
-        raise ExtractionError("invalid_extraction_result")
+        raise ExtractionError(
+            "invalid_extraction_result", code=ExtractionFailure.TEXT_CONFLICT
+        )
     return result

@@ -8,7 +8,9 @@ from typing import Literal, cast
 
 from pydantic import JsonValue, ValidationError
 
+from fabrikam.analysis_diagnostics import schema_failure
 from fabrikam.contracts.base import ContractModel
+from fabrikam.contracts.failures import TemplateFailure
 from fabrikam.contracts.model import ModelExecutor, ModelRequest
 from fabrikam.contracts.uploads import UploadFormatError
 from fabrikam.contracts.word import (
@@ -172,7 +174,10 @@ async def analyze_template(
     try:
         package = Package(docx_bytes)
     except UploadFormatError:
-        raise MappingValidationError("The Word package could not be opened.") from None
+        raise MappingValidationError(
+            "The Word package could not be opened.",
+            code=TemplateFailure.WORD_UNREADABLE,
+        ) from None
 
     async def analyze() -> AnalysisDraft:
         draft = await analyze_slots(package, executor)
@@ -205,9 +210,10 @@ async def _analyze_inventory(
     )
     try:
         proposal = Proposal.model_validate_json(response.output_json)
-    except ValidationError:
+    except ValidationError as error:
         raise MappingValidationError(
-            "The model returned an invalid Word mapping."
+            "The model returned an invalid Word mapping.",
+            code=TemplateFailure("template_" + schema_failure(error)),
         ) from None
 
     proposals: dict[str, tuple[Placement, ...]] = {}
@@ -235,7 +241,10 @@ async def _analyze_inventory(
 
     def path(location: int) -> ElementPath:
         if location not in paths:
-            raise MappingValidationError("The model used an unknown Word location.")
+            raise MappingValidationError(
+                "The model used an unknown Word location.",
+                code=TemplateFailure.LOCATION_UNKNOWN,
+            )
         return paths[location]
 
     def text(span: Span) -> TextTarget:

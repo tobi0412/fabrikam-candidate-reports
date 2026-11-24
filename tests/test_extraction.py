@@ -689,8 +689,21 @@ async def test_invalid_result_structure_is_rejected(failure: str) -> None:
         raw["is_cv"] = False
     output = "private unfinished output" if failure == "bad_json" else json.dumps(raw)
     provider = ScriptedModelProvider(ModelResponse(output_json=output))
-    with pytest.raises(ExtractionError, match="^invalid_extraction_result$"):
+    with pytest.raises(ExtractionError, match="^invalid_extraction_result$") as error:
         await extract_cv(pdf_bytes(), _request("v1"), executor=_Executor(provider))
+    if failure in {
+        "unknown_field",
+        "unknown_group",
+        "wrong_field_scope",
+        "wrong_nesting",
+    }:
+        assert error.value.code == "cv_unknown_field"
+    elif failure in {"cv_without_region", "non_cv_with_region"}:
+        assert error.value.code == "cv_selection_inconsistent"
+    elif failure == "bad_region":
+        assert error.value.code == "cv_region_invalid"
+    else:
+        assert error.value.code == "cv_result_schema"
 
 
 async def test_context_rejects_other_employers_role_and_restores_source_order() -> None:

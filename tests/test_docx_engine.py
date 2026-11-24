@@ -471,13 +471,15 @@ async def test_renderer_rejects_wrong_scopes_and_empty_items() -> None:
     for field_id in ("employer", "assignment_title", "invented"):
         result = _result()
         result.root.fields[field_id] = None
-        with pytest.raises(RenderError, match="outside their mapped scope"):
+        with pytest.raises(RenderError, match="outside their mapped scope") as error:
             render_report(source, mapping, POSITION, result)
+        assert error.value.code == "report_field_scope"
 
     result = _result()
     result.root.groups["employment"] = (ResultItem(fields={}, groups={}),)
-    with pytest.raises(RenderError, match="empty repeat item"):
+    with pytest.raises(RenderError, match="empty repeat item") as error:
         render_report(source, mapping, POSITION, result)
+    assert error.value.code == "report_empty_record"
 
 
 async def test_word_text_is_literal_and_preserves_surrounding_formatting() -> None:

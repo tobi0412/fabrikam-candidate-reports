@@ -31,6 +31,7 @@ from fabrikam.contracts.extraction import (
     TextRegion,
     formatted_report_dates,
 )
+from fabrikam.contracts.failures import ExtractionFailure
 
 from .pdf import comparable_text
 
@@ -89,7 +90,12 @@ _evidence_adapter = TypeAdapter(_ModelEvidence)
 class InvalidModelExtraction(ExtractionError):
     def __init__(self, reason: CvRepairReason) -> None:
         self.reason = reason
-        super().__init__("invalid_extraction_result")
+        super().__init__(
+            "invalid_extraction_result",
+            code=ExtractionFailure.RESULT_SCHEMA
+            if reason == "response_shape"
+            else ExtractionFailure.UNKNOWN_FIELD,
+        )
 
 
 def model_response_schema(*, include_selection: bool = True) -> dict[str, JsonValue]:
@@ -225,7 +231,9 @@ def parse_selection(
     try:
         selection = CvSelection.model_validate_json(output_json)
     except ValidationError:
-        raise ExtractionError("invalid_extraction_result") from None
+        raise ExtractionError(
+            "invalid_extraction_result", code=ExtractionFailure.SELECTION_SCHEMA
+        ) from None
     _validate_selection(selection, text, image_lines)
     return selection
 
@@ -236,7 +244,9 @@ def _validate_selection(
     image_lines: dict[int, tuple[PageBox, ...]],
 ) -> dict[int, _PageText]:
     if selection.is_cv != bool(selection.cv_regions):
-        raise ExtractionError("invalid_extraction_result")
+        raise ExtractionError(
+            "invalid_extraction_result", code=ExtractionFailure.SELECTION_INCONSISTENT
+        )
     if not selection.is_cv:
         return {}
     comparable_pages = {
@@ -246,7 +256,9 @@ def _validate_selection(
         not _valid_region(region, comparable_pages, image_lines)
         for region in selection.cv_regions
     ):
-        raise ExtractionError("invalid_extraction_result")
+        raise ExtractionError(
+            "invalid_extraction_result", code=ExtractionFailure.REGION_INVALID
+        )
     return comparable_pages
 
 

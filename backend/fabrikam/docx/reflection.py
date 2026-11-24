@@ -7,6 +7,7 @@ from typing import cast
 from pydantic import JsonValue, ValidationError
 
 from fabrikam.contracts.base import ContractModel
+from fabrikam.contracts.failures import TemplateFailure
 from fabrikam.contracts.model import ModelExecutor, ModelRequest
 from fabrikam.contracts.report_dates import ReportDateStyle
 from fabrikam.contracts.word import (
@@ -125,7 +126,8 @@ async def _reflect_batch(executor: ModelExecutor, source: str) -> tuple[Omission
         return ReflectionResponse.model_validate_json(response.output_json).omissions
     except ValidationError:
         raise MappingValidationError(
-            "The model returned an invalid template reflection."
+            "The model returned an invalid template reflection.",
+            code=TemplateFailure.REFLECTION_INVALID,
         ) from None
 
 
@@ -215,7 +217,8 @@ async def reflect_template(
         for item in omissions:
             if item.paragraph not in offered:
                 raise MappingValidationError(
-                    "The template reflection used an unavailable Word location."
+                    "The template reflection used an unavailable Word location.",
+                    code=TemplateFailure.REFLECTION_LOCATION_INVALID,
                 )
             paragraph, start, end = excerpts[item.paragraph]
             excerpt_length = end - start
@@ -224,7 +227,8 @@ async def reflect_template(
                 selection_end = excerpt_length
             if not 0 <= item.start < selection_end <= excerpt_length:
                 raise MappingValidationError(
-                    "The template reflection used an invalid Word span."
+                    "The template reflection used an invalid Word span.",
+                    code=TemplateFailure.REFLECTION_LOCATION_INVALID,
                 )
             target = TextTarget(
                 kind="text",

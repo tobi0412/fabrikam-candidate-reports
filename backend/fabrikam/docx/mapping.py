@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from hashlib import sha256
 
+from fabrikam.contracts.failures import TemplateFailure
 from fabrikam.contracts.uploads import UploadFormatError
 from fabrikam.contracts.word import (
     BlockTarget,
@@ -131,7 +132,8 @@ class MappingCheck:
     def __init__(self, package: Package, mapping: TemplateMapping) -> None:
         if mapping.docx_sha256 != sha256(package.original).hexdigest():
             raise MappingValidationError(
-                "The mapping belongs to a different Word package."
+                "The mapping belongs to a different Word package.",
+                code=TemplateFailure.SOURCE_MISMATCH,
             )
         self.package = package
         self.mapping = mapping
@@ -147,7 +149,8 @@ class MappingCheck:
             )
         ):
             raise MappingValidationError(
-                "The mapping has invalid field or group metadata."
+                "The mapping has invalid field or group metadata.",
+                code=TemplateFailure.METADATA_INVALID,
             )
         self.fields = {field.id: (field, group) for field, group in owners}
         self.required_targets = {
@@ -169,7 +172,8 @@ class MappingCheck:
             for field in mapping.fields
         ):
             raise MappingValidationError(
-                "The Candidate name must refer to a root CV field."
+                "The Candidate name must refer to a root CV field.",
+                code=TemplateFailure.NAME_INVALID,
             )
 
         if any(
@@ -182,7 +186,8 @@ class MappingCheck:
             for field, group in owners
         ):
             raise MappingValidationError(
-                "A candidate name copy requires a primary CV name and its own report location."
+                "A candidate name copy requires a primary CV name and its own report location.",
+                code=TemplateFailure.NAME_INVALID,
             )
 
     def structure_issues(self) -> list[MappingIssue]:
@@ -395,7 +400,10 @@ def _open_for_mapping(docx_bytes: bytes) -> Package:
     try:
         return Package(docx_bytes)
     except UploadFormatError:
-        raise MappingValidationError("The Word package could not be opened.") from None
+        raise MappingValidationError(
+            "The Word package could not be opened.",
+            code=TemplateFailure.WORD_UNREADABLE,
+        ) from None
 
 
 def check_approved(package: Package, mapping: TemplateMapping) -> None:

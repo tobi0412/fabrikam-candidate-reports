@@ -466,7 +466,7 @@ class ModelRateLimited(Exception):
 	retry_not_before: datetime | None
 
 class ModelExecutionError(Exception):
-	code: Literal["model_request_over_budget", "model_call_failed"]
+	code: ModelFailure | Literal["model_request_over_budget", "model_call_failed"]
 
 class ModelExecutor(Protocol):
 	async def execute(self, request: ModelRequest) -> ModelResponse: ...
@@ -483,7 +483,8 @@ and images. The adapter sends once per reservation and turns a 429 into
 `ModelRateLimited`. It parses a nonnegative seconds value or an HTTP
 date in `Retry-After` into an absolute UTC time, with a past date due
 at rejection. An absent or invalid header produces `None`. Other
-provider failures produce `model_call_failed`.
+provider failures carry a ModelFailure code for the rejected request, transport
+failure, or unusable response.
 
 The executor checks the lock and claim before a call, acquires budget
 and observes the shared pause, then sends through the provider. It
@@ -962,13 +963,13 @@ Use the Word engine's validated IDs and plain-text descriptions.
 ### Status and downloads
 
 `JobState` is `queued`, `running`, `retry_wait`, `succeeded`, or
-`failed`. `JobErrorCode` is `model_rate_limited` after the final 429,
-`model_request_over_budget`, `model_call_failed`, or `internal_error`.
-`AnalysisErrorCode` extends those codes with `template_analysis_failed`
-for invalid model output or an analysis error without a mapping review.
-`ReportErrorCode` extends them with `invalid_extraction_result`,
-`report_render_failed`, and `not_a_cv`. These codes are job outcomes,
-returned in successful status responses.
+`failed`. The status response carries the persisted failure code. Model errors
+identify access or deployment problems, timeouts, connection or transport failures,
+response format errors, filtering, and truncation. Template errors identify the
+Word mapping validation or review step that failed. CV and rendering errors
+identify selection, evidence, field scope, and document failures. See the enums
+in `backend/fabrikam/contracts/failures.py` and the endpoint schemas in
+`docs/openapi.json` for the complete code sets. Existing jobs retain legacy codes.
 
 `CandidateStatus` has `candidate_id: string`, `position_id: string`,
 `latest_cv_revision_id: string`, `latest_cv_filename: string`,

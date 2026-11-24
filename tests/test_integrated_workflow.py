@@ -192,7 +192,7 @@ async def test_report_repairs_invalid_model_output_in_the_same_job(
         result = (await client.get(f"/candidates/{candidate_id}")).json()
         report = await download(client, candidate_id)
         if interruption == "after_dispatch":
-            assert result["latest_attempt"]["error_code"] == "invalid_extraction_result"
+            assert result["latest_attempt"]["error_code"] == "cv_result_schema"
             assert report.status_code == 404
         else:
             assert result["latest_attempt"]["state"] == "succeeded"
