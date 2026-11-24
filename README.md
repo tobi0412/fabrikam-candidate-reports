@@ -1,106 +1,96 @@
 # Fabrikam Candidate Reports
 
-Consultants turn a shortlist of candidate PDFs into editable Word reports for a Position. Managers control the Word template used for new reports. Each report uses the Position details, the selected CV revision, and the template version active when generation was requested.
+Fabrikam consultants prepare one editable Word report per candidate on a shortlist. They upload CVs under a Position, download the reports, and finish their assessments in Word. Managers decide which Word template the firm uses. Changing the template can change both the layout and the fields the system extracts.
 
-[Start locally](#start-with-docker-compose) · [Understand the architecture](#architecture) · [Run verification](#verification-plan) · [Deploy to Azure](docs/release.md)
+[Open the hosted portal](https://fabrikam-portal.yellowplant-66616ee6.eastus.azurecontainerapps.io) · [Run locally](#start-with-docker-compose) · [Architecture](#architecture) · [Decision log](#decision-log)
+
+Sign in to the hosted portal with your assigned Manager or Consultant account. The example passwords in the repository are for local use.
 
 ## Reporting workflow
 
 ```mermaid
 flowchart TD
-    Draft["Manager uploads a Word template"] --> Review["Review the proposed fields and preview a sample report"]
-    Review --> Confirm["Confirm the template version"]
-    Confirm --> Active["Activate for new reports"]
+    Draft["Manager uploads and reviews a Word template"] --> Active["Confirm the version, then activate it"]
     Position["Consultant creates a Position"] --> Batch["Upload candidate PDFs"]
-    Active --> Job["Queue one report per accepted PDF"]
-    Batch --> Job
-    Job --> Check{"Can the worker verify a CV?"}
-    Check -->|Yes| Extract["Extract fields with source evidence"]
-    Extract --> Word["Fill a copy of the Word template"]
-    Word --> Download["Consultant downloads and edits the report in Word"]
-    Check -->|No| Replace["Upload a replacement CV for this Candidate"]
-    Replace --> Again["Select Generate again"]
-    Again --> Job
+    Batch --> Job["Queue a report per accepted PDF"]
+    Active -.->|Template in use| Job
+    Job --> Check{"Does the PDF contain a CV?"}
+    Check -->|Yes| Word["Extract the mapped fields and fill the Word report"]
+    Word --> Download["Download and finish in Word"]
+    Check -->|No| Replace["Replace the PDF on the same Candidate"]
+    Replace -->|Generate again| Job
 ```
 
-**Managers** use **Templates → Drafts** to review field locations, retry eligible failed analyses, and preview a report with sample values. Confirmation puts a version in **Version history**. Activation makes it the default for newly queued work. To roll back, activate an earlier confirmed version.
+Each Position supplies the job title and hiring company. Candidates in a batch have separate statuses. If a Consultant replaces a CV, the previous successful report stays available until a newer report succeeds.
 
-**Consultants** create a Position with the job title and hiring company. Each accepted PDF progresses independently, so one rejected file does not block the shortlist. Uploading a revised CV saves it on the same Candidate. Select **Generate again** to request a new report. The last successful report stays available during a rerun and after a failed attempt. Managers can also delete Positions and Candidate data.
+In **Templates → Drafts**, a Manager can correct a proposed field location or cancel the draft. Confirmation adds a version to **Version history**. Activating a version changes the template for the next generation request across all Positions. A Manager can also reactivate an earlier version.
 
 ## Architecture
 
 ```mermaid
-flowchart LR
-    Browser["Consultant or Manager"] --> Web["Next.js portal"]
-    Web -->|Same-origin API requests| API["FastAPI"]
-    API -->|Save uploads and enqueue jobs| DB[("PostgreSQL")]
-    DB -->|Claim queued work and load inputs| Worker["Python worker"]
+flowchart TD
+    Browser["Browser"] -->|HTTPS in Azure| Web["Next.js portal"]
+    Web -->|Forward API requests| API["FastAPI"]
+    API -->|Uploads and jobs| DB[("PostgreSQL")]
+    DB -->|Status and downloads| API
+    DB -->|Queued jobs and inputs| Worker["Python worker"]
+    Worker -->|Progress and reports| DB
     Worker -->|Template analysis and CV extraction| Model["Azure OpenAI"]
-    Worker -->|Save progress and Word reports| DB
-    DB -->|Read status and downloads| API
 ```
 
-The Next.js portal forwards browser requests to FastAPI on the same origin. FastAPI checks the user's role. Managers can perform Consultant actions and have exclusive access to template administration and deletion. Only the worker calls Azure OpenAI.
+The browser uses one origin for the portal and API. FastAPI checks the session and role on protected requests. Both roles can work on shared Positions. Only Managers can administer templates or delete Positions and candidate data. The worker holds the model credential.
 
-| Design choice                                                                                           | Why it matters                                                                                                                                                                         | Cost or limitation                                                                                                                    |
-| ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| Let the model propose fields and their Word locations. A Manager reviews the mapping before activation. | An unfamiliar template can introduce fields without a code change. The renderer fills a copy of the original document, preserving its styles and fixed wording.                        | A plausible mapping can still repeat the wrong part of a table. Inspect a sample report before activation.                            |
-| Select the CV pages or regions first, then extract the fields requested by the approved mapping.        | A mixed PDF can include a cover letter. Restricting the evidence to the CV helps keep unrelated claims out of the report. Career entries can contain several roles under one employer. | Classification and extraction share the same token budget. Scanned pages may need images, and their evidence can be harder to locate. |
-| Store CV revisions, template versions, jobs, and Word files together in PostgreSQL.                     | The API can save an upload and queue its job in one transaction. A retry uses the same inputs even after a Manager activates another template.                                         | Uploaded files and report history consume database and backup storage.                                                                |
-| Run one active worker and reserve model tokens before each call.                                        | Template analysis and CV extraction share one quota. A rate-limit response delays both workflows, and the portal shows when work is waiting.                                           | A shortlist can wait behind template analysis. An interrupted job may repeat a model call.                                            |
+**Word formatting.** The model proposes a mapping between fields and locations in the uploaded Word document. Once a Manager approves it, the renderer fills a copy of the original. That keeps fixed wording, styles, and layout under Fabrikam's control. Repeated table rows are a case worth checking in the sample preview.
+
+**CV evidence.** The worker identifies the CV portion of a PDF before extracting the fields in the mapping. This matters when a PDF also contains a cover letter. The extractor handles lists within lists, such as roles under an employer, and requires evidence for CV facts. It uses page images when the extracted text is inadequate.
+
+**Jobs and storage.** PostgreSQL holds uploads, jobs, and completed reports. The API can save a CV revision and queue its generation in one transaction. Each job keeps the revision, template version, and Position details it started with, so a retry uses the same inputs. Report history adds to database and backup storage.
+
+**Shared model quota.** One worker at a time holds the PostgreSQL advisory lock. It reserves tokens before a call and backs off on HTTP 429. A long batch can delay template analysis, and replaying an interrupted job can consume tokens again.
 
 ## CV processing limits
 
-Each CV PDF can be up to 10 pages and 15 MiB. The page limit bounds how much PDF content the worker processes before it can estimate token use.
-
-The challenge's Azure OpenAI deployment allows 10,000 tokens per minute. The app reserves up to 9,000 tokens per rolling minute across jobs. Each classification or extraction request must fit within that budget, including document text, page images, the prompt, and room for the model's response. A dense CV can reach the token limit within 10 pages. If the portal reports a processing budget error, upload a shorter CV and generate again.
+Each PDF can be up to 10 pages and 15 MiB. The worker budgets 9,000 of the Azure deployment's 10,000 tokens per rolling minute. Each request must fit its prompt, document text or images, and response allowance within that budget. A dense CV can exceed the token budget even within the page limit. If that happens, upload a shorter CV and select **Generate again**.
 
 ## Local setup
 
 ### Start with Docker Compose
 
-Start Docker Desktop, or start Docker Engine with BuildKit and Compose. From the repository root, copy `.env.example` to `.env` if you need a new file. The example contains demo credentials for two Managers and two Consultants.
+1. Start Docker Desktop and wait for the engine to run. On Linux, you can also use a running Docker Engine with the Compose plugin. Check that `docker info` connects and `docker compose version` prints a version.
+2. From the repository root, create the local configuration if you do not already have a `.env` file.
 
-To set your own database password for a fresh database, run `openssl rand -hex 24` and save the result as `LOCAL_DB_PASSWORD`. Reuse the same password for the lifetime of the database volume.
+   ```sh
+   cp -n .env.example .env
+   ```
 
-Configure portal accounts in the two JSON arrays in `.env`. Add a username and password object for each user, and keep each array on one line.
+3. Edit `.env`. For a new database, set `LOCAL_DB_PASSWORD` and keep it for the lifetime of the volume. The example includes local sign-in accounts in `LOCAL_MANAGER_ACCOUNTS` and `LOCAL_CONSULTANT_ACCOUNTS`. For template analysis and report generation, fill in `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`, and `AZURE_OPENAI_API_KEY` with your provisioned Azure values.
+4. Build and start the full stack, then check its status.
 
-```dotenv
-LOCAL_MANAGER_ACCOUNTS='[{"username":"demo-manager","password":"password"},{"username":"demo-manager-2","password":"password"}]'
-LOCAL_CONSULTANT_ACCOUNTS='[{"username":"demo-consultant","password":"password"}]'
-```
+   ```sh
+   docker compose up --build -d
+   docker compose ps -a
+   ```
 
-Choose a unique username across both lists. Existing `LOCAL_MANAGER_USERNAME` and `LOCAL_MANAGER_PASSWORD` pairs still work, as do the corresponding Consultant variables. If you move an existing pair into a list, remove the pair from `.env` to avoid a duplicate.
+   Expect `db` to be healthy and `api`, `web`, and `worker` to be running. The one-time `setup` service applies migrations, provisions accounts, and exits with code 0.
 
-Start the portal with the example settings.
+5. Open the [local portal](http://localhost:3000). Sign in as a Manager, upload a Word template, review it, then confirm and activate it. Sign in as a Consultant, create a Position, upload a CV, and download the report when it is ready.
 
-```sh
-docker compose up -d web
-```
+To explore the portal before configuring Azure, run `docker compose up --build -d web`. Once you add the Azure settings, run `docker compose up -d worker` to enable generation. To stop the stack and keep the database, run `docker compose down`.
 
-This starts PostgreSQL, runs setup, and starts the API and web portal. Setup applies pending migrations and creates or updates the configured accounts. An existing username must already have the configured role. Accounts omitted from the configuration stay in the database.
+Keep credentials outside version control and candidate material out of logs. [Native development guide](docs/local-development.md)
 
-Open [http://localhost:3000](http://localhost:3000) and sign in. Compose exposes the portal on loopback and keeps FastAPI and PostgreSQL on its internal network.
+## Azure deployment and releases
 
-For template mapping and report generation, set `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`, and `AZURE_OPENAI_API_KEY` in `.env`, then start the full stack with `docker compose up -d`.
+Azure Container Apps runs the HTTPS portal and API together. A separate worker has ingress disabled. Both connect to PostgreSQL Flexible Server over TLS through an IP allowlist. The evaluation uses database-backed password sessions. Container Apps supplies the model endpoint and key to the worker on the server side. The portal can scale to zero. Budget for the polling worker, database storage, and backups between demos.
 
-Run `docker compose down` to stop the services and retain the database volume. Add `--build` to your startup command after pulling changes or editing the application code.
-
-For a native development environment, follow the [local PostgreSQL, API, worker, and web setup](docs/local-development.md).
-
-Store local credentials in `.env` and keep it outside version control. Keep CVs, extracted evidence, and generated Word reports out of logs. Keep reference materials local.
-
-## Deployment and release plan
-
-The hosted evaluation uses the portal’s username and password form. The four example usernames have separate hosted passwords. FastAPI checks the database session and role on protected requests. Use the [hosted deployment runbook](docs/release.md#redeploy-the-hosted-evaluation) to redeploy the demo.
-
-The hosted evaluation configuration uses Azure Container Apps on the Consumption workload profile, with one HTTPS web/API app and a separate worker app whose ingress is disabled. Azure Database for PostgreSQL Flexible Server will use a firewall allowlist for Container Apps outbound IPs and a connection configured with `sslmode=require`. The worker that holds the PostgreSQL advisory lock can start model calls. Claim tokens guard attempt writes after a worker takes over.
-
-To release a change, build both images from the same commit, push them to the private registry, and record their digests. Apply migrations with that backend image, then deploy the portal and worker revisions with server-side secret references. Verify sign-in and role restrictions with both roles, then generate and open a synthetic report. Roll back to the previous image pair if the schema is compatible. The portal can scale to zero. The polling worker and database contribute to running costs. [Release, rollback, and cost runbook](docs/release.md)
+1. Build the web and backend images from the same commit, push them to the private registry, and record their digests.
+2. Apply migrations with the release backend image. If the previous release cannot use the new schema, stop both apps before migrating.
+3. Deploy the image digests with the [hosted deployment runbook](docs/release.md#redeploy-the-hosted-evaluation). Verify Manager access to templates, Consultant denial on the same endpoint, and a synthetic report download.
+4. For rollback, restore the previous image pair if the schema is compatible. An incompatible schema requires database recovery as well. [Release and rollback procedures](docs/release.md)
 
 ## Verification plan
 
-- Run `uv run pytest` against a dedicated PostgreSQL database with stubbed Azure OpenAI. Set `PORTAL_TEST_DATABASE_URL` to use a different database from `DATABASE_URL`. Cover the Consultant and Manager flows, upload and regeneration, queue retries, stale job completion, and Word downloads.
+- Set `PORTAL_TEST_DATABASE_URL` to a dedicated test database, then run `uv run pytest`. The integration tests use PostgreSQL and a stub model.
 - Use the shared synthetic fixtures for unit, API, and document fidelity tests. Check Word formatting, nested career blocks, evidence, missing fields, and a field introduced by template revision. [Synthetic fixtures and expected results](docs/contracts.md#synthetic-fixtures-and-expected-results)
 - Run `npm --prefix web run typecheck` and `npm --prefix web run build`. Install the Playwright Chromium browser with `npx --prefix web playwright install chromium`, then run `npm --prefix web test`.
 - Use the six supplied PDFs for local manual and demo verification. Verify that the application letter is rejected. Keep the supplied PDFs out of automated test fixtures and version control.
@@ -118,26 +108,33 @@ In a recorded run on ten synthetic documents, the two-stage extractor classified
 
 ## Decision log
 
-Fabrikam answered six questions. It specified the missing-field policy (Q1), active-template behavior (Q2), and CV-only rule (Q12). It delegated sign-in (Q8), Position access (Q11), and filenames (Q16). The remaining rows record delivery assumptions and engineering choices. Per-Position missing-field settings remain open for a later rollout. [Decision log](DECISIONS.md)
+Fabrikam agreed to one missing-field rule per field, the active template for each new generation, and reports only for CVs. It delegated sign-in, Position access, and filenames. The first table records those six answers and their consequences. Per-Position missing-field settings remain open. [Full decision history](DECISIONS.md)
+
+### Client clarifications
+
+| Question               | Delivery decision                                            | Effect                                                                                               |
+| ---------------------- | ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| Q1 · Missing fields    | Use a fixed rule per field in the approved mapping.          | Remove a standalone missing line when safe. Otherwise blank the value and keep the surrounding text. |
+| Q2 · Template changes  | Use the active version at every generation request.          | New work uses the current template across all Positions.                                             |
+| Q8 · Identity          | Provision named Consultant and Manager accounts.             | The evaluation can exercise both roles.                                                              |
+| Q11 · Position access  | Allow authenticated Consultants and Managers to collaborate. | Record the Position creator and enforce Manager-only permissions.                                    |
+| Q12 · Cover letters    | Generate reports only from CVs.                              | Ask for a replacement CV when a document is rejected.                                                |
+| Q16 · Report filenames | Use `CandidateName_JobTitle_Fabrikam.docx`.                  | Individual downloads identify the Candidate and job title.                                           |
+
+### Delivery assumptions and engineering decisions
 
 | Question                             | Delivery decision                                                                                         | Effect                                                                                     |
 | ------------------------------------ | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| Q1 · Missing fields                  | Use a fixed rule per field in the approved mapping.                                                       | Omit missing field lines while preserving shared values and protected wording.             |
-| Q2 · Template changes                | Use the active version at every generation request.                                                       | New work uses the current template across all Positions.                                   |
 | Q3 · Word prompts                    | Preserve the Comments section as authored in each template.                                               | Consultants can overwrite or clear any prompt in Word.                                     |
 | Q4 · Word rendering                  | Review the model’s template mapping and deterministically patch a copy of the original Word file.         | Template changes can introduce new fields without a code release.                          |
 | Q5 · PDF extraction                  | Prefer layout-aware text, use selective image fallback, and require evidence.                             | Unsupported fields stay missing.                                                           |
 | Q6 · Rate limit                      | Use the durable queue, shared token budget, and 429 backoff.                                              | Users can see queued and retrying work.                                                    |
 | Q7 · Persistence                     | Store records, files, and jobs in PostgreSQL. Apply a per-file upload limit.                              | An upload and its queued work can be saved together.                                       |
-| Q8 · Identity                        | Provision named Consultant and Manager accounts.                                                          | The evaluation can exercise both roles.                                                    |
 | Q9 · Sessions                        | Use database-backed password sessions for the evaluation.                                                 | The server can revoke sessions.                                                            |
 | Q10 · Hosting                        | Use Azure Container Apps Consumption and Flexible Server with TLS and firewall rules.                     | Web and worker can be released independently.                                              |
-| Q11 · Position access                | Allow authenticated Consultants and Managers to collaborate.                                              | Record the Position creator and enforce Manager-only permissions.                          |
-| Q12 · Cover letters                  | Generate reports only from CVs.                                                                           | Ask for a replacement CV when a document is rejected.                                      |
 | Q13 · Stack                          | Use Next.js and a shared FastAPI/Python backend and worker codebase.                                      | UI and API use one browser origin.                                                         |
 | Q14 · Regeneration                   | Snapshot inputs and promote successful artifacts in generation order.                                     | Older jobs cannot replace newer successful reports.                                        |
-| Q15 · Tests                          | Combine stubbed API integration tests with focused synthetic fixtures.                                    | CI uses zero Azure OpenAI tokens.                                                          |
-| Q16 · Report filenames               | Use `CandidateName_JobTitle_Fabrikam.docx`.                                                               | Individual downloads identify the Candidate and job title.                                 |
+| Q15 · Tests                          | Combine stubbed API integration tests with focused synthetic fixtures.                                    | The automated suite can run without a model credential.                                    |
 | Q18 · Mixed CV batches               | Accept valid PDFs and report file errors in the same response.                                            | Accepted reports progress while the Consultant corrects rejected files.                    |
 | Q18 · Replacement CVs                | Save the revision and start a new report when the Consultant selects **Generate again**.                  | The new job uses the saved CV and the active template.                                     |
 | Q19 · Template changes before upload | Resolve the active template when the batch is queued.                                                     | An activation applies to newly queued work.                                                |
