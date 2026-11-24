@@ -1,7 +1,7 @@
 from typing import Literal
 
 from psycopg.rows import DictRow
-from pydantic import BaseModel
+from pydantic import BaseModel, NonNegativeInt
 
 from fabrikam.api.http import HttpData, not_found, timestamp
 from fabrikam.contracts.failures import (
@@ -19,6 +19,7 @@ from fabrikam.database import Connection, fetch, rows
 
 type Role = Literal["Consultant", "Manager"]
 type JobState = Literal["queued", "running", "retry_wait", "succeeded", "failed"]
+type AnalysisMilestone = Literal["checking_fields", "preparing_review"]
 type JobError = (
     ModelFailure
     | Literal[
@@ -46,6 +47,7 @@ class TemplateCorrection(BaseModel):
     job_id: str
     revision: int
     state: JobState
+    next_attempt_at: str | None = None
     suggestion: CorrectionSuggestion | None = None
     error_code: JobError | None = None
 
@@ -159,6 +161,8 @@ class TemplateProposal(BaseModel):
     revision: int
     analysis_job_id: str
     analysis_state: JobState | None
+    analysis_milestone: AnalysisMilestone | None = None
+    analysis_field_count: NonNegativeInt | None = None
     next_attempt_at: str | None
     error_code: AnalysisError | None
     review_state: Literal["pending", "reviewable", "confirmed", "canceled"]
@@ -276,6 +280,13 @@ PROPOSALS = """
         OR (p.summary IS NOT NULL AND p.summary->>'document_outline' IS NULL)
       ) THEN p.docx END AS legacy_source,
       j.id AS job_id, j.state AS job_state, j.next_attempt_at, j.error_code,
+      j.template_analysis_progress->>'status' AS analysis_checkpoint,
+      CASE WHEN j.state = 'running' AND jsonb_typeof(
+        j.template_analysis_progress #> '{draft,review,mapping,fields}'
+      ) = 'array' THEN jsonb_array_length(jsonb_path_query_array(
+        j.template_analysis_progress #> '{draft,review,mapping}',
+        'strict $.**.fields[*] ? (@.type() == "object")', '{}', true
+      )) END AS analysis_field_count,
       v.id AS confirmed_version_id
     FROM template_proposals p
     JOIN jobs j ON j.proposal_id = p.id
@@ -318,7 +329,20 @@ def can_retry_analysis(row: DictRow) -> bool:
     )
 
 
+def analysis_milestone(row: DictRow) -> AnalysisMilestone | None:
+    if row["state"] != "pending" or row["job_state"] != "running":
+        return None
+    match row.get("analysis_checkpoint"):
+        case "repair_ready" | "repair_started" | "review_ready" | "reflection_ready":
+            return "checking_fields"
+        case "reflected":
+            return "preparing_review"
+        case _:
+            return None
+
+
 def proposal_view(row: DictRow) -> HttpData:
+    milestone = analysis_milestone(row)
     editable_targets = (
         row["editable_targets"]
         if row["state"] == "reviewable" and row["has_source"]
@@ -357,6 +381,8 @@ def proposal_view(row: DictRow) -> HttpData:
         "revision": row["revision"],
         "analysis_job_id": row["job_id"],
         "analysis_state": row["job_state"] if row["job_state"] != "canceled" else None,
+        "analysis_milestone": milestone,
+        "analysis_field_count": row.get("analysis_field_count") if milestone else None,
         "next_attempt_at": timestamp(row["next_attempt_at"]),
         "error_code": row["error_code"],
         "review_state": row["state"],

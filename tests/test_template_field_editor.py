@@ -102,6 +102,7 @@ async def test_correction_suggests_one_valid_edit_and_waits_for_manager_apply(
         original = (await client.get(path)).json()
         queued = await client.post(path + "/corrections", json=request)
         assert queued.status_code == 202
+        assert queued.json()["next_attempt_at"] is None
         job = queued.json()["job_id"]
         status = f"{path}/corrections/{job}"
         assert (await client.post(path + "/corrections", json=request)).json()[
@@ -113,11 +114,17 @@ async def test_correction_suggests_one_valid_edit_and_waits_for_manager_apply(
                 Queue(connection, clock, clock.sleep, lambda: 0), word, pdf, provider
             )
             assert await worker.run_once()
-            assert (await client.get(status)).json()["state"] == "retry_wait"
+            waiting = (await client.get(status)).json()
+            assert waiting["state"] == "retry_wait"
+            assert waiting["next_attempt_at"] == "2026-11-20T12:00:05Z"
+            assert (
+                await client.post(path + "/corrections", json=request)
+            ).json() == waiting
             clock.advance(5)
             assert await worker.run_once()
         suggested = (await client.get(status)).json()
         assert suggested["state"] == "succeeded"
+        assert suggested["next_attempt_at"] is None
         assert (await client.get(path)).json() == original
         model_input = json.loads(provider.calls[-1].input_text)
         assert list(model_input)[-1] == "instruction"

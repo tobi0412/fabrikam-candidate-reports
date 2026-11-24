@@ -1824,6 +1824,10 @@
           }
         ]
       },
+      "AnalysisMilestone": {
+        "type": "string",
+        "enum": ["checking_fields", "preparing_review"]
+      },
       "BatchResult": {
         "properties": {
           "accepted": {
@@ -3031,6 +3035,17 @@
           "state": {
             "$ref": "#/components/schemas/JobState"
           },
+          "next_attempt_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Attempt At"
+          },
           "suggestion": {
             "anyOf": [
               {
@@ -3139,6 +3154,28 @@
                 "type": "null"
               }
             ]
+          },
+          "analysis_milestone": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AnalysisMilestone"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "analysis_field_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analysis Field Count"
           },
           "next_attempt_at": {
             "anyOf": [

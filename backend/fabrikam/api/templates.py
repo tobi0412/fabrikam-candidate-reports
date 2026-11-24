@@ -24,6 +24,7 @@ from fabrikam.api.http import (
     read_json,
     read_uploads,
     require_empty,
+    timestamp,
 )
 from fabrikam.api.openapi import transport
 from fabrikam.api.views import (
@@ -403,7 +404,7 @@ async def request_correction(
         active = await fetch(
             connection,
             """
-            SELECT id, state, correction_instruction FROM jobs
+            SELECT id, state, correction_instruction, next_attempt_at FROM jobs
             WHERE correction_proposal_id = %s AND state IN ('queued', 'running', 'retry_wait')
             """,
             (id,),
@@ -419,6 +420,7 @@ async def request_correction(
                 job_id=active["id"],
                 revision=body.expected_revision,
                 state=active["state"],
+                next_attempt_at=timestamp(active["next_attempt_at"]),
             )
         job_id = new_id()
         await connection.execute(
@@ -441,7 +443,8 @@ async def get_correction(
     job = await fetch(
         connection,
         """
-        SELECT state, correction_revision, correction_result, error_code FROM jobs
+        SELECT state, correction_revision, correction_result, error_code, next_attempt_at
+        FROM jobs
         WHERE id = %s AND correction_proposal_id = %s
         """,
         (job_id, id),
@@ -454,6 +457,7 @@ async def get_correction(
         job_id=job_id,
         revision=job["correction_revision"],
         state=job["state"],
+        next_attempt_at=timestamp(job["next_attempt_at"]),
         suggestion=result.suggestion,
         error_code=job["error_code"],
     )
