@@ -2,6 +2,10 @@ targetScope = 'resourceGroup'
 
 @description('Optional web image reference, pinned by digest. Defaults to the installed image.')
 param webImage string?
+@description('Hosted evaluation accounts authenticate with the portal.')
+param passwordLogin bool = true
+@description('Keep ingress internal while switching authentication modes.')
+param privatePortal bool = false
 @description('Optional backend image reference, pinned by digest. Used by the API and worker.')
 param backendImage string?
 @description('Approved Entra app registration ID. Override when replacing the hosted registration.')
@@ -31,6 +35,8 @@ module apps 'apps.bicep' = {
     registryPullIdentityId: pullIdentity.id
     webImage: webImage ?? currentWeb.image!
     backendImage: backendImage ?? currentWorker.image!
+    passwordLogin: passwordLogin
+    privatePortal: privatePortal
     entraClientId: entraClientId
     entraClientSecret: first(filter(portal.listSecrets().value, s => s.name == 'entra-login-secret'))!.value!
     databaseUrl: first(filter(portal.listSecrets().value, s => s.name == 'database-url'))!.value!

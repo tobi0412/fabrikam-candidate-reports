@@ -568,17 +568,19 @@ addition to the common status rules below.
 
 ### Session payloads
 
-On Azure, Container Apps handles sign-in and sign-out through `/.auth/login/aad`
+The hosted demo and local development use the password and cookie contract below.
+
+In optional Entra mode, Container Apps handles sign-in and sign-out through `/.auth/login/aad`
 and `/.auth/logout`. The gateway redirects signed-out browsers to Microsoft.
 `GET /session` returns the assigned role, a tenant-and-object scoped account ID,
 and `expires_at: null` because the gateway owns the session lifetime. A signed-in
 user without a portal role receives 403. Password session creation and deletion
-are disabled in this mode. The password and cookie contract below applies locally.
+are disabled in this mode.
 
 `SignIn` has `username: string` and `password: string`. Trim the
 username and require both strings to be nonempty. Match the username
 case-sensitively and verify the password as supplied. Return
-`401 invalid_credentials` for an unknown username or a wrong password.
+`401 invalid_credentials` for an unknown username or a wrong password. After ten attempts in a five-minute window, the hosted demo returns `429 login_rate_limited`.
 
 `Session` has `account_id: string`, `username: string`,
 `role: "Consultant" | "Manager"`, and `expires_at: timestamp`.

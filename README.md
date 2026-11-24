@@ -108,7 +108,7 @@ Store local credentials in `.env` and keep it outside version control. Keep CVs,
 
 ## Deployment and release plan
 
-Hosted sign-in uses Microsoft Entra through Container Apps authentication. Assign the Consultant and Manager app roles in the enterprise application. FastAPI checks those roles on each protected request. Local development uses the password accounts above.
+The hosted demo uses the portal’s username and password form. The four example usernames have separate hosted passwords. FastAPI checks the database session and role on protected requests.
 
 The hosted evaluation will use Azure Container Apps on the Consumption workload profile, with one HTTPS web/API app and a separate worker app whose ingress is disabled. Azure Database for PostgreSQL Flexible Server will use a firewall allowlist for Container Apps outbound IPs and a connection configured with `sslmode=require`. The worker that holds the PostgreSQL advisory lock can start model calls. Claim tokens guard attempt writes after a worker takes over.
 
@@ -139,7 +139,7 @@ The decision log records Fabrikam’s answers, the choices delegated to the deli
 | Q6 · Rate limit                      | Use the durable queue, shared token budget, and 429 backoff.                                      | Users can see queued and retrying work.                                                    |
 | Q7 · Persistence                     | Store records, files, and jobs in PostgreSQL. Apply a per-file upload limit.                      | An upload and its queued work can be saved together.                                       |
 | Q8 · Identity                        | Provision named Consultant and Manager accounts.                                                  | The evaluation can exercise both roles.                                                    |
-| Q9 · Sessions                        | Use Entra on Azure and database-backed sessions locally.                                          | The server can revoke sessions.                                                            |
+| Q9 · Sessions                        | Use database-backed password sessions for the evaluation.                                         | The server can revoke sessions.                                                            |
 | Q10 · Hosting                        | Use Azure Container Apps Consumption and Flexible Server with TLS and firewall rules.             | Web and worker can be released independently.                                              |
 | Q11 · Position access                | Allow authenticated Consultants and Managers to collaborate.                                      | Record the Position creator and enforce Manager-only permissions.                          |
 | Q12 · Cover letters                  | Generate reports only from CVs.                                                                   | Ask for a replacement CV when a document is rejected.                                      |
