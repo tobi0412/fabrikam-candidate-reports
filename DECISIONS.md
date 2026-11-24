@@ -116,50 +116,11 @@ An insertion target identifies a blank after a label and trailing tab or a label
 
 **Decision**
 
-Start with PyMuPDF (`fitz`) text blocks and coordinates. Normalize wrapped tokens and multi-column reading order. Render individual pages for multimodal Azure OpenAI extraction only when text is empty, corrupt, or fails basic quality checks. Require a supporting CV quote or source reference for every extracted field in the structured JSON. Leave unsupported fields null or missing.
-
-The model classifies the supplied document independently of the requested
-fields. A CV classification identifies the CV regions with inclusive line
-ranges for normalized text and bounding boxes for fallback page images.
-Evidence for a CV value must fit within those regions. The worker stores
-validated region coordinates on the PDF revision. The report artifact
-stores field evidence in its original source coordinates.
+Extract text and coordinates with PyMuPDF, normalize line wraps and column order, and use page images when the text fails quality checks. Classify the document independently of the requested fields. For verified CVs, send only the identified CV lines or image crops to extraction. Require a supporting quote or source reference within those regions for each value. Leave unsupported fields empty.
 
 **Consequence**
 
-Text-first processing keeps routine model requests smaller. The image path handles damaged text layers and layouts that defeat text extraction. Evidence travels with extracted values as candidate data and stays out of logs.
-
-**Extraction and Azure adapter details**
-
-Read columns from left to right, with each column in top-to-bottom order.
-Join soft-hyphen line wraps and compare NFC text with collapsed whitespace.
-Use unique source lines or image positions to bound evidence for sibling
-items. When an item has no unique source anchor, use the model's item order
-within its parent's bounds. Image transcription comes from the model.
-Validate that the cited image was sent, that its region is in bounds, and
-that the transcription contains the value.
-
-Render fallback images with a longest side of at most 1,600 pixels. The
-classification call can return up to 768 output tokens. For a verified CV,
-send only the selected text lines and image crops to the extraction call.
-Allow up to 3,072 output tokens for the complete mapped tree.
-
-Use `AzureOpenAIProvider(endpoint=..., deployment=..., api_key=...)` with
-the server-side Azure variables in `.env.example`. The deployment must
-support images and JSON mode through Azure's v1 Chat Completions endpoint.
-The worker also accepts Azure v1 Responses and Chat Completions URLs as
-resource configuration and sends its Chat Completions payload to the same host.
-The provider supplies the engine's schema in the system prompt. The engine
-validates the returned JSON against its own contract.
-[Azure JSON mode](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/json-mode) ·
-[Azure image inputs](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/gpt-with-vision)
-
-Estimate input at one token per three UTF-8 bytes of prompt, schema, and
-user text, plus message overhead and a high-detail image estimate based on
-512-pixel tiles. The executor adds the requested output allowance to the
-reservation. The provider makes one request per call and returns Azure's
-retry time to the worker on HTTP 429.
-[Azure image token calculation](https://learn.microsoft.com/en-us/ai-builder/licensing-prompt-tokens)
+Text-first extraction reduces routine request size. Store validated CV regions on the PDF revision and field evidence with the report in original source coordinates. Keep evidence out of logs. Validate Azure’s JSON output against the extraction schema, reserve tokens for input and output, and pass HTTP 429 retry timing to the worker.
 
 ### Q6 · Durable queue and Azure OpenAI budget
 
@@ -435,19 +396,6 @@ A separate set of ten fictional PDFs contained six CVs and four non-CVs. Refined
 
 Save the validated CV decision and source regions before extraction. This lets regeneration, rate-limit retries, and worker recovery skip classification for the same PDF revision. Regeneration still extracts fields requested by the template version saved on the job. A replacement PDF requires its own decision. A revision without a saved decision is classified when processed.
 
-### Live extraction evaluation
-
-The opt-in runner builds synthetic PDFs in memory and uses a fixed synthetic v2 template mapping so each run asks Azure for the same fields. It scores the normalized result from the production extraction path, including the page and source of evidence. Template proposal generation and final Word rendering remain separate checks. The runner operates independently of the app database and uses its own rolling 9,000-token-per-minute reservation budget. It sends requests sequentially and permits up to two retries per request for rate limits. The scorecards run offline in the regular test suite.
-
-The runner defaults to refined two-stage and can run refined combined for comparison. Each option uses the same scorecards and quota. The runner starts each synthetic case without a saved selection.
-
-The combined and two-stage prompts distinguish standalone CV sections from career facts in application letters. A professional membership field requires an explicit affiliation in the CV. The value contains the organization name, and the citation shows the affiliation in context. A scan citation uses a numbered line when available. For other spans, the model estimates a bounding box.
-
-Use [the synthetic PDF fixture set](evals/fixtures/synthetic-pdfs/README.md) for
-manual portal uploads and comparison against expected classifications, CV fields,
-and evidence pages. Store these fictional documents under `evals/fixtures/` to
-keep the supplied candidate documents separate.
-
 ### Live Word template evaluation
 
 Synthetic templates cover split runs, header and table fields, nested repeat groups, a blank value after a tab, and a dense document. The scorecards compare the approved Word spans, sources, and repeat scopes with independently authored expectations. Each selected nonbasic case must also pass a render check with synthetic extraction values and expected report content. The render check adds zero model calls. Azure's reported usage measures tokens consumed. The mapper's review and approval results are recorded separately so successful model responses and safe but incomplete reviews are visible. If the basic model proposal fails, a separately labeled reference mapping isolates the live CV extraction and Word rendering control.
@@ -510,14 +458,6 @@ A report can show the same full candidate name on its cover, in its header, and 
 
 When analysis proposes a personal-details repeat that contains a candidate-name location, the engine treats the fields as single occurrences only if the whole block belongs to a recognized personal-details heading and has no nested repeat. Migration 006 repairs unconfirmed drafts with this sole blocker when exactly one eligible location matches the saved context and all accepted placements continue to pass validation. The repair increments the draft revision. Confirmed versions retain their original mapping.
 
-### Semantic subjects and repeating Word records
-
-During new analysis, the model declares when a slot represents the candidate's full name, another person's fact, or a fact whose subject is unclear. A candidate-name designation links distinct valid root CV targets to one extracted name. A repeated label such as Name is insufficient to link locations. If the model declares ambiguity or contradicts its own primary-name choice, leave the affected target unresolved for Manager review. The location-only repair pass does not decide whose fact a field represents.
-
-A repeat block represents the record that varies in the output. Its boundaries come from locally resolved Word slots or inventory coordinates. A profile can describe one person while credentials and employers for that same person repeat. The slot proposal can omit singleton sections or explicitly mark them as singleton. A candidate identity inside a declared repeating block is a review conflict. Keep the existing checks for valid Word locations, repeat containment, overlap and protected content.
-
-These are analysis inputs. Persist the existing mapping format and keep saved mappings and report snapshots. The historical migration retains its original draft-repair rule for the proposal shape it was written to repair.
-
 ### Tab-separated Word placeholders
 
 Treat a leading uppercase `XXXX` followed by a Word tab as a value slot. Resolve it from the visible paragraph and store replacement offsets in the joined Word text. Keep the slot after the tab independently editable, including an authored sample or an empty insertion location. Use the section and adjacent value to interpret the first slot. A date or period still needs CV evidence, and a missing value leaves its column empty. Preserve literal X text elsewhere, including date-format masks, and retain authored Comments. Paired slots cannot be alternatives or remove a line that contains the other slot.
@@ -533,22 +473,6 @@ Template analysis supplies the template model with the slot IDs on each side of 
 When slot analysis maps a child repeat to its parent's Word block and cannot resolve a separate block within a table cell, keep the draft with a blocker that identifies the child. Derive editable Word blocks from slots in the proposed range. Each choice must fit strictly inside the parent and avoid protected Comments. Offer up to 12 choices per repeat for up to four affected repeats.
 
 Use the existing LangGraph repair attempt and checkpoint. Accept only offered choices for every affected repeat. Rebuild field ownership from the selected boundaries and validate the entire mapping. Any remaining field issues go to Manager review. If no valid correction is available, show the blocking repeat issue in Manager review.
-
-### Template review and corrections
-
-Show only blockers in the mapping issues panel. For a missing CV value, remove its approved removable block or omit the ordinary field paragraph when all its mapped values are absent. Apply this rule per repeated item and to previously approved mappings at render time. Preserve protected wording, structural Word content and other populated fields on shared lines. Strip mapped internal drafting directions before delivering the report. Keep one prototype per repeat group in the interactive document and label mapped groups in the outline. Education and Professional Experience can define a repeat with a single authored example. A section that shows only once in the report stays outside the repeat.
-
-Treat a mapped field without a removable line as a valid placement. Template analysis omits the per-field missing-value notice. The API returns only blockers for saved reviews, including drafts analyzed before this change.
-
-Recognize the paired cover placeholders Candidate Name and For the position of Job Title. Bind the heading to the canonical CV name. Replace only the job title value in the next paragraph using the Position job title. Migrate reviewable drafts whose historical fallback pinned Candidate Name to that whole assignment line when both new targets pass Word validation. Keep the saved Word source and other placements.
-
-A Manager can describe a change to one existing field. The worker shares the deployment's token budget and rate-limit retries with analysis and report generation. It receives the instruction and relevant mapping text without CV data. It may suggest an eligible Word location within the field's mapping scope or changes to the field name, extraction instruction or source. The Word engine validates the suggestion on the saved revision. Reviewers see the proposed change and can preview and apply it through the existing mapping or field save. Applying validates the revision again. Clear the submitted instruction when the job finishes. Use the updated worker when exposing the correction action.
-
-Ignore model claims that mark an explicit value slot, unavailable ID, or duplicate fixed sample as fixed wording. A genuine sample that the model assigns as both editable and fixed stays unresolved for Manager review. Retain the valid part of the template mapping and allow confirmation only after its blockers are resolved.
-
-Word value slots beside an explicit tab-separated X marker and explicit candidate-name placeholders in the running header take precedence over conflicting model claims that they are fixed. Reviewable drafts may resolve these older conflicts at their pinned target when the Word validator offers exactly that target. A named header field must already be linked to the canonical candidate name for this draft repair.
-
-For a sample with competing fixed and editable claims and one validated Word span, the normal analysis repair pass asks the model to review that classification using the sample and surrounding paragraph. The model chooses an offered action or leaves the sample for Manager review. When the classification stays open, the review offers filling the value or preserving the authored wording where Word validation permits both. Either action uses the existing revision check and preserves unrelated placements. Repeat-boundary conflicts retain priority in the bounded repair pass.
 
 ### Report assignment and cover client
 
@@ -681,16 +605,6 @@ saved job, API response and portal. A failed corrected mapping records the final
 validation reason on the job. The worker logs each rejected proposal by code
 with the existing hashed job identifier. Historical jobs retain the code captured
 at the time. Public errors exclude uploaded content and raw provider responses.
-
-### Manager review of mappings on the Word page
-
-Start review on the Word page at the first unresolved location when one exists. Show the selected field name at its destination, for example `Position: [Role applied for ▾]`. Selecting the label opens the picker and identifies the current choice. At an ambiguous location, retain the selected name with a Needs review note. Show Choose field when there is no current selection.
-
-Choosing a field updates the displayed name immediately and saves and validates the draft. Offer Undo after saving. Restore the saved value and show an inline error if the save fails. A suggested field can remain unused without blocking confirmation or requiring dismissal.
-
-Offer Keep original text when the location contains template wording. Display the preserved words in place with a subtle dotted underline. Selecting those words reopens the picker with Keep original text checked. Generated reports preserve the original wording. The picker omits Leave blank.
-
-- Selecting a Word mapping row reveals its saved location in the preview. Editing keeps that location fixed. New fields and mapping issues retain their location controls.
 
 ### Portal action confirmations
 
