@@ -2318,7 +2318,8 @@
               "file_too_large",
               "invalid_pdf",
               "pdf_password_required",
-              "pdf_empty"
+              "pdf_empty",
+              "pdf_page_limit_exceeded"
             ],
             "title": "Code"
           }
@@ -2717,7 +2718,8 @@
             "enum": [
               "invalid_extraction_result",
               "report_render_failed",
-              "not_a_cv"
+              "not_a_cv",
+              "pdf_page_limit_exceeded"
             ]
           }
         ]

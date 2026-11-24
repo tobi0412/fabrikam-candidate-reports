@@ -17,6 +17,7 @@ export const issue = z.object({
     "invalid_pdf",
     "pdf_password_required",
     "pdf_empty",
+    "pdf_page_limit_exceeded",
   ]),
 });
 

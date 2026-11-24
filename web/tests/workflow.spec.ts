@@ -120,15 +120,23 @@ test("a Consultant can retry a mixed batch across activation and replace a rejec
         .getAll("files")
         .map((part) => (typeof part === "string" ? part : part.name));
       if (batchKeys.length <= 2) {
-        expect([...body.keys()]).toEqual(["files", "files", "files"]);
-        expect(names).toEqual(["cv.pdf", "broken.pdf", "letter.pdf"]);
+        expect([...body.keys()]).toEqual(["files", "files", "files", "files"]);
+        expect(names).toEqual([
+          "cv.pdf",
+          "broken.pdf",
+          "letter.pdf",
+          "long.pdf",
+        ]);
         if (batchKeys.length === 1) return route.abort();
         detail.candidates.push(cv, letter);
         return respond(
           route,
           {
             accepted: [acceptedFile(cv, 0), acceptedFile(letter, 2)],
-            issues: [{ file_index: 1, code: "invalid_pdf" }],
+            issues: [
+              { file_index: 1, code: "invalid_pdf" },
+              { file_index: 3, code: "pdf_page_limit_exceeded" },
+            ],
           },
           201
         );
@@ -156,13 +164,20 @@ test("a Consultant can retry a mixed batch across activation and replace a rejec
   await expect(
     page.getByRole("heading", { name: "Keep label if missing" })
   ).toHaveCount(0);
-  await expect(page.getByText("PDF · 15 MiB per file")).toBeVisible();
+  await expect(
+    page.getByText("PDF · Up to 10 pages and 15 MiB per file")
+  ).toBeVisible();
   await expect(
     page.getByText(/A Manager must activate a template/)
   ).toBeVisible();
   await page
     .getByLabel("Add PDF files")
-    .setInputFiles([file("cv.pdf"), file("broken.pdf"), file("letter.pdf")]);
+    .setInputFiles([
+      file("cv.pdf"),
+      file("broken.pdf"),
+      file("letter.pdf"),
+      file("long.pdf"),
+    ]);
   const submit = page.getByRole("button", { name: "Upload & generate" });
   await submit.click();
   await expect(
@@ -190,6 +205,7 @@ test("a Consultant can retry a mixed batch across activation and replace a rejec
   await progress.getByRole("button", { name: "All candidates 2" }).click();
   expect(batchKeys[1]).toBe(batchKeys[0]);
   await expect(page.getByText("This PDF could not be read.")).toBeVisible();
+  await expect(page.getByText("Exceeds 10 pages.")).toBeVisible();
   await expect(letterCard.getByText("Failed", { exact: true })).toBeVisible();
   await expect(
     letterCard.getByText(fullCvInstruction, { exact: true })
@@ -213,6 +229,14 @@ test("a Consultant can retry a mixed batch across activation and replace a rejec
     cvCard.getByText("Waiting to retry", { exact: true })
   ).toBeVisible();
   await expect(cvCard.getByText(/Next attempt/)).toBeVisible();
+
+  cv.latest_attempt.state = "failed";
+  cv.latest_attempt.next_attempt_at = null;
+  cv.latest_attempt.error_code = "model_request_over_budget";
+  await expect(
+    cvCard.getByText(/Upload a shorter CV and generate again/)
+  ).toBeVisible();
+  await expect(cvCard.getByLabel("Choose replacement CV")).toBeVisible();
 });
 
 test("a failed replacement keeps the previous report until a valid CV succeeds on the same Candidate", async ({

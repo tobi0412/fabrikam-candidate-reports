@@ -27,6 +27,12 @@ Managers can also delete Positions and Candidate data. Each new or regenerated r
 
 The web UI and API share one origin. The API and worker share validation and business rules, and run as separate processes. Each report generation records its exact source revision, template version, and Position values. The approved mapping fixes how each missing field is rendered across Positions. Generation modifies a copy of the original Word file, preserving formatting and fixed text. Values sourced from CVs carry evidence. The worker uses layout-aware text first and sends page images only when the text fails quality checks.
 
+## CV processing limits
+
+Each CV PDF can be up to 10 pages and 15 MiB. The page limit bounds how much PDF content the worker processes before it can estimate token use.
+
+The challenge's Azure OpenAI deployment allows 10,000 tokens per minute. The app reserves up to 9,000 tokens per rolling minute across jobs. Each classification or extraction request must fit within that budget, including document text, page images, the prompt, and room for the model's response. A dense CV can reach the token limit within 10 pages. If the portal reports a processing budget error, upload a shorter CV and generate again.
+
 ## Local setup
 
 ### Start with Docker Compose

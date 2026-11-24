@@ -267,7 +267,8 @@ The extraction engine owns `contracts/extraction.py` and implements
 `extract_cv` under `fabrikam.extraction`. The Word engine derives the
 request from the approved mapping under `fabrikam.docx`.
 `validate_pdf_upload(pdf_bytes: bytes) -> None` belongs to
-`fabrikam.extraction`. It raises `UploadFormatError("invalid_pdf")` for
+`fabrikam.extraction`. It raises `UploadFormatError("pdf_page_limit_exceeded")`
+for PDFs with more than 10 pages and `UploadFormatError("invalid_pdf")` for
 bytes that PyMuPDF cannot open and read as a PDF with at least one page,
 with password-locked PDFs reported as `pdf_password_required` and zero pages as `pdf_empty`. A readable PDF can have empty text.
 
@@ -592,7 +593,7 @@ addition to the common status rules below.
 | `GET /positions/{id}`                 | Both        | Empty                      | `200 PositionDetail`                                     |                                                                                                |
 | `POST /positions/{id}/candidates`     | Both        | Multipart `files`, key     | `201 BatchResult`                                        | `409 no_active_template`, `422 invalid_batch`                                                  |
 | `GET /candidates/{id}`                | Both        | Empty                      | `200 CandidateStatus`                                    |                                                                                                |
-| `POST /candidates/{id}/cv-revisions`  | Both        | Multipart `file`, key      | `201 RevisionCreated`                                    | `413 file_too_large`, `422 invalid_pdf`                                                        |
+| `POST /candidates/{id}/cv-revisions`  | Both        | Multipart `file`, key      | `201 RevisionCreated`                                    | `413 file_too_large`, `413 pdf_page_limit_exceeded`, `422 invalid_pdf`                         |
 | `POST /candidates/{id}/generations`   | Both        | Empty, key                 | `202 GenerationQueued`                                   | `409 no_active_template` if an effective version is unavailable                                |
 | `GET /candidates/{id}/report`         | Both        | Empty                      | `200` DOCX attachment                                    | `404 report_not_available`                                                                     |
 | `GET /templates`                      | Manager     | Empty                      | `200 TemplateList`                                       |                                                                                                |
@@ -775,12 +776,16 @@ The byte limit applies to each file independently. A single-file
 upload over the limit returns `413 file_too_large`. In a batch the
 oversized file gets an issue entry.
 
+Accept CV PDFs with up to 10 pages. A replacement upload with more pages
+returns `413 pdf_page_limit_exceeded`. In a batch, the PDF gets an issue entry
+with the same code. The worker also applies the limit when reading a saved CV.
+
 ### Batch CV uploads
 
 `BatchResult` has `accepted: AcceptedFile[]` and `issues: FileIssue[]`.
 `AcceptedFile` has `file_index: int`, `candidate_id: string`,
 `cv_revision_id: string`, and `job_id: string`. A `FileIssue` has
-`file_index: int` and `code: "file_too_large" | "invalid_pdf" | "pdf_password_required" | "pdf_empty"`.
+`file_index: int` and `code: "file_too_large" | "invalid_pdf" | "pdf_password_required" | "pdf_empty" | "pdf_page_limit_exceeded"`.
 Use a zero-based index and preserve input order within each array.
 
 When at least one file passes format and size validation, return `201`.
@@ -970,7 +975,8 @@ Use the Word engine's validated IDs and plain-text descriptions.
 identify access or deployment problems, timeouts, connection or transport failures,
 response format errors, filtering, and truncation. Template errors identify the
 Word mapping validation or review step that failed. CV and rendering errors
-identify selection, evidence, field scope, and document failures. See the enums
+identify selection, evidence, field scope, and document failures. A previously
+saved CV above the page limit reports `pdf_page_limit_exceeded`. See the enums
 in `backend/fabrikam/contracts/failures.py` and the endpoint schemas in
 `docs/openapi.json` for the complete code sets. Existing jobs retain legacy codes.
 

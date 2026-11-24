@@ -546,6 +546,19 @@ async def test_invalid_pdf_never_reaches_model(
     assert capsys.readouterr() == ("", "")
 
 
+async def test_pdf_page_limit_applies_before_model_work() -> None:
+    page = "Curriculum Vitae\nSynthetic Candidate"
+    validate_pdf_upload(_simple_pdf(*([page] * 10)))
+
+    oversized = _simple_pdf(*([page] * 11))
+    with pytest.raises(UploadFormatError, match="^pdf_page_limit_exceeded$"):
+        validate_pdf_upload(oversized)
+    provider = ScriptedModelProvider()
+    with pytest.raises(UploadFormatError, match="^pdf_page_limit_exceeded$"):
+        await extract_cv(oversized, _request(), executor=_Executor(provider))
+    assert not provider.requests
+
+
 def test_pdf_upload_accepts_images_but_rejects_password_lock() -> None:
     validate_pdf_upload(pdf_bytes("scan"))
     validate_pdf_upload(_simple_pdf(""))

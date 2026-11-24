@@ -46,6 +46,19 @@ type Refresh = () => Promise<void>;
 
 type PdfDraft = { id: number; file: File; issue?: FileIssue["code"] };
 
+const fileIssueMessage: Record<FileIssue["code"], string> = {
+  file_too_large: "Exceeds 15 MiB.",
+  invalid_pdf: "This PDF could not be read.",
+  pdf_password_required: "Upload a PDF that opens without a password.",
+  pdf_empty: "The PDF has no pages.",
+  pdf_page_limit_exceeded: "Exceeds 10 pages.",
+};
+
+const cvLimitErrors: Record<string, string> = {
+  model_request_over_budget: "The CV exceeded the model's processing budget.",
+  pdf_page_limit_exceeded: fileIssueMessage.pdf_page_limit_exceeded,
+};
+
 const sizeFormat = new Intl.NumberFormat(undefined, {
   maximumFractionDigits: 1,
 });
@@ -139,7 +152,7 @@ function BatchUpload({
         <h2 id="upload-title" tabIndex={-1}>
           Upload CVs
         </h2>
-        <p className="muted">PDF · 15 MiB per file</p>
+        <p className="muted">PDF · Up to 10 pages and 15 MiB per file</p>
       </div>
       {!position.active_template_version_id && (
         <p className="notice warning">
@@ -202,15 +215,7 @@ function BatchUpload({
                   </small>
                   {item.issue && (
                     <span className="file-issue">
-                      {
-                        {
-                          file_too_large: "Exceeds 15 MiB.",
-                          pdf_password_required:
-                            "Upload a PDF that opens without a password.",
-                          pdf_empty: "The PDF has no pages.",
-                          invalid_pdf: "This PDF could not be read.",
-                        }[item.issue]
-                      }
+                      {fileIssueMessage[item.issue]}
                     </span>
                   )}
                 </div>
@@ -320,12 +325,14 @@ function CandidateCard({
   const controls = useRef<HTMLDetailsElement>(null);
   const changedCv = attempt.cv_revision_id !== entry.latest_cv_revision_id;
   const rejected = attempt.error_code === "not_a_cv" && !changedCv;
+  const cvLimitError = attempt.error_code && cvLimitErrors[attempt.error_code];
+  const needsReplacement = rejected || (Boolean(cvLimitError) && !changedCv);
   const priorReport =
     artifact && artifact.generation_number !== attempt.generation_number;
 
   useEffect(() => {
-    if (rejected && controls.current) controls.current.open = true;
-  }, [rejected]);
+    if (needsReplacement && controls.current) controls.current.open = true;
+  }, [needsReplacement]);
 
   function action(run: () => Promise<void>) {
     void submission.run(async () => {
@@ -396,7 +403,11 @@ function CandidateCard({
       {attempt.error_code &&
         (attempt.error_code !== "not_a_cv" || rejected) && (
           <p className="notice error candidate-error" role="status">
-            {jobError(attempt.error_code)}
+            {cvLimitError || jobError(attempt.error_code)}
+            {cvLimitError &&
+              (changedCv
+                ? " Select Generate again to use the saved replacement."
+                : " Upload a shorter CV and generate again.")}
           </p>
         )}
       <details className="candidate-actions" ref={controls}>

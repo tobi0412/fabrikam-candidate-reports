@@ -8,6 +8,7 @@ from importlib.resources import files as resource_files
 from io import BytesIO
 from threading import Event
 
+import pymupdf
 import pytest
 import pytest_asyncio
 from docx import Document
@@ -26,6 +27,7 @@ from fabrikam.contracts.model import (
 )
 from fabrikam.contracts.word import MappingReview, MappingValidationError
 from fabrikam.database import connect, fetch, new_id, rows
+from fabrikam.engines import default_pdf
 from fabrikam.migrations.__main__ import migrate
 from fabrikam.worker.pipeline import Worker
 from fabrikam.worker.queue import ClaimLost, Executor, Queue, worker_lease
@@ -712,6 +714,62 @@ async def test_transport_and_size_limits(app: PortalTest) -> None:
             headers=key("size"),
         )
         assert accepted.status_code == expected
+
+
+async def test_cv_page_limit(app: PortalTest, monkeypatch: pytest.MonkeyPatch) -> None:
+    pdf = default_pdf()
+    monkeypatch.setattr(app.pdf, "validate_pdf_upload", pdf.validate_pdf_upload)
+    with pymupdf.open() as document:
+        for _ in range(10):
+            document.new_page()
+        at_limit = document.tobytes()
+        document.new_page()
+        over_limit = document.tobytes()
+
+    await active_template(app)
+    client = app.client
+    pos = (await position(client))["position_id"]
+    mixed = await batch(
+        client,
+        pos,
+        [
+            file_part("files", "over-limit.pdf", over_limit),
+            file_part("files", "at-limit.pdf", at_limit),
+        ],
+        "pages",
+    )
+    assert mixed.status_code == 201
+    assert mixed.json()["issues"] == [
+        {"file_index": 0, "code": "pdf_page_limit_exceeded"}
+    ]
+    (accepted,) = mixed.json()["accepted"]
+    assert accepted["file_index"] == 1
+    candidate_path = f"/candidates/{accepted['candidate_id']}"
+    rejected = await client.post(
+        f"{candidate_path}/cv-revisions",
+        files=[file_part("file", "over-limit.pdf", over_limit)],
+        headers=key("replace-pages"),
+    )
+    assert rejected.status_code == 413
+    assert rejected.json()["code"] == "pdf_page_limit_exceeded"
+    assert (await client.get(candidate_path)).json()[
+        "latest_cv_revision_id"
+    ] == accepted["cv_revision_id"]
+
+    # Simulate a CV saved before the page limit was introduced.
+    async with connect(app.url) as connection:
+        await connection.execute(
+            "UPDATE cv_revisions SET pdf = %s WHERE id = %s",
+            (over_limit, accepted["cv_revision_id"]),
+        )
+    calls = len(app.provider.calls)
+    async with app.worker() as worker:
+        worker.pdf = pdf
+        assert await worker.run_once()
+    attempt = (await client.get(candidate_path)).json()["latest_attempt"]
+    assert attempt["state"] == "failed"
+    assert attempt["error_code"] == "pdf_page_limit_exceeded"
+    assert len(app.provider.calls) == calls
 
 
 async def test_template_selection_confirm_rollback_and_cancel(app: PortalTest) -> None:

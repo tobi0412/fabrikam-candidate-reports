@@ -33,7 +33,12 @@ type ReportError = (
     JobError
     | ExtractionFailure
     | ReportFailure
-    | Literal["invalid_extraction_result", "report_render_failed", "not_a_cv"]
+    | Literal[
+        "invalid_extraction_result",
+        "report_render_failed",
+        "not_a_cv",
+        "pdf_page_limit_exceeded",
+    ]
 )
 
 
@@ -103,7 +108,13 @@ class AcceptedFile(BaseModel):
 
 class FileIssue(BaseModel):
     file_index: int
-    code: Literal["file_too_large", "invalid_pdf", "pdf_password_required", "pdf_empty"]
+    code: Literal[
+        "file_too_large",
+        "invalid_pdf",
+        "pdf_password_required",
+        "pdf_empty",
+        "pdf_page_limit_exceeded",
+    ]
 
 
 class BatchResult(BaseModel):

@@ -45,7 +45,7 @@ The decision log records Fabrikam’s answers and the adopted delivery and engin
 
 - A Manager inherits Consultant capabilities. Template upload, confirmation, activation, and deletion of Positions or Candidate data are Manager-only operations. Authenticated Consultants and Managers can collaborate across Positions. The backend enforces access on protected endpoints, including status and download requests.
 - A Position stores a job title, a hiring company, and its creator. Each new PDF upload creates a Candidate with an initial CV revision. A replacement upload creates a revision on the same Candidate. A single upload action can submit multiple PDFs. The per-file upload limit is 15 MiB (15,728,640 bytes) for PDFs and Word templates. Measure the uploaded file contents.
-- Validate the PDF format and size of each file independently. Queue a first generation for files that pass and show upload errors by file. The worker then checks whether each accepted document is a CV.
+- Validate the PDF format and size of each file independently. Accept PDFs with up to 10 pages. Queue a first generation for files that pass and show upload errors by file. The worker then checks whether each accepted document is a CV.
 - Uploading a replacement CV saves a revision on the same Candidate. The Consultant selects **Generate again** to queue a new generation. The new job uses the latest CV revision and the template active at enqueue time.
 - Require a request key for Position creation, batch CV uploads, replacement CV uploads, report regeneration, and template uploads. For 24 hours after a successful write, replaying the same request with the same key returns the original IDs to the authorized account. An intentional new submission uses a fresh key.
 - Report status distinguishes queued, running, waiting to retry, succeeded, and failed work. Show the latest attempt’s status alongside the available download. If the worker cannot verify that the document is a CV, it fails the generation and asks for the full CV. The Consultant can replace the PDF on the same Candidate.
@@ -87,7 +87,8 @@ and API outputs, and cross-branch acceptance cases.
 ### Upload size limit
 
 - For batch CV, replacement CV, and template uploads, submit an otherwise valid synthetic file of exactly 15,728,640 bytes. Verify that the API accepts it. Repeat at 15,728,641 bytes and verify that the API reports `file_too_large` and creates no record or job for that file.
-- Submit a batch with an oversized PDF and another PDF within the limit. Verify that the error appears only for the oversized file and that the other file creates a Candidate and a job. Verify that the portal displays the limit as **15 MiB per file**.
+- Submit a batch with an oversized PDF and another PDF within the limit. Verify that the error appears only for the oversized file and that the other file creates a Candidate and a job. Verify that the portal displays both the 15 MiB and 10-page limits per CV PDF.
+- Submit valid PDFs with 10 and 11 pages. Verify that the 10-page file passes upload validation and the 11-page file reports `pdf_page_limit_exceeded`. Apply the same page limit to replacement CVs and previously stored CVs when the worker reads them.
 
 ### Batch CV uploads
 

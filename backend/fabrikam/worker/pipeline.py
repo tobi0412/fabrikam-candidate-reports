@@ -26,6 +26,7 @@ from fabrikam.contracts.model import (
     ModelRateLimited,
 )
 from fabrikam.contracts.render import PositionValues, RenderError
+from fabrikam.contracts.uploads import UploadFormatError
 from fabrikam.contracts.word import (
     CorrectionResult,
     MappingReview,
@@ -204,6 +205,13 @@ class Worker:
             await self.queue.fail(claim, "not_a_cv")
         except ExtractionError as error:
             await self.queue.fail(claim, error.code or "invalid_extraction_result")
+        except UploadFormatError as error:
+            code = (
+                error.code
+                if error.code == "pdf_page_limit_exceeded"
+                else "internal_error"
+            )
+            await self.queue.fail(claim, code)
         except RenderError as error:
             await self.queue.fail(claim, error.code or "report_render_failed")
         except Exception:  # noqa: BLE001

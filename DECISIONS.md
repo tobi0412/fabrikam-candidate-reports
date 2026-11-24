@@ -328,6 +328,12 @@ Share a 9,000-token budget per rolling 60 seconds across template analysis and C
 
 The budget leaves 1,000 TPM of headroom below the challenge limit. A request waits when the window lacks capacity. The approved HTTP 429 retry policy still applies. [Shared budget acceptance](SPEC.md#shared-model-budget)
 
+### CV page and token limits
+
+Accept CV PDFs with up to 10 pages and 15 MiB. The page ceiling bounds PDF processing before the worker estimates tokens. Each of the six challenge PDFs has one page. Apply the page ceiling to new uploads, replacement uploads, and stored PDFs read by the worker.
+
+Classification and extraction each process the document or the selected CV content in a single request. If the estimated input and maximum output allowance exceed 9,000 tokens, fail the job before sending that request. The portal asks for a shorter CV. Text density, scanned pages, and the approved template affect token use, so the 10-page upload limit still allows PDFs that exceed the model budget. [CV processing limits](README.md#cv-processing-limits)
+
 ### Q23 · Whole-job replay
 
 **Decision**

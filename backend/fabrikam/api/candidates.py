@@ -1,6 +1,7 @@
 import unicodedata
 from collections.abc import Callable
 from datetime import datetime
+from typing import Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Request, Response
@@ -37,11 +38,16 @@ from fabrikam.api.views import (
     position_detail,
     position_summary,
 )
-from fabrikam.contracts.uploads import UploadFormatError
+from fabrikam.contracts.uploads import (
+    PDF_PAGE_LIMIT,
+    UploadFormatCode,
+    UploadFormatError,
+)
 from fabrikam.database import Connection, fetch, new_id, rows, write_lock
 
 router = APIRouter()
 WORD_MEDIA = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+type UploadIssue = UploadFormatCode | Literal["file_too_large"]
 
 
 def reply(result: tuple[int, HttpData]) -> JSONResponse:
@@ -81,12 +87,13 @@ _UPLOAD_MESSAGES = {
     "invalid_pdf": "The PDF could not be read. Export a fresh PDF and upload it again.",
     "pdf_password_required": "Upload a PDF that opens without a password.",
     "pdf_empty": "The PDF has no pages. Upload the candidate’s CV.",
+    "pdf_page_limit_exceeded": f"Upload a PDF with up to {PDF_PAGE_LIMIT} pages.",
 }
 
 
 async def validated_upload(
-    upload: Upload, validate: Callable[[bytes], None], format_code: str
-) -> tuple[bytes | None, str | None]:
+    upload: Upload, validate: Callable[[bytes], None], format_code: UploadFormatCode
+) -> tuple[bytes | None, UploadIssue | None]:
     if upload.too_large:
         return None, "file_too_large"
     data = await upload.file.read()
@@ -100,11 +107,13 @@ async def validated_upload(
 
 
 async def require_valid_file(
-    upload: Upload, validate: Callable[[bytes], None], format_code: str
+    upload: Upload, validate: Callable[[bytes], None], format_code: UploadFormatCode
 ) -> bytes:
     data, issue = await validated_upload(upload, validate, format_code)
     if issue == "file_too_large":
         raise ApiError(413, issue, "The file exceeds 15 MiB.")
+    if issue == "pdf_page_limit_exceeded":
+        raise ApiError(413, issue, _UPLOAD_MESSAGES[issue])
     if issue is not None:
         raise ApiError(422, issue, _UPLOAD_MESSAGES[issue])
     assert data is not None
