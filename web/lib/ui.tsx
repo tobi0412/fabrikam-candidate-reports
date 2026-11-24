@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import {
   createContext,
   useContext,
@@ -15,6 +16,7 @@ import {
 } from "react";
 import { message, mutate, PortalError, read, remove } from "./api";
 import { session, type JobState, type Session } from "./contract";
+import { PageSkeleton, workspacePage } from "./page-skeleton";
 import { useSubmit } from "./use-submit";
 
 export const jobLabel: Record<JobState, string> = {
@@ -422,26 +424,22 @@ function SignIn({ onSignIn }: { onSignIn: (value: Session) => void }) {
   );
 }
 
-const EntraSignIn = createContext(false);
+const AccountContext = createContext<Session | null>(null);
 
-export function AuthMode({
+export function useAccount() {
+  const account = useContext(AccountContext);
+  if (!account) throw new Error("An authenticated portal session is required.");
+  return account;
+}
+
+export function PortalShell({
   entra,
   children,
 }: {
   entra: boolean;
   children: ReactNode;
 }) {
-  return <EntraSignIn.Provider value={entra}>{children}</EntraSignIn.Provider>;
-}
-
-export function PortalShell({
-  section,
-  children,
-}: {
-  section: "positions" | "templates";
-  children: (account: Session) => ReactNode;
-}) {
-  const entra = useContext(EntraSignIn);
+  const page = workspacePage(usePathname());
   const [account, setAccount] = useState<Session | null | undefined>(undefined);
   const [error, setError] = useState("");
   const [load, setLoad] = useState(0);
@@ -467,25 +465,19 @@ export function PortalShell({
     };
   }, [load]);
 
-  if (account === undefined) {
+  if (account === undefined && error) {
     return (
       <LoginFrame>
-        {error ? (
-          <ErrorMessage>{error}</ErrorMessage>
-        ) : (
-          <Loading>Opening your workspace…</Loading>
-        )}
-        {entra && error && <a href="/.auth/logout">Sign out of Microsoft</a>}
-        {error && (
-          <button
-            onClick={() => {
-              setError("");
-              setLoad(load + 1);
-            }}
-          >
-            Try again
-          </button>
-        )}
+        <ErrorMessage>{error}</ErrorMessage>
+        {entra && <a href="/.auth/logout">Sign out of Microsoft</a>}
+        <button
+          onClick={() => {
+            setError("");
+            setLoad(load + 1);
+          }}
+        >
+          Try again
+        </button>
       </LoginFrame>
     );
   }
@@ -508,51 +500,76 @@ export function PortalShell({
       </a>
       <aside className="sidebar">
         <Brand />
-        <nav aria-label="Workspace">
-          <Link
-            href="/"
-            aria-current={section === "positions" ? "page" : undefined}
-          >
-            <Icon name="positions" /> Positions
-          </Link>
-          {account.role === "Manager" && (
-            <Link
-              href="/templates"
-              aria-current={section === "templates" ? "page" : undefined}
-            >
-              <Icon name="templates" /> Templates
-            </Link>
-          )}
-        </nav>
-        <div className="account">
-          <div className="account-name">
-            <strong>{account.username}</strong>
-            <span>{account.role}</span>
-          </div>
-          <button
-            disabled={signOut.busy}
-            onClick={() =>
-              void signOut.run(async () => {
-                try {
-                  if (entra) {
-                    window.location.assign("/.auth/logout");
-                    return;
-                  }
-                  await remove("/session", "DELETE");
-                  setAccount(null);
-                } catch (failure) {
-                  setError(message(failure));
+        {account ? (
+          <>
+            <nav aria-label="Workspace">
+              <Link
+                href="/"
+                aria-current={page !== "templates" ? "page" : undefined}
+              >
+                <Icon name="positions" /> Positions
+              </Link>
+              {account.role === "Manager" && (
+                <Link
+                  href="/templates"
+                  aria-current={page === "templates" ? "page" : undefined}
+                >
+                  <Icon name="templates" /> Templates
+                </Link>
+              )}
+            </nav>
+            <div className="account">
+              <div className="account-name">
+                <strong>{account.username}</strong>
+                <span>{account.role}</span>
+              </div>
+              <button
+                disabled={signOut.busy}
+                onClick={() =>
+                  void signOut.run(async () => {
+                    try {
+                      if (entra) {
+                        window.location.assign("/.auth/logout");
+                        return;
+                      }
+                      await remove("/session", "DELETE");
+                      setAccount(null);
+                    } catch (failure) {
+                      setError(message(failure));
+                    }
+                  })
                 }
-              })
-            }
-          >
-            <Icon name="logout" /> {signOut.busy ? "Signing out…" : "Sign out"}
-          </button>
-        </div>
+              >
+                <Icon name="logout" />{" "}
+                {signOut.busy ? "Signing out…" : "Sign out"}
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <nav className="sidebar-skeleton" aria-hidden="true">
+              <span className="skeleton skeleton-button" />
+              <span className="skeleton skeleton-button" />
+            </nav>
+            <div className="account sidebar-skeleton" aria-hidden="true">
+              <div className="account-name">
+                <span className="skeleton skeleton-line-short" />
+                <span className="skeleton skeleton-line-short" />
+              </div>
+              <span className="skeleton skeleton-button" />
+            </div>
+          </>
+        )}
       </aside>
       <main className="content" id="main-content" tabIndex={-1}>
         <ErrorMessage>{error}</ErrorMessage>
-        {children(account)}
+        {account ? (
+          <AccountContext.Provider value={account}>
+            {children}
+          </AccountContext.Provider>
+        ) : (
+          <PageSkeleton page={page} />
+        )}
       </main>
     </div>
   );

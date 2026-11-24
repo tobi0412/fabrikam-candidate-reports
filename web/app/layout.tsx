@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
-import { AuthMode } from "../lib/ui";
+import { PortalShell } from "../lib/ui";
 import "./portal.css";
 
 export const dynamic = "force-dynamic";
@@ -11,9 +11,9 @@ export default function Layout({ children }: { children: ReactNode }) {
   return (
     <html lang="en">
       <body>
-        <AuthMode entra={process.env.PORTAL_AUTH_MODE === "entra"}>
+        <PortalShell entra={process.env.PORTAL_AUTH_MODE === "entra"}>
           {children}
-        </AuthMode>
+        </PortalShell>
       </body>
     </html>
   );
