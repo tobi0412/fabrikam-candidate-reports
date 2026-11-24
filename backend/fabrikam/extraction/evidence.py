@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import re
 from bisect import bisect_right
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
@@ -156,9 +157,10 @@ class _LocatedItem:
     fields: dict[str, _LocatedValue | None]
     groups: dict[str, tuple[_LocatedItem, ...]]
 
-    def anchor(
+    def anchor_candidates(
         self, lower: _Position | None, upper: _Position | None
-    ) -> _Position | None:
+    ) -> set[_Position]:
+        anchors: set[_Position] = set()
         for value in self.fields.values():
             if value:
                 positions = {
@@ -168,16 +170,14 @@ class _LocatedItem:
                     if _within(position, lower, upper)
                 }
                 if len(positions) == 1:
-                    return min(positions)
-        return min(
-            (
-                anchor
-                for items in self.groups.values()
-                for item in items
-                if (anchor := item.anchor(lower, upper)) is not None
-            ),
-            default=None,
-        )
+                    anchors.update(positions)
+        return anchors | {
+            position
+            for items in self.groups.values()
+            for item in items
+            if (position := min(item.anchor_candidates(lower, upper), default=None))
+            is not None
+        }
 
 
 def validate_result(
@@ -447,7 +447,13 @@ def _in_context(
 
     groups: dict[str, tuple[ResultItem, ...]] = {}
     for group, children in item.groups.items():
-        located = [(child.anchor(lower, upper), child) for child in children]
+        candidates = [child.anchor_candidates(lower, upper) for child in children]
+        counts = Counter(position for positions in candidates for position in positions)
+        # Use the earliest unshared evidence in the CV, independent of Word field order.
+        located = [
+            (min((p for p in positions if counts[p] == 1), default=None), child)
+            for positions, child in zip(candidates, children, strict=True)
+        ]
         # Preserve model order for items with no unique source anchor.
         if all(anchor is not None for anchor, _ in located):
             located.sort(key=lambda pair: pair[0] or (0, 0.0, 0.0))

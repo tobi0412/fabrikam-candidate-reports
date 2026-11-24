@@ -604,6 +604,19 @@ Follow template analysis by checkpointing the repair before dispatch and marking
 
 If the approved template includes report dates, the repair request includes the same date fields, formats and pinned job date as the initial extraction.
 
+### Employment details from the CV
+
+For each employment record, look across adjacent CV lines for the title, employer,
+period, and evidence of responsibilities or achievements. Use the same mapped fields
+throughout the repeat and keep details attached to their own role. A company description
+requires a source statement about the employer itself. Candidate work belongs in a
+mapped role-details field and stays out when the template has no such field.
+
+Use the earliest unshared, uniquely located evidence for the start of a repeated
+CV record. Determine record order from the source, independently of the order of
+the fields in Word. Evidence claimed by multiple sibling records cannot set their
+boundaries. Continue to enforce each record's bounds when retaining cited values.
+
 Worker failures carry allowlisted public codes from the failing operation to the
 saved job, API response and portal. A failed corrected mapping records the final
 validation reason on the job. The worker logs each rejected proposal by code
