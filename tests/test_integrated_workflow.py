@@ -192,7 +192,7 @@ async def test_report_repairs_invalid_model_output_in_the_same_job(
         result = (await client.get(f"/candidates/{candidate_id}")).json()
         report = await download(client, candidate_id)
         if interruption == "after_dispatch":
-            assert result["latest_attempt"]["error_code"] == "invalid_extraction_result"
+            assert result["latest_attempt"]["error_code"] == "cv_result_schema"
             assert report.status_code == 404
         else:
             assert result["latest_attempt"]["state"] == "succeeded"
@@ -393,7 +393,7 @@ async def test_revised_template_download_traces_to_revision(database: str) -> No
             )
         assert rendered_reports[0] == rendered_reports[1]
         lines = [line.strip() for line in rendered_reports[0].splitlines()]
-        assert "Membership:" in lines and all("Location:" not in line for line in lines)
+        assert not any(line.startswith(("Membership:", "Location:")) for line in lines)
 
 
 async def test_legacy_x_column_recovers_in_new_draft_with_version_snapshots(

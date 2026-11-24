@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from pydantic import Field as PydanticField
 
 from .base import ContractModel
+from .failures import ExtractionFailure
 from .report_dates import ReportDateStyle
 
 
@@ -102,7 +103,11 @@ class ExtractionResult(ContractModel):
 
 
 class ExtractionError(ValueError):
-    pass
+    def __init__(
+        self, message: str = "", *, code: ExtractionFailure | None = None
+    ) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 type CvRepairReason = Literal["response_shape", "mapping_keys"]

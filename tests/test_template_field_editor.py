@@ -119,6 +119,15 @@ async def test_correction_suggests_one_valid_edit_and_waits_for_manager_apply(
         suggested = (await client.get(status)).json()
         assert suggested["state"] == "succeeded"
         assert (await client.get(path)).json() == original
+        model_input = json.loads(provider.calls[-1].input_text)
+        assert list(model_input)[-1] == "instruction"
+        assert model_input["instruction"] == request["instruction"]
+        assert (
+            next(
+                f["word"] for f in model_input["fields"] if f["id"] == "candidate_name"
+            )["text"]
+            == "Candidate: [NAME]"
+        )
         operation = suggested["suggestion"]["operation"]
         assert operation["description"] == "Full professional name"
         assert operation["group_id"] is None

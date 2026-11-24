@@ -102,6 +102,8 @@ class TemplateMapping(ContractModel):
 	protected_regions: tuple[ProtectedRegion, ...]
 	candidate_name_field_id: str | None
 	cleared_markers: tuple[TextTarget, ...] = ()
+	report_guidance: tuple[TextTarget, ...] = ()
+	omitted_examples: tuple[BlockTarget, ...] = ()
 
 class TargetChoice(ContractModel):
 	id: str
@@ -195,11 +197,9 @@ Quoted literals and IDs are case-sensitive.
 - An unresolved field has `target: null` and a blocking issue. If at least
   two choices pass locator, containment, and overlap checks, report
   `ambiguous_target` with those choices. When no supported target resolves,
-  report the blocking issue and its location when known. A CV field with
-  no removable block has a `no_removable_block` warning. Its missing-value
-  rule clears a text target or leaves an insertion target empty. The line
-  stays in place. A review can offer choices for unresolved field
-  blockers, including duplicate assignments. Return eligible locations
+  report the blocking issue and its location when known. When a CV value
+  is missing, omit its optional line using the rules below. A review can offer choices for unresolved fields, including
+  duplicate assignments. Return eligible locations
   in document order and exclude protected regions.
 - Selection is pure with respect to persistence and uses the current
   review. A choice ID is opaque and belongs to one field in that review.
@@ -217,8 +217,9 @@ Quoted literals and IDs are case-sensitive.
 ### Template review display
 
 The Word engine owns these types in `contracts/word.py`. The API
-serializes this summary in the HTTP review. It projects issue choice IDs
-and context from `MappingReview`, leaving locator data in the backend.
+serializes this summary in the HTTP review. It returns blocking issues
+from `MappingReview` with their choice IDs and context. Locator data
+stays in the backend.
 
 ```python
 class ReviewField(ContractModel):
@@ -268,7 +269,7 @@ request from the approved mapping under `fabrikam.docx`.
 `validate_pdf_upload(pdf_bytes: bytes) -> None` belongs to
 `fabrikam.extraction`. It raises `UploadFormatError("invalid_pdf")` for
 bytes that PyMuPDF cannot open and read as a PDF with at least one page,
-including password-locked files. A readable PDF can have empty text.
+with password-locked PDFs reported as `pdf_password_required` and zero pages as `pdf_empty`. A readable PDF can have empty text.
 
 ```python
 class RequestedField(ContractModel):
@@ -422,11 +423,13 @@ def render_report(
   surrounding runs and use the first affected run's formatting for the
   inserted value. Set `xml:space="preserve"` for significant spaces.
   Preserve tab stops, styles, fixed wording, headers,
-  footers, and Comments.
+  footers, and Comments. Strip mapped drafting notes and omit standalone note
+  paragraphs, including within each copy of a repeated record.
 - The confirmed mapping defines the missing-value behavior for every
   Position. For a missing CV value with a valid `removable_block`,
-  remove that entire line. Otherwise, blank the target and preserve
-  its label and surrounding content. The same rule applies inside
+  remove that entire line. Otherwise omit an ordinary field paragraph when
+  all its values are missing. Preserve supported values, protected wording
+  and structural Word content on shared lines. The same rule applies inside
   each repeated item. Remove empty repeat prototypes independently of
   the field rules.
 - A root CV field marked `candidate_name_copy` has its own Word target
@@ -466,7 +469,7 @@ class ModelRateLimited(Exception):
 	retry_not_before: datetime | None
 
 class ModelExecutionError(Exception):
-	code: Literal["model_request_over_budget", "model_call_failed"]
+	code: ModelFailure | Literal["model_request_over_budget", "model_call_failed"]
 
 class ModelExecutor(Protocol):
 	async def execute(self, request: ModelRequest) -> ModelResponse: ...
@@ -483,7 +486,8 @@ and images. The adapter sends once per reservation and turns a 429 into
 `ModelRateLimited`. It parses a nonnegative seconds value or an HTTP
 date in `Retry-After` into an absolute UTC time, with a past date due
 at rejection. An absent or invalid header produces `None`. Other
-provider failures produce `model_call_failed`.
+provider failures carry a ModelFailure code for the rejected request, transport
+failure, or unusable response.
 
 The executor checks the lock and claim before a call, acquires budget
 and observes the shared pause, then sends through the provider. It
@@ -623,11 +627,11 @@ addition to the common status rules below.
 - **Transport.** A body labeled JSON uses `application/json`. Multipart
   uses `multipart/form-data` with a boundary. Return
   `415 unsupported_media_type` for a different media type and
-  `400 malformed_request` for invalid JSON syntax or malformed multipart.
-  Return `422 invalid_request` for a parsed body with missing, extra,
-  duplicate singleton, or invalid fields, a nonempty body on an empty
-  route, or unexpected query parameters. A `204` response has an empty
-  body.
+  `400 request_json_invalid` for invalid JSON. Multipart failures distinguish
+  a missing boundary, invalid encoding, and an incomplete upload. Field validation
+  identifies missing, extra, duplicate, and invalid properties. Unexpected query
+  parameters and request bodies on empty routes have separate codes. A `204`
+  response has an empty body.
 - **Order.** Check session and role on protected routes, then origin on
   mutation routes. Check path access before returning a cached result.
   Check the body envelope and key before new writes. A live-key replay
@@ -766,7 +770,7 @@ Batch uploads have one or more file parts named `files` in the
 submitted order.
 A replacement CV and a template upload each have one file part named
 `file`. Reject unexpected names, missing required parts, wrong part
-kinds, and repeated singleton parts as `422 invalid_request`.
+kinds, and repeated singleton parts as `422 upload_parts_invalid`.
 The byte limit applies to each file independently. A single-file
 upload over the limit returns `413 file_too_large`. In a batch the
 oversized file gets an issue entry.
@@ -776,7 +780,7 @@ oversized file gets an issue entry.
 `BatchResult` has `accepted: AcceptedFile[]` and `issues: FileIssue[]`.
 `AcceptedFile` has `file_index: int`, `candidate_id: string`,
 `cv_revision_id: string`, and `job_id: string`. A `FileIssue` has
-`file_index: int` and `code: "file_too_large" | "invalid_pdf"`.
+`file_index: int` and `code: "file_too_large" | "invalid_pdf" | "pdf_password_required" | "pdf_empty"`.
 Use a zero-based index and preserve input order within each array.
 
 When at least one file passes format and size validation, return `201`.
@@ -962,13 +966,13 @@ Use the Word engine's validated IDs and plain-text descriptions.
 ### Status and downloads
 
 `JobState` is `queued`, `running`, `retry_wait`, `succeeded`, or
-`failed`. `JobErrorCode` is `model_rate_limited` after the final 429,
-`model_request_over_budget`, `model_call_failed`, or `internal_error`.
-`AnalysisErrorCode` extends those codes with `template_analysis_failed`
-for invalid model output or an analysis error without a mapping review.
-`ReportErrorCode` extends them with `invalid_extraction_result`,
-`report_render_failed`, and `not_a_cv`. These codes are job outcomes,
-returned in successful status responses.
+`failed`. The status response carries the persisted failure code. Model errors
+identify access or deployment problems, timeouts, connection or transport failures,
+response format errors, filtering, and truncation. Template errors identify the
+Word mapping validation or review step that failed. CV and rendering errors
+identify selection, evidence, field scope, and document failures. See the enums
+in `backend/fabrikam/contracts/failures.py` and the endpoint schemas in
+`docs/openapi.json` for the complete code sets. Existing jobs retain legacy codes.
 
 `CandidateStatus` has `candidate_id: string`, `position_id: string`,
 `latest_cv_revision_id: string`, `latest_cv_filename: string`,
@@ -1068,10 +1072,8 @@ Use a navy paragraph rule (`18365D`) under the report title, a header
 | v1       | Empty paragraph                      | Preserve blank Comments.                                                                                                                                                                                  |
 | v2       | `[Add your assessment in Word]`      | Preserve the prompt verbatim in gray italic.                                                                                                                                                              |
 
-Give the membership field no removable block so it exercises the warning
-and inline blanking rules. Other root fields and nested fields have embedded
-targets. In `v2`, an absent location removes the line and an absent
-membership leaves the label blank. For comparable table coverage, create
+Give the membership field no removable block to exercise automatic line removal.
+Other root fields and nested fields have embedded targets. In `v2`, missing Location and Membership lines both disappear. For comparable table coverage, create
 `v1-table.docx` by putting the two career prototypes in separate rows
 of one table. Put the employer and role values in their respective row
 cells with the same ordering. Clone complete rows and keep the original
@@ -1281,8 +1283,7 @@ The download is `Alex_Example_Platform_Lead_Fabrikam.docx`. In v1,
 the report has neither field and Comments are blank. In v2,
 `Membership: Synthetic Engineering Guild` appears with the value in
 bold Calibri, and the missing Location line is removed. With
-`example-cv-missing.pdf`, v2 shows `Membership:` with a blank value and
-removes the Location line. Both v2 reports keep the gray italic Comments
+`example-cv-missing.pdf`, v2 omits both the Membership and Location lines. Both v2 reports keep the gray italic Comments
 prompt. Inspect the changed parts as XML and compare the copied header,
 footer, layout, title rule, and neighboring run and tab properties with
 the source. Check that filled targets contain the expected values and the
@@ -1309,7 +1310,7 @@ from the CV pages at their new page numbers.
 | Submit `[cv-over-limit.pdf, example-cv.pdf]` with an active template.                                                                                                         | `201` with `file_too_large` at index 0 and one accepted item at index 1.                                                                                                                                                                   |
 | Submit `[unreadable.pdf]` with an active template. Retry on the same key with the corrected file.                                                                             | First return `422 invalid_batch` and create no Candidates or jobs. The corrected request creates one Candidate, revision, and job.                                                                                                         |
 | Upload `v2-ambiguous.docx` and read the completed analysis. Confirm revision 1, select choice 1 at revision 1, and repeat both requests at revision 1.                        | Initial confirmation returns `409 template_mapping_blocked`. Selection returns revision 2. Both stale writes return `409 template_proposal_changed` with revision 2. The analysis runs once.                                               |
-| Confirm revision 2 twice and activate it. Upload `example-cv.pdf` to an existing Position and `example-cv-missing.pdf` to two Positions.                                      | One confirmed version. The same app build renders membership when present. Both missing-value reports keep the Membership label blank and omit Location.                                                                                   |
+| Confirm revision 2 twice and activate it. Upload `example-cv.pdf` to an existing Position and `example-cv-missing.pdf` to two Positions.                                      | One confirmed version. The same app build renders membership when present. Both missing-value reports omit the Membership and Location lines.                                                                                              |
 | Upload the letter as a replacement for a Candidate with a CV report. Select **Generate again**, then replace the letter with `example-cv-revised.pdf` and generate once more. | Saving a replacement queues nothing. The letter's generation fails with `not_a_cv` and the prior CV report remains available. The valid replacement succeeds on the same Candidate and the download includes Principal Engineer.           |
 
 ## Acceptance cases across branches
@@ -1324,7 +1325,7 @@ recovery. [Product acceptance cases](../SPEC.md#testing-decisions)
 | Send a mutation with a foreign or missing origin, including a matching request replay.                             | `403 invalid_origin`. The route returns no cached data and performs no write.                                                                                                                                       |
 | Open a Position before template activation.                                                                        | Detail has `active_template_version_id: null`. A well-formed batch returns `409 no_active_template`.                                                                                                                |
 | A second Consultant opens the first Consultant's Position and Candidate and requests a report.                     | Both roles can collaborate. The saved creator is the first Consultant. Manager-only routes return `403 forbidden` to either Consultant.                                                                             |
-| Submit a batch with the wrong field name or zero file parts, or repeat the singleton `file` part on a replacement. | `422 invalid_request`. No key or records are saved. Correct the request with the same key and it succeeds.                                                                                                          |
+| Submit a batch with the wrong field name or zero file parts, or repeat the singleton `file` part on a replacement. | `422 upload_parts_invalid`. No key or records are saved. Correct the request with the same key and it succeeds.                                                                                                     |
 | Open a report route before the first generation finishes.                                                          | An allowed caller gets `404 report_not_available`. An unauthenticated caller gets 401, before looking up the artifact.                                                                                              |
 | Two Managers select against the same proposal revision.                                                            | One gets the updated review. The other gets the new revision in the conflict. Confirmation of the new revision creates one version.                                                                                 |
 | Cancel during analysis.                                                                                            | A late result cannot publish mapping or confirm. Repeating cancel returns 204.                                                                                                                                      |

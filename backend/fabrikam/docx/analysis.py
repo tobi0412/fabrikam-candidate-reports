@@ -8,7 +8,9 @@ from typing import Literal, cast
 
 from pydantic import JsonValue, ValidationError
 
+from fabrikam.analysis_diagnostics import schema_failure
 from fabrikam.contracts.base import ContractModel
+from fabrikam.contracts.failures import TemplateFailure
 from fabrikam.contracts.model import ModelExecutor, ModelRequest
 from fabrikam.contracts.uploads import UploadFormatError
 from fabrikam.contracts.word import (
@@ -47,8 +49,10 @@ slot with no replaceable text. Include all plausible matches for an ambiguous fi
 Omit source for CV fields. Omit empty nested groups. Do not invent fields.
 Map job title and hiring company to Position values. Use CV sources for Candidate facts.
 A field is a distinct fillable value. Headings, labels, bullets, separators, and prompts
-are not fields. Treat Education and Professional Experience as lists when the Word
-layout describes individual credentials or jobs, even if it shows only one example.
+are not fields unless a prompt occupies a value that should be filled. Internal
+drafting instructions are not fixed report wording. Treat Education and
+Professional Experience as lists when the Word layout describes individual
+credentials or jobs, even if it shows only one example.
 Map one complete prototype per distinct repeat structure. Keep the section heading
 outside the prototype. Nest roles only when they have their own Word block inside
 an employer entry. Give fields short descriptions.
@@ -66,8 +70,8 @@ roles inside the employer item when shown by the template. A repeat block indexe
 adjacent full paragraph or row elements under one container. Block spans use container
 IDs and half-open child indexes. The table's first row
 index includes preceding table properties and grid elements. A removable_block is one
-complete labeled paragraph or row that contains only that field and its label and no
-protected content. Otherwise omit removable_block. Combine adjacent protected
+complete paragraph or row with only that field, its optional label and no protected
+content. Otherwise omit removable_block. Combine adjacent protected
 paragraphs into a block where possible. Output compact JSON without indentation."""
     + REPORT_DATE_GUIDANCE
 )
@@ -172,7 +176,10 @@ async def analyze_template(
     try:
         package = Package(docx_bytes)
     except UploadFormatError:
-        raise MappingValidationError("The Word package could not be opened.") from None
+        raise MappingValidationError(
+            "The Word package could not be opened.",
+            code=TemplateFailure.WORD_UNREADABLE,
+        ) from None
 
     async def analyze() -> AnalysisDraft:
         draft = await analyze_slots(package, executor)
@@ -205,9 +212,10 @@ async def _analyze_inventory(
     )
     try:
         proposal = Proposal.model_validate_json(response.output_json)
-    except ValidationError:
+    except ValidationError as error:
         raise MappingValidationError(
-            "The model returned an invalid Word mapping."
+            "The model returned an invalid Word mapping.",
+            code=TemplateFailure("template_" + schema_failure(error)),
         ) from None
 
     proposals: dict[str, tuple[Placement, ...]] = {}
@@ -235,7 +243,10 @@ async def _analyze_inventory(
 
     def path(location: int) -> ElementPath:
         if location not in paths:
-            raise MappingValidationError("The model used an unknown Word location.")
+            raise MappingValidationError(
+                "The model used an unknown Word location.",
+                code=TemplateFailure.LOCATION_UNKNOWN,
+            )
         return paths[location]
 
     def text(span: Span) -> TextTarget:

@@ -11,26 +11,27 @@ from typing import Literal
 
 from pydantic import ValidationError
 
-from fabrikam.contracts.word import MappingValidationError
+from fabrikam.contracts.failures import ModelFailure, TemplateFailure
 
 type Stage = Literal[
-    "analysis", "word_mapping", "word_summary", "azure", "slot_validation"
+    "analysis",
+    "word_mapping",
+    "word_summary",
+    "word_targets",
+    "azure",
+    "slot_validation",
 ]
 
 _trace: ContextVar[str | None] = ContextVar("template_analysis_trace", default=None)
-_MAPPING_REASONS = {
-    "The Word package could not be opened.": "invalid_word_package",
-    "The model returned an invalid Word mapping.": "invalid_model_schema",
-    "The model used an unknown Word location.": "unknown_word_location",
-    "The model assigned a Word slot more than once.": "duplicate_word_slot",
-    "The model did not select a valid repeat block.": "invalid_repeat_block",
-    "The model used an invalid fixed sample location.": "invalid_fixed_sample",
-    "The Candidate name must refer to a root CV field.": "invalid_candidate_name",
-    "The mapping belongs to a different Word package.": "word_package_mismatch",
-    "The mapping has invalid field or group metadata.": "invalid_mapping_metadata",
-}
 _STAGES = frozenset(
-    ("analysis", "word_mapping", "word_summary", "azure", "slot_validation")
+    (
+        "analysis",
+        "word_mapping",
+        "word_summary",
+        "word_targets",
+        "azure",
+        "slot_validation",
+    )
 )
 _METRICS = frozenset(
     (
@@ -48,7 +49,9 @@ _METRICS = frozenset(
 )
 _CODES = frozenset(
     (
-        *_MAPPING_REASONS.values(),
+        "invalid_fixed_sample",
+        *ModelFailure,
+        *TemplateFailure,
         "started",
         "reviewable",
         "validation_error",
@@ -120,20 +123,6 @@ def event(stage: Stage, code: str, **metrics: int) -> None:
             file=sys.stderr,
             flush=True,
         )
-
-
-def word_failure(error: Exception) -> str:
-    if isinstance(error, MappingValidationError):
-        if len(error.args) == 1 and type(error.args[0]) is str:
-            return _MAPPING_REASONS.get(error.args[0], "mapping_validation_error")
-        return "mapping_validation_error"
-    if isinstance(error, ValidationError):
-        return "validation_error"
-    if isinstance(error, TypeError):
-        return "type_error"
-    if isinstance(error, ValueError):
-        return "value_error"
-    return "unexpected_error"
 
 
 def schema_failure(error: ValidationError) -> str:

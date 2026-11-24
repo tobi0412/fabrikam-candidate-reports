@@ -13,23 +13,33 @@ from fabrikam.analysis_diagnostics import (
     elapsed_ms,
     event,
     template_trace,
-    word_failure,
 )
 from fabrikam.contracts.extraction import CvSelection, ExtractionError
+from fabrikam.contracts.failures import (
+    ExtractionFailure,
+    ReportFailure,
+    TemplateFailure,
+)
 from fabrikam.contracts.model import (
     ModelExecutionError,
     ModelProvider,
     ModelRateLimited,
 )
 from fabrikam.contracts.render import PositionValues, RenderError
-from fabrikam.contracts.word import CorrectionResult, MappingReview
+from fabrikam.contracts.word import (
+    CorrectionResult,
+    MappingReview,
+    MappingValidationError,
+)
 from fabrikam.docx.correction import suggest_correction
 from fabrikam.engines import PdfEngine, WordEngine
 from fabrikam.worker.queue import Analysis, Claim, ClaimLost, Executor, Queue, Report
 
 
 class AnalysisFailed(Exception):
-    pass
+    def __init__(self, code: TemplateFailure) -> None:
+        super().__init__(code)
+        self.code = code
 
 
 class NotACv(Exception):
@@ -55,6 +65,7 @@ class Worker:
                 summary = await run_in_threadpool(
                     self.word.describe_mapping, docx, review
                 )
+                stage = "word_targets"
                 targets = await run_in_threadpool(
                     self.word.editable_targets, docx, review
                 )
@@ -67,8 +78,16 @@ class Worker:
             except (ClaimLost, DatabaseError):
                 raise
             except Exception as error:  # noqa: BLE001
-                event(stage, word_failure(error), phase_ms=elapsed_ms(start))
-                raise AnalysisFailed() from None
+                if stage == "word_summary":
+                    code = TemplateFailure.SUMMARY_FAILED
+                elif stage == "word_targets":
+                    code = TemplateFailure.TARGETS_FAILED
+                elif isinstance(error, MappingValidationError):
+                    code = error.code or TemplateFailure.MAPPING_INVALID
+                else:
+                    code = TemplateFailure.MAPPING_FAILED
+                event(stage, code, phase_ms=elapsed_ms(start))
+                raise AnalysisFailed(code) from None
             blockers = sum(issue.severity == "blocking" for issue in review.issues)
             event(
                 "analysis",
@@ -93,7 +112,15 @@ class Worker:
 
     async def generate(self, row: DictRow, executor: Executor) -> Report:
         docx = row["source_docx"]
-        mapping = MappingReview.model_validate_json(json.dumps(row["review"])).mapping
+        try:
+            mapping = MappingReview.model_validate_json(
+                json.dumps(row["review"])
+            ).mapping
+        except ValidationError:
+            raise RenderError(
+                "The saved report mapping is invalid.",
+                code=ReportFailure.MAPPING_INVALID,
+            ) from None
         request = self.word.build_extraction_request(row["version_id"], mapping)
         position = PositionValues(
             job_title=row["job_title"],
@@ -108,7 +135,10 @@ class Worker:
                 else None
             )
         except ValidationError:
-            raise ExtractionError("invalid_extraction_result") from None
+            raise ExtractionError(
+                "invalid_extraction_result",
+                code=ExtractionFailure.SAVED_SELECTION_INVALID,
+            ) from None
 
         async def save_selection(value: CvSelection) -> None:
             await self.queue.save_cv_selection(executor.claim, value)
@@ -168,14 +198,14 @@ class Worker:
             await self.queue.rate_limit(claim, error)
         except ModelExecutionError as error:
             await self.queue.fail(claim, error.code)
-        except AnalysisFailed:
-            await self.queue.fail(claim, "template_analysis_failed")
+        except AnalysisFailed as error:
+            await self.queue.fail(claim, error.code)
         except NotACv:
             await self.queue.fail(claim, "not_a_cv")
-        except ExtractionError:
-            await self.queue.fail(claim, "invalid_extraction_result")
-        except RenderError:
-            await self.queue.fail(claim, "report_render_failed")
+        except ExtractionError as error:
+            await self.queue.fail(claim, error.code or "invalid_extraction_result")
+        except RenderError as error:
+            await self.queue.fail(claim, error.code or "report_render_failed")
         except Exception:  # noqa: BLE001
             await self.queue.fail(claim, "internal_error")
         else:

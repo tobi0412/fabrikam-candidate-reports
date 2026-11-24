@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import re
 from bisect import bisect_right
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
@@ -31,6 +32,7 @@ from fabrikam.contracts.extraction import (
     TextRegion,
     formatted_report_dates,
 )
+from fabrikam.contracts.failures import ExtractionFailure
 
 from .pdf import comparable_text
 
@@ -89,7 +91,12 @@ _evidence_adapter = TypeAdapter(_ModelEvidence)
 class InvalidModelExtraction(ExtractionError):
     def __init__(self, reason: CvRepairReason) -> None:
         self.reason = reason
-        super().__init__("invalid_extraction_result")
+        super().__init__(
+            "invalid_extraction_result",
+            code=ExtractionFailure.RESULT_SCHEMA
+            if reason == "response_shape"
+            else ExtractionFailure.UNKNOWN_FIELD,
+        )
 
 
 def model_response_schema(*, include_selection: bool = True) -> dict[str, JsonValue]:
@@ -150,9 +157,10 @@ class _LocatedItem:
     fields: dict[str, _LocatedValue | None]
     groups: dict[str, tuple[_LocatedItem, ...]]
 
-    def anchor(
+    def anchor_candidates(
         self, lower: _Position | None, upper: _Position | None
-    ) -> _Position | None:
+    ) -> set[_Position]:
+        anchors: set[_Position] = set()
         for value in self.fields.values():
             if value:
                 positions = {
@@ -162,16 +170,14 @@ class _LocatedItem:
                     if _within(position, lower, upper)
                 }
                 if len(positions) == 1:
-                    return min(positions)
-        return min(
-            (
-                anchor
-                for items in self.groups.values()
-                for item in items
-                if (anchor := item.anchor(lower, upper)) is not None
-            ),
-            default=None,
-        )
+                    anchors.update(positions)
+        return anchors | {
+            position
+            for items in self.groups.values()
+            for item in items
+            if (position := min(item.anchor_candidates(lower, upper), default=None))
+            is not None
+        }
 
 
 def validate_result(
@@ -225,7 +231,9 @@ def parse_selection(
     try:
         selection = CvSelection.model_validate_json(output_json)
     except ValidationError:
-        raise ExtractionError("invalid_extraction_result") from None
+        raise ExtractionError(
+            "invalid_extraction_result", code=ExtractionFailure.SELECTION_SCHEMA
+        ) from None
     _validate_selection(selection, text, image_lines)
     return selection
 
@@ -236,7 +244,9 @@ def _validate_selection(
     image_lines: dict[int, tuple[PageBox, ...]],
 ) -> dict[int, _PageText]:
     if selection.is_cv != bool(selection.cv_regions):
-        raise ExtractionError("invalid_extraction_result")
+        raise ExtractionError(
+            "invalid_extraction_result", code=ExtractionFailure.SELECTION_INCONSISTENT
+        )
     if not selection.is_cv:
         return {}
     comparable_pages = {
@@ -246,7 +256,9 @@ def _validate_selection(
         not _valid_region(region, comparable_pages, image_lines)
         for region in selection.cv_regions
     ):
-        raise ExtractionError("invalid_extraction_result")
+        raise ExtractionError(
+            "invalid_extraction_result", code=ExtractionFailure.REGION_INVALID
+        )
     return comparable_pages
 
 
@@ -435,7 +447,13 @@ def _in_context(
 
     groups: dict[str, tuple[ResultItem, ...]] = {}
     for group, children in item.groups.items():
-        located = [(child.anchor(lower, upper), child) for child in children]
+        candidates = [child.anchor_candidates(lower, upper) for child in children]
+        counts = Counter(position for positions in candidates for position in positions)
+        # Use the earliest unshared evidence in the CV, independent of Word field order.
+        located = [
+            (min((p for p in positions if counts[p] == 1), default=None), child)
+            for positions, child in zip(candidates, children, strict=True)
+        ]
         # Preserve model order for items with no unique source anchor.
         if all(anchor is not None for anchor, _ in located):
             located.sort(key=lambda pair: pair[0] or (0, 0.0, 0.0))

@@ -131,7 +131,7 @@ The decision log records Fabrikam’s answers, the choices delegated to the deli
 
 | Question                             | Delivery decision                                                                                 | Effect                                                                                     |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| Q1 · Missing fields                  | Use a fixed rule per field in the approved mapping.                                               | Omit a removable line or blank its value in place.                                         |
+| Q1 · Missing fields                  | Use a fixed rule per field in the approved mapping.                                               | Omit missing field lines while preserving shared values and protected wording.             |
 | Q2 · Template changes                | Use the active version at every generation request.                                               | New work uses the current template across all Positions.                                   |
 | Q3 · Word prompts                    | Preserve the Comments section as authored in each template.                                       | Consultants can overwrite or clear any prompt in Word.                                     |
 | Q4 · Word rendering                  | Review the model’s template mapping and deterministically patch a copy of the original Word file. | Template changes can introduce new fields without a code release.                          |

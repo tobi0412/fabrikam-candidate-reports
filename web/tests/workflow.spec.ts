@@ -89,7 +89,7 @@ function acceptedFile(candidate: Candidate, index: number) {
 }
 
 const fullCvInstruction =
-  "Upload the candidate's full CV to generate a report.";
+  "Upload the candidate's full CV to generate a report. (not_a_cv)";
 
 test("a Consultant can retry a mixed batch across activation and replace a rejected file", async ({
   page,
@@ -166,7 +166,9 @@ test("a Consultant can retry a mixed batch across activation and replace a rejec
   const submit = page.getByRole("button", { name: "Upload & generate" });
   await submit.click();
   await expect(
-    page.getByText("The request could not be completed. Try again.")
+    page.getByText(
+      "Your browser could not reach the portal. Check your connection and try again."
+    )
   ).toBeVisible();
 
   detail.active_template_version_id = "v2";
@@ -828,7 +830,7 @@ test("a Manager recovers the same proposal, corrects its nested fields, and prev
     analysis_job_id: "original-analysis",
     analysis_state: "failed",
     next_attempt_at: null,
-    error_code: "model_call_failed",
+    error_code: "template_schema_extra",
     review_state: "pending",
     confirmed_version_id: null,
     mapping: null,
@@ -1017,6 +1019,9 @@ test("a Manager recovers the same proposal, corrects its nested fields, and prev
     name: "Preview sample Word report",
   });
   const confirm = card.getByRole("button", { name: "Confirm template" });
+  await expect(
+    card.getByText(/unexpected property.*template_schema_extra/)
+  ).toBeVisible();
   await expect(retry).toBeEnabled();
   await retry.evaluate((button) => {
     if (!(button instanceof HTMLButtonElement))
@@ -1029,7 +1034,7 @@ test("a Manager recovers the same proposal, corrects its nested fields, and prev
   await expect(title).toBeFocused();
   await expect.poll(() => retryRequests).toBe(1);
   releaseResponse?.();
-  await expect(card.getByRole("alert")).toContainText("Try again");
+  await expect(card.getByRole("alert")).toContainText("Check your connection");
   await retry.click();
   await expect(card.getByText("Queued", { exact: true })).toBeVisible();
   await expect(retry).toHaveCount(0);

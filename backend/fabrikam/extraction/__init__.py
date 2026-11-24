@@ -11,6 +11,7 @@ from fabrikam.contracts.extraction import (
     RequestedField,
     RequestedGroup,
 )
+from fabrikam.contracts.failures import ExtractionFailure
 from fabrikam.contracts.model import ModelExecutor, ModelImage, ModelRequest
 
 from .evidence import model_response_schema, preserves_text, validate_result
@@ -31,6 +32,9 @@ the requested fact about the candidate or the item that owns the field. The cita
 establish that fact in context. Matching words alone are insufficient. Leave the field null
 if it lacks direct support in the CV. Never carry facts over from a letter or another item.
 Check the entire CV, including sidebars, continuation pages, and sections after employment.
+For each employment entry, check adjacent lines for its mapped title, employer and dates.
+Keep details with their own role. A responsibility describes the candidate's work.
+A company description describes the employer itself. Copy each only to its matching field.
 For a requested professional membership, look for an explicit membership or affiliation
 with a named professional body. Copy the organization name alone, excluding labels or
 phrases like “Member of the”. Cite the line or lines that establish the affiliation.
@@ -222,5 +226,7 @@ async def extract_cv(
         and result.is_cv
         and not preserves_text(text_result.root, result.root)
     ):
-        raise ExtractionError("invalid_extraction_result")
+        raise ExtractionError(
+            "invalid_extraction_result", code=ExtractionFailure.TEXT_CONFLICT
+        )
     return result

@@ -56,7 +56,7 @@ The decision log records Fabrikam’s answers and the adopted delivery and engin
 - A Manager uploads a `.docx` and reviews the proposed mapping. The mapping identifies fixed wording, fields and their sources, consultant prompts, and repeatable paragraph or table structures, including nested entries. Surface ambiguous or unsupported mappings before confirmation. The Manager can cancel the upload.
 - For an ambiguous field target, show the Manager the validated locations in their Word context and let them select one. Save the choice to the current proposal and refresh its validation without running analysis again. Block confirmation while any blocking issue remains. For an unsupported Word structure, show where it occurs so the Manager can revise the file in Word and upload it again.
 - Keep every confirmed template as a version and allow one active version at a time. A Manager can activate any confirmed version. Generation requires a confirmed version. Activation and rollback determine the template for new generations across all Positions. A queued job or retry uses its saved version.
-- Derive the structured extraction request from the approved mapping. Preserve the supported facts in the source, including partial dates and multiple roles at one employer. Every CV-derived value has supporting source evidence. For a missing CV value, remove a safely removable line or blank the value in place according to the confirmed mapping. Apply that rule across Positions.
+- Derive the structured extraction request from the approved mapping. Preserve the supported facts in the source, including partial dates and multiple roles at one employer. Every CV-derived value has supporting source evidence. For a missing CV value, omit the optional line when all its mapped values are missing and preserve shared lines with supported content. Apply that rule across Positions.
 - Render from a copy of the original Word package using deterministic replacements across runs and cloning for repeated blocks. Preserve fixed wording, formatting, page layout settings, tab stops, and headers and footers. Fill named assignment fields from their approved sources. Preserve the template’s Comments section as authored, including the wording and formatting of any consultant prompt.
 
 ### Runtime and deployment
@@ -102,7 +102,7 @@ and API outputs, and cross-branch acceptance cases.
 
 ### Missing fields
 
-- Generate reports from the same synthetic CV in two Positions with the same active template. In both downloads, verify that a missing standalone Location line disappears and a missing inline Membership value leaves its label blank. Verify that the Comments prompt remains verbatim.
+- Generate reports from the same synthetic CV in two Positions with the same active template. In both downloads, verify that a missing standalone Location line disappears and a missing Membership line disappears. Verify that the Comments prompt remains verbatim.
 
 ### Documents that are not CVs
 

@@ -13,6 +13,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, JsonValue
 
 from fabrikam.analysis_diagnostics import active, elapsed_ms, event
+from fabrikam.contracts.failures import ModelFailure
 from fabrikam.contracts.model import (
     ModelExecutionError,
     ModelOutputTruncated,
@@ -103,10 +104,10 @@ def _image_label(page: int) -> str:
 
 def _image_tokens(png: bytes) -> int:
     if len(png) < 24 or not png.startswith(_PNG_IHDR):
-        raise ModelExecutionError("model_call_failed")
+        raise ModelExecutionError(ModelFailure.REQUEST_INVALID)
     width, height = struct.unpack(">II", png[16:24])
     if not width or not height:
-        raise ModelExecutionError("model_call_failed")
+        raise ModelExecutionError(ModelFailure.REQUEST_INVALID)
     scale = min(1.0, 2048 / max(width, height), 768 / min(width, height))
     tiles = math.ceil(width * scale / 512) * math.ceil(height * scale / 512)
     return 85 + 170 * tiles
@@ -119,7 +120,7 @@ def _check_request(request: ModelRequest) -> None:
         or len(pages) != len(request.images)
         or any(page < 1 for page in pages)
     ):
-        raise ModelExecutionError("model_call_failed")
+        raise ModelExecutionError(ModelFailure.REQUEST_INVALID)
 
 
 class AzureOpenAIProvider:
@@ -251,35 +252,52 @@ class AzureOpenAIProvider:
                 finish if finish in _FINISH_REASONS else "other_finish",
                 **timings,
             )
+            if finish == "content_filter":
+                raise ModelExecutionError(ModelFailure.CONTENT_FILTERED)
+            if finish == "length":
+                raise ModelOutputTruncated()
             if request.tools:
                 if finish != "tool_calls" or not choice.message.tool_calls:
-                    raise ModelExecutionError("model_call_failed")
+                    raise ModelExecutionError(ModelFailure.RESPONSE_INVALID)
                 offered = {tool.name for tool in request.tools}
                 calls = tuple(call.function for call in choice.message.tool_calls)
                 if any(call.name not in offered for call in calls):
-                    raise ModelExecutionError("model_call_failed")
+                    raise ModelExecutionError(ModelFailure.RESPONSE_INVALID)
                 return ModelResponse(tool_calls=calls)
-            if finish == "length":
-                raise ModelOutputTruncated()
             content = choice.message.content
             if finish != "stop" or content is None or not content.strip():
                 if finish == "stop":
                     event("azure", "empty_content")
-                raise ModelExecutionError("model_call_failed")
+                    raise ModelExecutionError(ModelFailure.RESPONSE_EMPTY)
+                raise ModelExecutionError(ModelFailure.RESPONSE_INVALID)
             return ModelResponse(output_json=content)
         except (httpx.HTTPError, ValueError, IndexError) as error:
             if isinstance(error, httpx.HTTPStatusError):
                 reason = "http_error"
+                status = error.response.status_code
+                if status in (401, 403):
+                    code = ModelFailure.ACCESS_DENIED
+                elif status == 404:
+                    code = ModelFailure.DEPLOYMENT_MISSING
+                elif status >= 500:
+                    code = ModelFailure.UNAVAILABLE
+                else:
+                    code = ModelFailure.REQUEST_REJECTED
             elif isinstance(error, httpx.ConnectError):
                 reason = "connect_error"
+                code = ModelFailure.CONNECTION_FAILED
             elif isinstance(error, httpx.TimeoutException):
                 reason = "timeout"
+                code = ModelFailure.TIMED_OUT
             elif isinstance(error, httpx.HTTPError):
                 reason = "transport_error"
+                code = ModelFailure.TRANSPORT_FAILED
             elif isinstance(error, IndexError):
                 reason = "no_choice"
+                code = ModelFailure.RESPONSE_EMPTY
             else:
                 reason = "invalid_completion"
+                code = ModelFailure.RESPONSE_INVALID
             timings.setdefault("provider_ms", elapsed_ms(start))
             event("azure", reason, **timings)
-            raise ModelExecutionError("model_call_failed") from None
+            raise ModelExecutionError(code) from None

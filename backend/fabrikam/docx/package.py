@@ -80,7 +80,9 @@ def check_package_bounds(docx_bytes: bytes) -> None:
                     for entry in entries
                 )
             ):
-                raise ValueError
+                raise UploadFormatError("docx_package_unsupported")
+    except UploadFormatError:
+        raise
     except (OSError, ValueError, BadZipFile):
         raise UploadFormatError("invalid_docx") from None
 
@@ -199,6 +201,18 @@ class Paragraph:
     field_depth: int
 
     @property
+    def block(self) -> BlockTarget:
+        index = self.path.children[-1]
+        return BlockTarget(
+            kind="block",
+            container=self.path.model_copy(
+                update={"children": self.path.children[:-1]}
+            ),
+            start=index,
+            end=index + 1,
+        )
+
+    @property
     def context(self) -> str:
         label = self.visible.strip()
         cell = self.element.getparent()
@@ -234,6 +248,27 @@ def heading_level(element: Element) -> int | None:
     return None
 
 
+_TEXT_RUN_CHILDREN = {W + name for name in ("rPr", "t", "tab")}
+
+
+def plain_text_line(paragraph: Element, *, allow_heading: bool = False) -> bool:
+    return (
+        (allow_heading or heading_level(paragraph) is None)
+        and not any(
+            paragraph.find(f"{W}pPr/{W}{name}") is not None
+            for name in ("sectPr", "pageBreakBefore", "framePr")
+        )
+        and all(
+            child.tag == W + "pPr"
+            or (
+                child.tag == W + "r"
+                and all(node.tag in _TEXT_RUN_CHILDREN for node in children(child))
+            )
+            for child in children(paragraph)
+        )
+    )
+
+
 def _is_heading(paragraph: Paragraph) -> bool:
     properties = paragraph.element.find(W + "pPr")
     if properties is not None:
@@ -246,7 +281,7 @@ def _is_heading(paragraph: Paragraph) -> bool:
     return (
         paragraph.element.getparent().tag == W + "body"
         and 0 < len(value) <= 80
-        and not any(char in value for char in ":.\t\n[]{}")
+        and not any(char in paragraph.visible for char in ":.\t\n[]{}")
     )
 
 

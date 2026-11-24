@@ -204,6 +204,8 @@ async def test_mapping_keys_are_listed_by_scope_on_both_mixed_document_calls() -
     assert image_pages == "Available original PDF page IDs by kind: text=[1] image=[2]"
     assert "Treat an application letter as a letter" in image_prompt
     assert "Copy the organization name alone" in image_prompt
+    assert "For each employment entry" in image_prompt
+    assert "A responsibility describes the candidate's work" in image_prompt
     assert "transcribe the whole line exactly" in image_prompt
     assert (
         '$.root {"fields":{"person":null},"groups":{"engagements":[]}}'
@@ -555,7 +557,7 @@ def test_pdf_upload_accepts_images_but_rejects_password_lock() -> None:
             owner_pw="synthetic-owner",
             user_pw="synthetic-user",
         )
-    with pytest.raises(UploadFormatError, match="^invalid_pdf$"):
+    with pytest.raises(UploadFormatError, match="^pdf_password_required$"):
         validate_pdf_upload(destination.getvalue())
 
 
@@ -689,8 +691,21 @@ async def test_invalid_result_structure_is_rejected(failure: str) -> None:
         raw["is_cv"] = False
     output = "private unfinished output" if failure == "bad_json" else json.dumps(raw)
     provider = ScriptedModelProvider(ModelResponse(output_json=output))
-    with pytest.raises(ExtractionError, match="^invalid_extraction_result$"):
+    with pytest.raises(ExtractionError, match="^invalid_extraction_result$") as error:
         await extract_cv(pdf_bytes(), _request("v1"), executor=_Executor(provider))
+    if failure in {
+        "unknown_field",
+        "unknown_group",
+        "wrong_field_scope",
+        "wrong_nesting",
+    }:
+        assert error.value.code == "cv_unknown_field"
+    elif failure in {"cv_without_region", "non_cv_with_region"}:
+        assert error.value.code == "cv_selection_inconsistent"
+    elif failure == "bad_region":
+        assert error.value.code == "cv_region_invalid"
+    else:
+        assert error.value.code == "cv_result_schema"
 
 
 async def test_context_rejects_other_employers_role_and_restores_source_order() -> None:
@@ -742,6 +757,80 @@ async def test_context_rejects_other_employers_role_and_restores_source_order() 
     (first_role,) = first_employer.groups["roles"]
     assert first_role.fields["title"].value == "Engineer"
     assert first_role.fields["dates"].value == "2021–Present"
+
+
+@pytest.mark.parametrize(
+    "field_order",
+    [
+        ("dates", "employer", "role", "details"),
+        ("role", "details", "employer", "dates"),
+    ],
+)
+async def test_job_record_keeps_titles_above_dates_regardless_of_word_order(
+    field_order: tuple[str, ...],
+) -> None:
+    records = (
+        {
+            "role": "Engineer",
+            "dates": "2022–Present",
+            "employer": "First Company",
+            "details": "Built a reporting pipeline.",
+        },
+        {
+            "role": "Analyst",
+            "dates": "2018–2022",
+            "employer": "Second Company",
+            "details": "Audited monthly reports.",
+        },
+    )
+    lines = [value for record in records for value in record.values()]
+    request = ExtractionRequest(
+        template_version_id="template",
+        fields=(),
+        groups=(
+            RequestedGroup(
+                id="experience",
+                fields=tuple(
+                    RequestedField(id=field, description=field) for field in field_order
+                ),
+                groups=(),
+            ),
+        ),
+    )
+    raw = {
+        "is_cv": True,
+        "cv_regions": [
+            {"kind": "text", "page": 1, "first_line": 1, "last_line": len(lines)}
+        ],
+        "root": {
+            "fields": {},
+            "groups": {
+                "experience": [
+                    {
+                        "fields": {
+                            key: {
+                                "value": value,
+                                "evidence": [
+                                    {"kind": "text", "page": 1, "quote": value}
+                                ],
+                            }
+                            for key, value in record.items()
+                        },
+                        "groups": {},
+                    }
+                    for record in reversed(records)
+                ]
+            },
+        },
+    }
+    provider = ScriptedModelProvider(ModelResponse(output_json=json.dumps(raw)))
+    result = await extract_cv(
+        _simple_pdf("\n".join(lines)), request, executor=_Executor(provider)
+    )
+    assert [
+        {key: fact.value for key, fact in record.fields.items() if fact is not None}
+        for record in result.root.groups["experience"]
+    ] == list(records)
 
 
 async def test_incomplete_image_response_cannot_drop_supported_text() -> None:

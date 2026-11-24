@@ -2,11 +2,12 @@
 
 import json
 from collections.abc import Awaitable, Callable, Iterator
-from typing import cast
+from typing import Literal, cast
 
 from pydantic import JsonValue, ValidationError
 
 from fabrikam.contracts.base import ContractModel
+from fabrikam.contracts.failures import TemplateFailure
 from fabrikam.contracts.model import ModelExecutor, ModelRequest
 from fabrikam.contracts.report_dates import ReportDateStyle
 from fabrikam.contracts.word import (
@@ -34,7 +35,7 @@ from .mapping import (
     _items,
     target_owner,
 )
-from .package import LocatorError, Package, Paragraph
+from .package import LocatorError, Package, Paragraph, heading_level, plain_text_line
 
 _PROMPT = (
     """Find missed editable values in this Word candidate report template.
@@ -43,10 +44,20 @@ footer, table and body records. Use the section and nearby records to understand
 what a value means. Select characters only from the chosen record's text.
 
 Report a sample or placeholder whose text would be replaced for a different
-candidate or assignment. Keep section headings, field labels, author instructions,
-report titles and Fabrikam branding as written. A heading such as "Education"
-above several entries stays fixed. A standalone sample under a label can be editable.
-Skip a label with a blank value: there are no value characters to select.
+candidate or assignment. Also report internal drafting or extraction notes
+that should never appear in the finished report (kind "guidance"). These
+include prompts about what to look for or write when evidence is available.
+If the entire paragraph is a drafting note, select its label and all its text.
+For inline guidance select the exact note, including its brackets or parentheses and a preceding
+space if that space only separates it from report text. If a prompt occupies
+the location of a value to be filled, report it as an editable value instead
+and describe the CV fact it asks for.
+In an employment record, a fillable free-text line asking about the candidate's
+work, reporting line or achievements is a role-details field for that same job.
+An employer description asks about the employer itself. Keep their Word locations
+and definitions distinct. Select the full prompt when it is a standalone value line.
+Keep headings, labels, report titles, client-facing instructions and Fabrikam
+branding. A heading like "Education" stays fixed. Skip blank values.
 
 Use the record id as paragraph. start is zero-based and end is exclusive, in
 Unicode code points. length is the exact length of this excerpt's text. For each
@@ -62,8 +73,9 @@ Examples (illustrative records only):
 Use report_date for the date the report is prepared. Keep candidate dates sourced from the CV.
 Use position job_title for the assignment's target role and hiring_company for the
 hiring client. Omit position for the candidate's own CV facts. Give each finding a
-short label and description. Return an empty omissions array when no uncovered
-editable values can be located."""
+short label and description for editable values. For guidance use only kind
+and the location and offsets. Return an empty omissions array when there
+are no uncovered values or model-only notes."""
     + REPORT_DATE_GUIDANCE
 )
 
@@ -71,21 +83,29 @@ _EXCERPT_SIZE = 600
 _EXCERPT_STEP = 480
 
 
-class Omission(ContractModel):
+class ReflectionSpan(ContractModel):
     paragraph: int
     start: int
     end: int
+
+
+class Omission(ReflectionSpan):
     label: FieldText
     description: FieldText
     position: PositionKey | None = None
     date_style: ReportDateStyle | None = None
 
 
-type CompletedBatches = tuple[tuple[Omission, ...], ...]
+class Guidance(ReflectionSpan):
+    kind: Literal["guidance"]
+
+
+type ReflectionFinding = Omission | Guidance
+type CompletedBatches = tuple[tuple[ReflectionFinding, ...], ...]
 
 
 class ReflectionResponse(ContractModel):
-    omissions: tuple[Omission, ...]
+    omissions: tuple[ReflectionFinding, ...]
 
 
 def _batches(
@@ -108,7 +128,9 @@ def _batches(
     yield json.dumps(batch, ensure_ascii=False, separators=(",", ":")), ids
 
 
-async def _reflect_batch(executor: ModelExecutor, source: str) -> tuple[Omission, ...]:
+async def _reflect_batch(
+    executor: ModelExecutor, source: str
+) -> tuple[ReflectionFinding, ...]:
     response = await executor.execute(
         ModelRequest(
             purpose="template_analysis",
@@ -125,7 +147,8 @@ async def _reflect_batch(executor: ModelExecutor, source: str) -> tuple[Omission
         return ReflectionResponse.model_validate_json(response.output_json).omissions
     except ValidationError:
         raise MappingValidationError(
-            "The model returned an invalid template reflection."
+            "The model returned an invalid template reflection.",
+            code=TemplateFailure.REFLECTION_INVALID,
         ) from None
 
 
@@ -146,10 +169,14 @@ async def reflect_template(
     ]
     coverage.extend((item.region, "fixed") for item in check.protected_regions)
     coverage.extend((marker, "cleared") for marker in mapping.cleared_markers)
-    comments = tuple(
-        protected.region
-        for protected in check.protected_regions
-        if protected.kind == "comments"
+    coverage.extend((target, "report guidance") for target in mapping.report_guidance)
+    excluded = (
+        *(
+            protected.region
+            for protected in check.protected_regions
+            if protected.kind == "comments"
+        ),
+        *mapping.omitted_examples,
     )
     excerpts: dict[int, tuple[Paragraph, int, int]] = {}
 
@@ -163,7 +190,7 @@ async def reflect_template(
                 whole = TextTarget(
                     kind="text", paragraph=paragraph.path, start=start, end=end
                 )
-                if any(_intersects(region, whole) for region in comments):
+                if any(_intersects(region, whole) for region in excluded):
                     continue
                 spans: list[JsonValue] = []
                 for region, label in coverage:
@@ -198,6 +225,7 @@ async def reflect_template(
                     break
 
     issues = list(review.issues)
+    guidance = list(mapping.report_guidance)
     additions: dict[str | None, list[Field]] = {}
     used_ids = {
         *(field.id for field, _ in check.fields.values()),
@@ -215,7 +243,8 @@ async def reflect_template(
         for item in omissions:
             if item.paragraph not in offered:
                 raise MappingValidationError(
-                    "The template reflection used an unavailable Word location."
+                    "The template reflection used an unavailable Word location.",
+                    code=TemplateFailure.REFLECTION_LOCATION_INVALID,
                 )
             paragraph, start, end = excerpts[item.paragraph]
             excerpt_length = end - start
@@ -224,7 +253,8 @@ async def reflect_template(
                 selection_end = excerpt_length
             if not 0 <= item.start < selection_end <= excerpt_length:
                 raise MappingValidationError(
-                    "The template reflection used an invalid Word span."
+                    "The template reflection used an invalid Word span.",
+                    code=TemplateFailure.REFLECTION_LOCATION_INVALID,
                 )
             target = TextTarget(
                 kind="text",
@@ -237,8 +267,14 @@ async def reflect_template(
                 or (
                     isinstance(region, InsertionTarget)
                     and region.paragraph == paragraph.path
+                    and not isinstance(item, Guidance)
                 )
                 for region, _ in coverage
+            ):
+                continue
+            if (
+                isinstance(item, Guidance)
+                and heading_level(paragraph.element) is not None
             ):
                 continue
             try:
@@ -256,6 +292,28 @@ async def reflect_template(
                 if issue not in issues:
                     issues.append(issue)
                 continue
+            if isinstance(item, Guidance):
+                guidance.append(target)
+                coverage.append((target, "report guidance"))
+                continue
+            replacement = (
+                (
+                    TargetChoice(
+                        id="replace-standalone-value",
+                        context=paragraph.context,
+                        target=target,
+                        removable_block=paragraph.block,
+                    ),
+                )
+                if (
+                    item.position is None
+                    and not (
+                        paragraph.text[: target.start] + paragraph.text[target.end :]
+                    ).strip()
+                    and plain_text_line(paragraph.element)
+                )
+                else ()
+            )
             field_id = f"reflected_field_{item.paragraph}_{item.start}"
             while field_id in used_ids:
                 field_id += "_field"
@@ -289,6 +347,7 @@ async def reflect_template(
                     group_id=group_id,
                     location=paragraph.context,
                     choices=(
+                        *replacement,
                         TargetChoice(
                             id=KEEP_FIXED_CHOICE,
                             context=paragraph.context,
@@ -307,13 +366,16 @@ async def reflect_template(
             }
         )
 
-    if len(issues) == len(review.issues):
+    if len(issues) == len(review.issues) and len(guidance) == len(
+        mapping.report_guidance
+    ):
         return review
     return MappingReview(
         mapping=mapping.model_copy(
             update={
                 "fields": (*mapping.fields, *additions.get(None, ())),
                 "groups": tuple(add_fields(group) for group in mapping.groups),
+                "report_guidance": tuple(guidance),
             }
         ),
         issues=tuple(issues),

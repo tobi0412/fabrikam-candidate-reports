@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from hashlib import sha256
 
+from fabrikam.contracts.failures import TemplateFailure
 from fabrikam.contracts.uploads import UploadFormatError
 from fabrikam.contracts.word import (
     BlockTarget,
@@ -32,7 +33,7 @@ from fabrikam.contracts.word import (
     WordRegion,
 )
 
-from .package import LocatorError, Package
+from .package import LocatorError, Package, heading_level, plain_text_line
 from .review_outline import WordOutline
 
 _ID = re.compile(r"[a-z][a-z0-9_]*")
@@ -119,7 +120,7 @@ def _issue(
     return MappingIssue(
         code=code,
         message=message,
-        severity="warning" if code == "no_removable_block" else "blocking",
+        severity="blocking",
         field_id=field.id if field else None,
         group_id=group.id if group else None,
         location=location,
@@ -131,7 +132,8 @@ class MappingCheck:
     def __init__(self, package: Package, mapping: TemplateMapping) -> None:
         if mapping.docx_sha256 != sha256(package.original).hexdigest():
             raise MappingValidationError(
-                "The mapping belongs to a different Word package."
+                "The mapping belongs to a different Word package.",
+                code=TemplateFailure.SOURCE_MISMATCH,
             )
         self.package = package
         self.mapping = mapping
@@ -147,7 +149,8 @@ class MappingCheck:
             )
         ):
             raise MappingValidationError(
-                "The mapping has invalid field or group metadata."
+                "The mapping has invalid field or group metadata.",
+                code=TemplateFailure.METADATA_INVALID,
             )
         self.fields = {field.id: (field, group) for field, group in owners}
         self.required_targets = {
@@ -169,7 +172,8 @@ class MappingCheck:
             for field in mapping.fields
         ):
             raise MappingValidationError(
-                "The Candidate name must refer to a root CV field."
+                "The Candidate name must refer to a root CV field.",
+                code=TemplateFailure.NAME_INVALID,
             )
 
         if any(
@@ -182,7 +186,8 @@ class MappingCheck:
             for field, group in owners
         ):
             raise MappingValidationError(
-                "A candidate name copy requires a primary CV name and its own report location."
+                "A candidate name copy requires a primary CV name and its own report location.",
+                code=TemplateFailure.NAME_INVALID,
             )
 
     def structure_issues(self) -> list[MappingIssue]:
@@ -270,6 +275,40 @@ class MappingCheck:
                     issues.append(
                         _issue(error.code, str(error), location=self.context(target))
                     )
+        reserved = [
+            *(region.region for region in self.protected_regions),
+            *self.mapping.cleared_markers,
+        ]
+        for target in self.mapping.report_guidance:
+            try:
+                paragraph = self.package.text_target(target)
+                if heading_level(paragraph.element) is not None or any(
+                    _intersects(target, region) for region in reserved
+                ):
+                    raise LocatorError(
+                        "overlapping_targets",
+                        "Report guidance overlaps a heading or reserved Word content.",
+                    )
+                reserved.append(target)
+            except LocatorError as error:
+                issues.append(
+                    _issue(error.code, str(error), location=self.context(target))
+                )
+        reserved.extend(group.block for group in _items(self.mapping.groups))
+        for example in self.mapping.omitted_examples:
+            try:
+                if not all(
+                    plain_text_line(element) for element in self.package.block(example)
+                ) or any(_intersects(example, region) for region in reserved):
+                    raise LocatorError(
+                        "overlapping_targets",
+                        "An omitted example overlaps a repeat or reserved Word content.",
+                    )
+                reserved.append(example)
+            except LocatorError as error:
+                issues.append(
+                    _issue(error.code, str(error), location=self.context(example))
+                )
         return issues
 
     def placement_issue(
@@ -302,6 +341,12 @@ class MappingCheck:
                 )
                 if not (
                     label.strip()
+                    or (
+                        isinstance(field.source, CVSource)
+                        and isinstance(target, TextTarget)
+                        and removal == paragraph.block
+                        and plain_text_line(paragraph.element)
+                    )
                     or any(
                         entry.element is not paragraph.element
                         and entry.text.strip()
@@ -314,7 +359,7 @@ class MappingCheck:
                     )
                 ):
                     raise LocatorError(
-                        "unsupported_structure", "The removable line has no label."
+                        "unsupported_structure", "The line cannot safely be omitted."
                     )
             footprint = placement.footprint
             if owner is not None and not _contains(owner.block, footprint):
@@ -332,6 +377,20 @@ class MappingCheck:
             ):
                 raise LocatorError(
                     "overlapping_targets", "The field overlaps protected Word content."
+                )
+            if any(
+                _intersects(guidance, target)
+                for guidance in self.mapping.report_guidance
+            ):
+                raise LocatorError(
+                    "overlapping_targets", "The field overlaps report guidance."
+                )
+            if any(
+                _intersects(example, footprint)
+                for example in self.mapping.omitted_examples
+            ):
+                raise LocatorError(
+                    "overlapping_targets", "The field overlaps an omitted example."
                 )
             if any(
                 other_id != field_id and _intersects(required, footprint)
@@ -395,10 +454,13 @@ def _open_for_mapping(docx_bytes: bytes) -> Package:
     try:
         return Package(docx_bytes)
     except UploadFormatError:
-        raise MappingValidationError("The Word package could not be opened.") from None
+        raise MappingValidationError(
+            "The Word package could not be opened.",
+            code=TemplateFailure.WORD_UNREADABLE,
+        ) from None
 
 
-def check_approved(package: Package, mapping: TemplateMapping) -> None:
+def check_approved(package: Package, mapping: TemplateMapping) -> MappingCheck:
     check = MappingCheck(package, mapping)
     if issues := check.structure_issues():
         raise MappingValidationError(issues[0].message)
@@ -416,6 +478,7 @@ def check_approved(package: Package, mapping: TemplateMapping) -> None:
                 check.overlap_issue(field.id, placement).message
             )
         placements.append(placement)
+    return check
 
 
 def validate_approved_mapping(docx_bytes: bytes, mapping: TemplateMapping) -> None:
@@ -493,7 +556,6 @@ def make_review(
                 failures[id_] = check.overlap_issue(id_, candidates[0])
                 del remaining[id_]
 
-    has_name_copies = any(field.candidate_name_copy for field in mapping.fields)
     choice_number = 0
     for id_, (field, group) in check.fields.items():
         if id_ in remaining:
@@ -527,21 +589,6 @@ def make_review(
             )
         elif id_ not in selected:
             issues.append(failures[id_])
-        elif (
-            isinstance(field.source, CVSource)
-            and selected[id_].removable_block is None
-            and not field.candidate_name_copy
-            and not (has_name_copies and field.id == mapping.candidate_name_field_id)
-        ):
-            issues.append(
-                _issue(
-                    "no_removable_block",
-                    "A missing value will leave the surrounding line in place.",
-                    field=field,
-                    group=group,
-                    location=check.context(selected[id_].target),
-                )
-            )
 
     def fill(field: Field) -> Field:
         placement = selected.get(field.id)
@@ -640,9 +687,17 @@ def _editable_targets(
     }
     accepted = _accepted(review.mapping)
     # Keep IDs from cached location-only reviews readable after the schema grows.
-    legacy = (
-        {"mapping": {"cleared_markers"}} if not review.mapping.cleared_markers else None
-    )
+    legacy = {
+        "mapping": {
+            key
+            for key, spans in (
+                ("cleared_markers", review.mapping.cleared_markers),
+                ("report_guidance", review.mapping.report_guidance),
+                ("omitted_examples", review.mapping.omitted_examples),
+            )
+            if not spans
+        }
+    }
     draft = sha256(review.model_dump_json(exclude=legacy).encode()).digest()
     scopes: dict[str, str] = {}
 

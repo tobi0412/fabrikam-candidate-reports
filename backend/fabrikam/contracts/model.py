@@ -6,6 +6,7 @@ from typing import Literal, Protocol
 from pydantic import JsonValue
 
 from .base import ContractModel
+from .failures import ModelFailure
 
 
 class ModelImage(ContractModel):
@@ -52,10 +53,11 @@ class ModelRateLimited(Exception):
 
 
 class ModelExecutionError(Exception):
-    code: Literal["model_request_over_budget", "model_call_failed"]
+    code: Literal["model_request_over_budget", "model_call_failed"] | ModelFailure
 
     def __init__(
-        self, code: Literal["model_request_over_budget", "model_call_failed"]
+        self,
+        code: Literal["model_request_over_budget", "model_call_failed"] | ModelFailure,
     ) -> None:
         super().__init__(code)
         self.code = code
@@ -63,7 +65,7 @@ class ModelExecutionError(Exception):
 
 class ModelOutputTruncated(ModelExecutionError):
     def __init__(self) -> None:
-        super().__init__("model_call_failed")
+        super().__init__(ModelFailure.OUTPUT_TRUNCATED)
 
 
 class ModelExecutor(Protocol):

@@ -38,7 +38,7 @@ async function proxy(request: Request, { params }: RouteContext) {
   } catch {
     return Response.json(
       {
-        code: "internal_error",
+        code: "portal_api_unreachable",
         message: "The portal service could not be reached.",
       },
       { status: 502, headers: { "Cache-Control": "no-store" } }

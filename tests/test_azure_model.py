@@ -221,12 +221,14 @@ async def test_429_uses_provider_retry_after_without_retrying(
 
 
 @pytest.mark.parametrize(
-    ("status", "payload", "error_type"),
+    ("status", "payload", "expected"),
     [
-        (403, {"error": "synthetic raw provider body"}, ModelExecutionError),
-        (500, {"error": "synthetic raw provider body"}, ModelExecutionError),
-        (307, {}, ModelExecutionError),
-        (200, {"choices": []}, ModelExecutionError),
+        (403, {"error": "synthetic raw provider body"}, "model_access_denied"),
+        (500, {"error": "synthetic raw provider body"}, "model_unavailable"),
+        (307, {}, "model_request_rejected"),
+        (404, {}, "model_deployment_missing"),
+        (200, {"choices": []}, "model_response_empty"),
+        (200, {}, "model_response_invalid"),
         (
             200,
             {
@@ -234,7 +236,7 @@ async def test_429_uses_provider_retry_after_without_retrying(
                     {"finish_reason": "length", "message": {"content": "{partial"}}
                 ]
             },
-            ModelOutputTruncated,
+            "model_output_truncated",
         ),
         (
             200,
@@ -243,14 +245,14 @@ async def test_429_uses_provider_retry_after_without_retrying(
                     {"finish_reason": "content_filter", "message": {"content": None}}
                 ]
             },
-            ModelExecutionError,
+            "model_content_filtered",
         ),
     ],
 )
 async def test_provider_failures_are_typed_and_sanitized(
     status: int,
     payload: dict[str, object],
-    error_type: type[ModelExecutionError],
+    expected: str,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     history: list[httpx.Request] = []
@@ -262,10 +264,11 @@ async def test_provider_failures_are_typed_and_sanitized(
         )
 
     provider = _provider(httpx.MockTransport(handle))
-    with pytest.raises(ModelExecutionError, match="^model_call_failed$") as error:
+    with pytest.raises(ModelExecutionError, match=f"^{expected}$") as error:
         await provider.send(_request())
-    assert error.value.code == "model_call_failed"
-    assert type(error.value) is error_type
+    assert error.value.code == expected
+    if expected == "model_output_truncated":
+        assert isinstance(error.value, ModelOutputTruncated)
     assert len(history) == 1
     assert "synthetic raw provider body" not in caplog.text
 
@@ -275,7 +278,7 @@ async def test_transport_error_is_typed() -> None:
         raise httpx.ReadTimeout("synthetic raw transport error", request=request)
 
     provider = _provider(httpx.MockTransport(handle))
-    with pytest.raises(ModelExecutionError, match="^model_call_failed$"):
+    with pytest.raises(ModelExecutionError, match="^model_timed_out$"):
         await provider.send(_request())
 
 
@@ -289,9 +292,9 @@ async def test_invalid_request_fails_before_send(invalid: str) -> None:
     if invalid == "output":
         request = request.model_copy(update={"max_output_tokens": 0})
     provider = _provider(httpx.MockTransport(unexpected))
-    with pytest.raises(ModelExecutionError, match="^model_call_failed$"):
+    with pytest.raises(ModelExecutionError, match="^model_request_invalid$"):
         provider.estimate_input_tokens(request)
-    with pytest.raises(ModelExecutionError, match="^model_call_failed$"):
+    with pytest.raises(ModelExecutionError, match="^model_request_invalid$"):
         await provider.send(request)
 
 
@@ -390,5 +393,6 @@ async def test_rejects_incomplete_and_unoffered_calls(
             )
         )
     )
-    with pytest.raises(ModelExecutionError, match="^model_call_failed$"):
+    expected = "model_output_truncated" if finish == "length" else "model_response_invalid"
+    with pytest.raises(ModelExecutionError, match=f"^{expected}$"):
         await provider.send(reflection)

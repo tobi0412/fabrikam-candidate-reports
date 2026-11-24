@@ -457,6 +457,8 @@ async def test_scanned_cv_after_text_letter_can_use_only_image_input() -> None:
     assert "candidate_name" not in first.system_prompt
     assert "Treat an application letter as a letter" in first.system_prompt
     assert "Copy the organization name alone" in second.system_prompt
+    assert "For each employment entry" in second.system_prompt
+    assert "A responsibility describes the candidate's work" in second.system_prompt
     assert "transcribe the whole line exactly" in second.system_prompt
     assert '"candidate_name":null' in second.system_prompt
     assert '"employment":[]' in second.system_prompt

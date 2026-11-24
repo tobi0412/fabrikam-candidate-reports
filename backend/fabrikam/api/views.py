@@ -4,6 +4,12 @@ from psycopg.rows import DictRow
 from pydantic import BaseModel
 
 from fabrikam.api.http import HttpData, not_found, timestamp
+from fabrikam.contracts.failures import (
+    ExtractionFailure,
+    ModelFailure,
+    ReportFailure,
+    TemplateFailure,
+)
 from fabrikam.contracts.word import (
     CorrectionSuggestion,
     MappingIssueCode,
@@ -13,15 +19,21 @@ from fabrikam.database import Connection, fetch, rows
 
 type Role = Literal["Consultant", "Manager"]
 type JobState = Literal["queued", "running", "retry_wait", "succeeded", "failed"]
-type JobError = Literal[
-    "model_rate_limited",
-    "model_request_over_budget",
-    "model_call_failed",
-    "internal_error",
-]
-type AnalysisError = JobError | Literal["template_analysis_failed"]
+type JobError = (
+    ModelFailure
+    | Literal[
+        "model_rate_limited",
+        "model_request_over_budget",
+        "model_call_failed",
+        "internal_error",
+    ]
+)
+type AnalysisError = JobError | TemplateFailure | Literal["template_analysis_failed"]
 type ReportError = (
-    JobError | Literal["invalid_extraction_result", "report_render_failed", "not_a_cv"]
+    JobError
+    | ExtractionFailure
+    | ReportFailure
+    | Literal["invalid_extraction_result", "report_render_failed", "not_a_cv"]
 )
 
 
@@ -91,7 +103,7 @@ class AcceptedFile(BaseModel):
 
 class FileIssue(BaseModel):
     file_index: int
-    code: Literal["file_too_large", "invalid_pdf"]
+    code: Literal["file_too_large", "invalid_pdf", "pdf_password_required", "pdf_empty"]
 
 
 class BatchResult(BaseModel):
@@ -274,18 +286,24 @@ async def proposal(connection: Connection, proposal_id: str) -> DictRow:
     return row
 
 
+_RETRYABLE_ANALYSIS_ERRORS = (
+    set(TemplateFailure) - {TemplateFailure.WORD_UNREADABLE}
+    | set(ModelFailure)
+    | {
+        "template_analysis_failed",
+        "model_rate_limited",
+        "model_call_failed",
+        "internal_error",
+    }
+)
+
+
 def can_retry_analysis(row: DictRow) -> bool:
     return (
         row["state"] == "pending"
         and row["job_state"] == "failed"
         and row["has_source"]
-        and row["error_code"]
-        in {
-            "template_analysis_failed",
-            "model_rate_limited",
-            "model_call_failed",
-            "internal_error",
-        }
+        and row["error_code"] in _RETRYABLE_ANALYSIS_ERRORS
     )
 
 
@@ -301,9 +319,11 @@ def proposal_view(row: DictRow) -> HttpData:
     issues: list[HttpData] = []
     if row["review"] is not None:
         for issue in row["review"]["issues"]:
+            if issue["severity"] != "blocking":
+                continue
             choices = (
                 eligible_choices.get(issue["field_id"], [])
-                if issue["severity"] == "blocking" and editable_targets is not None
+                if editable_targets is not None
                 else issue["choices"]
             )
             issues.append(

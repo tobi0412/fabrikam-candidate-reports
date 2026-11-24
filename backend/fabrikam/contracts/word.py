@@ -8,6 +8,7 @@ from pydantic import StringConstraints, model_validator
 from fabrikam.contracts.report_dates import ReportDateStyle
 
 from .base import ContractModel
+from .failures import TemplateFailure
 
 type WordRegion = TextTarget | BlockTarget
 type InsertionAnchor = Literal["after_tab", "empty_cell"]
@@ -101,6 +102,8 @@ class TemplateMapping(ContractModel):
     protected_regions: tuple[ProtectedRegion, ...]
     candidate_name_field_id: str | None
     cleared_markers: tuple[TextTarget, ...] = ()
+    report_guidance: tuple[TextTarget, ...] = ()
+    omitted_examples: tuple[BlockTarget, ...] = ()
 
 
 class TargetChoice(ContractModel):
@@ -266,7 +269,11 @@ class FieldEditError(ValueError):
 
 
 class MappingValidationError(ValueError):
-    pass
+    def __init__(
+        self, message: str = "", *, code: TemplateFailure | None = None
+    ) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class DocumentPage(ContractModel):

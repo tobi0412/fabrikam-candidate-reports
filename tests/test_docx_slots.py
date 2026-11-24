@@ -42,6 +42,158 @@ from evals.template_cases import CASES, Layout, generate_template
 pytestmark = pytest.mark.usefixtures("stub_template_reflection")
 
 
+@pytest.mark.parametrize("bookended", [False, True])
+async def test_repeat_uses_standalone_prose_and_omits_alternate_examples(
+    bookended: bool,
+) -> None:
+    doc = Document()
+    doc.add_heading("Employment history", level=1)
+
+    def add_example() -> None:
+        doc.add_paragraph("XXXX\tName of organization")
+        doc.add_paragraph().add_run("Explain the organization's business").italic = True
+        doc.add_paragraph("XXXX\tPosition held")
+        doc.add_paragraph().add_run("Describe duties and results").italic = True
+
+    add_example()
+    doc.add_paragraph("XXX\tOrganization and role")
+    doc.add_paragraph().add_run("Another way to present the duties").italic = True
+    if bookended:
+        add_example()
+    doc.add_heading("Comments", level=1)
+    doc.add_paragraph("Add the interview notes.")
+    stream = BytesIO()
+    doc.save(stream)
+    source = stream.getvalue()
+
+    class Model:
+        async def execute(self, request: ModelRequest) -> ModelResponse:
+            payload = json.loads(request.input_text)
+            if isinstance(payload, list):
+                assert all(
+                    slot["text"] != "Another way to present the duties"
+                    for slot in payload
+                )
+                return ModelResponse(output_json='{"omissions":[]}')
+            slots = payload["slots"]
+            ids = {s["marker"]: s["id"] for s in slots}
+            labels = {
+                "Name of organization": "Employer",
+                "Explain the organization's business": "Business",
+                "Position held": "Title",
+                "Describe duties and results": "Details",
+            }
+            fields = {
+                ids[marker]: {
+                    "label": label,
+                    "description": label,
+                    "remove_if_missing": label in {"Business", "Details"},
+                }
+                for marker, label in labels.items()
+            }
+            first, second = [s["id"] for s in slots if s["marker"] == "XXXX"]
+            fields[first] = {"label": "Period", "description": "Job period"}
+            last = ids["Describe duties and results"]
+            if bookended:
+                assert payload["whole_repeats"] == [[first, last]]
+                assert "XXX" not in ids
+            else:
+                assert "whole_repeats" not in payload
+            return ModelResponse(
+                output_json=json.dumps(
+                    {
+                        "fields": fields,
+                        "groups": [
+                            {
+                                "label": "Jobs",
+                                "first_slot": first,
+                                "last_slot": last,
+                                "alternate_examples": (
+                                    []
+                                    if bookended
+                                    else [
+                                        [
+                                            ids["XXX"],
+                                            ids["Another way to present the duties"],
+                                        ]
+                                    ]
+                                ),
+                            }
+                        ],
+                        "unused_slots": [second],
+                    }
+                )
+            )
+
+    mapping = (await analyze_template(source, executor=Model())).mapping
+    validate_approved_mapping(source, mapping)
+    assert unmapped_placeholder_message(source, mapping) is None
+    (example,) = mapping.omitted_examples
+    unsafe = mapping.model_copy(
+        update={
+            "omitted_examples": (example.model_copy(update={"end": example.end + 1}),),
+        }
+    )
+    with pytest.raises(MappingValidationError, match="omitted example"):
+        validate_approved_mapping(source, unsafe)
+
+    def item(
+        title: str, employer: str, period: str, *, details: str | None = None
+    ) -> ResultItem:
+        fields = {
+            "title": title,
+            "employer": employer,
+            "period": period,
+            **({"details": details} if details else {}),
+        }
+        return ResultItem(
+            fields={
+                field: SupportedValue(
+                    value=value,
+                    evidence=(TextEvidence(kind="text", page=1, quote=value),),
+                )
+                for field, value in fields.items()
+            },
+            groups={},
+        )
+
+    result = render_report(
+        source,
+        mapping,
+        PositionValues(job_title="Engineer", hiring_company="Example"),
+        ExtractionResult(
+            is_cv=True,
+            root=ResultItem(
+                fields={},
+                groups={
+                    "jobs": (
+                        item(
+                            "First role",
+                            "Example Works",
+                            "2022–2024",
+                            details="Led the migration.",
+                        ),
+                        item("Second role", "Example Labs", "2020–2022"),
+                    )
+                },
+            ),
+        ),
+    )
+    paragraphs = [
+        p.text.strip() for p in Document(BytesIO(result.docx_bytes)).paragraphs
+    ]
+    assert paragraphs == [
+        "Employment history",
+        "2022–2024\tExample Works",
+        "First role",
+        "Led the migration.",
+        "2020–2022\tExample Labs",
+        "Second role",
+        "Comments",
+        "Add the interview notes.",
+    ]
+
+
 async def test_cover_selects_the_name_and_replaces_only_the_position_placeholder() -> (
     None
 ):
@@ -336,6 +488,64 @@ def _case(layout: Layout) -> bytes:
     return generate_template(next(case for case in CASES if case.case_id == layout))
 
 
+@pytest.mark.parametrize("valid_attempt", [1, 2, 3, None])
+async def test_slot_retries_use_the_latest_validation_feedback(
+    valid_attempt: int | None,
+) -> None:
+    source = _case("basic")
+    proposals: list[ModelRequest] = []
+
+    class Model:
+        async def execute(self, request: ModelRequest) -> ModelResponse:
+            proposals.append(request)
+            attempt = len(proposals)
+            payload = json.loads(request.input_text)
+            assert payload["slots"] == json.loads(proposals[0].input_text)["slots"]
+            if attempt == 1:
+                assert "validation_feedback" not in payload
+            else:
+                feedback = payload["validation_feedback"]
+                assert feedback["rejected_attempt"] == attempt - 1
+                assert "private-value" not in request.input_text
+                if attempt == 2:
+                    assert feedback["code"] == "template_schema_extra"
+                    assert feedback["issues"][0]["path"] == [
+                        "fields",
+                        "0",
+                        "unexpected",
+                    ]
+                    assert feedback["issues"][0]["rule"] == "extra_forbidden"
+                else:
+                    assert feedback["code"] == "template_location_unknown"
+                    assert "999" in feedback["issues"][0]["message"]
+                    assert "extra_forbidden" not in request.input_text
+
+            fields = {
+                slot["id"]: {"label": slot["marker"], "description": "Report value"}
+                for slot in payload["slots"]
+            }
+            proposal: dict[str, object] = {"fields": fields}
+            if attempt != valid_attempt:
+                if attempt == 1:
+                    fields[0]["unexpected"] = "private-value"
+                elif attempt == 2:
+                    proposal["groups"] = [
+                        {"label": "Records", "first_slot": 999, "last_slot": 999}
+                    ]
+                else:
+                    del fields[0]["description"]
+            return ModelResponse(output_json=json.dumps(proposal))
+
+    if valid_attempt is None:
+        with pytest.raises(MappingValidationError) as failure:
+            await analyze_template(source, executor=Model())
+        assert failure.value.code == "template_schema_missing"
+    else:
+        review = await analyze_template(source, executor=Model())
+        validate_approved_mapping(source, review.mapping)
+    assert len(proposals) == (valid_attempt or 3)
+
+
 async def test_slot_ids_bind_split_runs_and_keep_comments_out_of_model() -> None:
     source = _case("basic")
     executor = Executor(
@@ -605,6 +815,14 @@ async def test_manager_can_choose_an_insertion_target_in_an_empty_cell() -> None
     assert right.text == "Alex Example"
     assert right.paragraphs[0].runs[0].italic
 
+    missing = render_report(
+        source,
+        selected.mapping,
+        PositionValues(job_title="Platform Lead", hiring_company="Example Hiring"),
+        ExtractionResult(is_cv=True, root=ResultItem(fields={}, groups={})),
+    )
+    assert not Document(BytesIO(missing.docx_bytes)).tables[0].rows
+
 
 async def test_nested_role_inside_single_table_row_uses_cell_paragraphs() -> None:
     doc = Document()
@@ -688,7 +906,7 @@ async def test_comments_protects_nested_table_until_the_next_section() -> None:
     )
     result = Document(BytesIO(rendered.docx_bytes))
     assert result.tables[0]._tbl.xml == doc.tables[0]._tbl.xml
-    assert result.paragraphs[3]._p.xml == doc.paragraphs[3]._p.xml
+    assert result.paragraphs[2]._p.xml == doc.paragraphs[3]._p.xml
     assert result.paragraphs[-2].text == "For internal review only."
     assert result.paragraphs[-1].text == "Assignment: Platform Lead"
 
@@ -1163,13 +1381,18 @@ async def test_mixed_template_reviews_standalone_candidate_and_blank_tab(
     assert output.candidate_name == ("Alex Example" if fields else None)
     reopened = Document(BytesIO(output.docx_bytes))
     assert reopened.paragraphs[0]._p.xml == doc.paragraphs[0]._p.xml
-    assert reopened.paragraphs[1].text == ("Alex Example" if fields else "")
+    if not fields:
+        assert [p.text for p in reopened.paragraphs] == [
+            "Candidate",
+            "Assignment: Platform Lead",
+            notice.text,
+        ]
+        return
+    assert reopened.paragraphs[1].text == "Alex Example"
     assert reopened.paragraphs[1].runs[0].bold
     assert reopened.paragraphs[2].text == "Assignment: Platform Lead"
     membership = reopened.paragraphs[3]
-    assert membership.text == (
-        "Membership\tExample Guild" if fields else "Membership\t"
-    )
+    assert membership.text == "Membership\tExample Guild"
     assert membership.runs[1].italic
     assert membership.paragraph_format.tab_stops[0].position == 1143000
     assert reopened.paragraphs[4]._p.xml == notice._p.xml
@@ -1458,6 +1681,84 @@ async def test_x_tab_column_is_not_covered_by_a_right_hand_alternative() -> None
     assert review.mapping.fields[0].target.start == 4
     with pytest.raises(MappingValidationError):
         validate_approved_mapping(saved.getvalue(), review.mapping)
+
+
+async def test_blank_education_examples_map_institution_and_credential_separately() -> (
+    None
+):
+    doc = Document()
+    doc.add_heading("Education", level=1)
+    doc.add_paragraph("XXXX\t")
+    doc.add_paragraph("XXXX\t")
+    saved = BytesIO()
+    doc.save(saved)
+    source = saved.getvalue()
+
+    class Model:
+        async def execute(self, request: ModelRequest) -> ModelResponse:
+            rows = json.loads(request.input_text)["paired_rows"]
+            assert {row["section"] for row in rows} == {"Education"}
+            return ModelResponse(
+                output_json=json.dumps(
+                    {
+                        "fields": {
+                            slot: {"label": label, "description": label}
+                            for row in rows
+                            for slot, label in (
+                                (row["left_slot"], "Dates"),
+                                (
+                                    row["right_slots"][0],
+                                    "Combined institution and qualification",
+                                ),
+                            )
+                        }
+                    }
+                )
+            )
+
+    mapping = (await analyze_template(source, executor=Model())).mapping
+    validate_approved_mapping(source, mapping)
+    assert unmapped_placeholder_message(source, mapping) is None
+    (group,) = mapping.groups
+    assert [field.id for field in group.fields] == ["institution", "qualification"]
+
+    def education(institution: str, qualification: str) -> ResultItem:
+        return ResultItem(
+            fields={
+                key: SupportedValue(
+                    value=value,
+                    evidence=(TextEvidence(kind="text", page=1, quote=value),),
+                )
+                for key, value in {
+                    "institution": institution,
+                    "qualification": qualification,
+                }.items()
+            },
+            groups={},
+        )
+
+    report = render_report(
+        source,
+        mapping,
+        PositionValues(job_title="Engineer", hiring_company="Example"),
+        ExtractionResult(
+            is_cv=True,
+            root=ResultItem(
+                fields={},
+                groups={
+                    group.id: (
+                        education("North College", "BSc Mathematics"),
+                        education("South University", "MSc Data Science"),
+                    ),
+                },
+            ),
+        ),
+    )
+    assert [p.text for p in Document(BytesIO(report.docx_bytes)).paragraphs] == [
+        "Education",
+        "North College\tBSc Mathematics",
+        "South University\tMSc Data Science",
+    ]
 
 
 async def test_paired_entry_columns_preserve_the_facts_of_each_record() -> None:

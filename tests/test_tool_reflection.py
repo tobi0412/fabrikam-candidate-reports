@@ -96,6 +96,23 @@ async def test_model_edits_exact_quote_after_receiving_rejection() -> None:
         assert not request.images
 
 
+async def test_drafting_note_is_marked_without_removing_its_label() -> None:
+    docx, review = source("Profile (add a brief summary)")
+    script = Script(
+        lambda _: call(
+            "add_fields",
+            fields=[
+                {"kind": "guidance", "excerpt": 0, "quote": " (add a brief summary)"}
+            ],
+        ),
+        lambda _: call("finish_review"),
+    )
+    result = await run_tool_reflection(docx, review, script)
+    (target,) = result.mapping.report_guidance
+    assert (target.start, target.end) == (7, 29)
+    validate_approved_mapping(docx, result.mapping)
+
+
 @pytest.mark.parametrize(
     ("line", "quote", "reason"),
     [

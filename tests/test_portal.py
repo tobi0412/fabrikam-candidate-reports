@@ -639,7 +639,9 @@ async def test_transport_and_size_limits(app: PortalTest) -> None:
             files=files,
             headers=key("reusable"),
         )
-        assert wrong.status_code == 422 and wrong.json()["code"] == "invalid_request"
+        assert (
+            wrong.status_code == 422 and wrong.json()["code"] == "upload_parts_invalid"
+        )
 
     truncated = await client.post(
         batch_path,
@@ -650,7 +652,7 @@ async def test_transport_and_size_limits(app: PortalTest) -> None:
         },
     )
     assert (
-        truncated.status_code == 400 and truncated.json()["code"] == "malformed_request"
+        truncated.status_code == 400 and truncated.json()["code"] == "upload_incomplete"
     )
     assert (
         await client.post(
@@ -661,7 +663,7 @@ async def test_transport_and_size_limits(app: PortalTest) -> None:
                 **key("x"),
             },
         )
-    ).json()["code"] == "malformed_request"
+    ).json()["code"] == "request_json_invalid"
     assert (await client.post("/positions", content=b"plain")).status_code == 415
     assert (await client.get("/positions?x=1")).status_code == 422
     assert (
@@ -1010,6 +1012,41 @@ async def test_retry_requires_recoverable_failure_and_source(
     assert rejected.status_code == 409
     assert rejected.json()["code"] == "template_analysis_not_retryable"
     assert (await client.get(path)).json() == detail
+
+
+async def test_saved_template_review_omits_warnings(app: PortalTest) -> None:
+    client = app.client
+    await sign_in(client, "manager")
+    proposal_id = await upload_template(
+        client, "legacy-warnings", template_bytes("v2-ambiguous")
+    )
+    await app.work()
+    warnings = [
+        {
+            "code": "no_removable_block",
+            "message": "A missing value will leave the surrounding line in place.",
+            "severity": "warning",
+            "field_id": field_id,
+            "group_id": None,
+            "location": None,
+            "choices": [],
+        }
+        for field_id in ("candidate_name", "location")
+    ]
+    async with connect(app.url) as connection:
+        await connection.execute(
+            """
+            UPDATE template_proposals
+            SET review = jsonb_set(review, '{issues}', %s || (review -> 'issues'))
+            WHERE id = %s
+            """,
+            (Jsonb(warnings), proposal_id),
+        )
+
+    detail = (await client.get(f"/templates/{proposal_id}")).json()
+    assert [issue["code"] for issue in detail["issues"]] == ["ambiguous_target"]
+    assert len(detail["issues"][0]["choices"]) == 2
+    assert (await client.get("/templates")).json()["proposals"] == [detail]
 
 
 async def test_saved_template_choices_and_revision_checked_preview(
@@ -1823,3 +1860,32 @@ async def test_entra_route_authorization(
             )
         ).status_code == 403
         assert (await client.delete("/session")).status_code == 403
+
+
+async def test_manager_sees_specific_mapping_failure_and_can_retry(
+    app: PortalTest,
+) -> None:
+    from fabrikam.contracts.failures import TemplateFailure
+    from fabrikam.contracts.word import MappingValidationError
+
+    await sign_in(app.client, "manager")
+    proposal_id = await upload_template(app.client, "error-code", template_bytes())
+    app.provider.outcomes.append(
+        MappingValidationError(
+            "private model output", code=TemplateFailure.SCHEMA_EXTRA
+        )
+    )
+    await app.work()
+    path = f"/templates/{proposal_id}"
+    response = await app.client.get(path)
+    assert response.json()["error_code"] == "template_schema_extra"
+    assert "private model output" not in response.text
+    assert response.json()["can_retry_analysis"]
+    assert (
+        await app.client.post(
+            path + "/retry-analysis",
+            json={"expected_revision": response.json()["revision"]},
+        )
+    ).status_code == 202
+    await app.work()
+    assert (await app.client.get(path)).json()["review_state"] == "reviewable"
