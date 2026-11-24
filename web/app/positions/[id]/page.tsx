@@ -28,6 +28,7 @@ import {
   type Position,
 } from "../../../lib/contract";
 import { PageSkeleton } from "../../../lib/page-skeleton";
+import { useToast } from "../../../lib/toast";
 import {
   ConfirmAction,
   DateLabel,
@@ -76,11 +77,11 @@ function BatchUpload({
 }) {
   const [files, setFiles] = useState<PdfDraft[]>([]);
   const [error, setError] = useState("");
-  const [result, setResult] = useState("");
   const sequence = useRef(0);
   const dragDepth = useRef(0);
   const [dragging, setDragging] = useState(false);
   const submission = useSubmit();
+  const showToast = useToast();
 
   function dragOver(event: DragEvent<HTMLDivElement>) {
     if (!event.dataTransfer.types.includes("Files")) return;
@@ -118,7 +119,6 @@ function BatchUpload({
     for (const { file } of queued) data.append("files", file);
     void submission.run(async () => {
       setError("");
-      setResult("");
       try {
         const saved = await mutate(
           `/positions/${position.position_id}/candidates`,
@@ -131,10 +131,18 @@ function BatchUpload({
         );
         submission.reset("batch");
         applyIssues(saved.issues);
-        setResult(
-          saved.accepted.length === 1
-            ? "1 CV uploaded."
-            : `${saved.accepted.length} CVs uploaded.`
+        const count = saved.accepted.length;
+        const uploaded =
+          count === 1 ? "1 CV uploaded." : `${count} CVs uploaded.`;
+        showToast(
+          saved.issues.length
+            ? `${uploaded} Review the rejected PDFs.`
+            : uploaded,
+          {
+            label: "View shortlist",
+            href: `/positions/${encodeURIComponent(position.position_id)}#shortlist-title`,
+            onClick: showShortlist,
+          }
         );
         await refresh();
       } catch (failure) {
@@ -276,7 +284,7 @@ function BatchUpload({
         </div>
         <ErrorMessage>{error}</ErrorMessage>
         <div role="status" className="upload-status">
-          {submission.busy ? (
+          {submission.busy && (
             <div className="upload-progress">
               <progress aria-label="Uploading CVs" />
               <span>
@@ -284,18 +292,6 @@ function BatchUpload({
                 {queued.length === 1 ? "PDF" : "PDFs"}…
               </span>
             </div>
-          ) : (
-            result && (
-              <p className="notice success">
-                {result}{" "}
-                <a href="#shortlist-title" onClick={showShortlist}>
-                  View shortlist
-                </a>
-                .{" "}
-                {files.some((item) => item.issue) &&
-                  "Review the rejected PDFs above."}
-              </p>
-            )
           )}
         </div>
       </form>
@@ -318,9 +314,9 @@ function CandidateCard({
 }) {
   const { latest_attempt: attempt, available_artifact: artifact } = entry;
   const [replacement, setReplacement] = useState<File>();
-  const [result, setResult] = useState("");
   const [error, setError] = useState("");
   const submission = useSubmit();
+  const showToast = useToast();
   const path = `/candidates/${entry.candidate_id}`;
   const controls = useRef<HTMLDetailsElement>(null);
   const changedCv = attempt.cv_revision_id !== entry.latest_cv_revision_id;
@@ -337,7 +333,6 @@ function CandidateCard({
   function action(run: () => Promise<void>) {
     void submission.run(async () => {
       setError("");
-      setResult("");
       try {
         await run();
       } catch (failure) {
@@ -428,7 +423,7 @@ function CandidateCard({
                 submission.reset("revision");
                 form.reset();
                 setReplacement(undefined);
-                setResult(
+                showToast(
                   "Replacement CV saved. Select Generate again to use it."
                 );
                 await refresh();
@@ -466,7 +461,7 @@ function CandidateCard({
                       key: submission.key("generation"),
                     });
                     submission.reset("generation");
-                    setResult("Report generation queued.");
+                    showToast("Report generation queued.");
                     await refresh();
                   })
                 }
@@ -495,11 +490,7 @@ function CandidateCard({
           )}
           <ErrorMessage>{error}</ErrorMessage>
           <div role="status">
-            {submission.busy ? (
-              <span>Saving changes…</span>
-            ) : (
-              result && <p className="notice success">{result}</p>
-            )}
+            {submission.busy && <span>Saving changes…</span>}
           </div>
         </div>
       </details>

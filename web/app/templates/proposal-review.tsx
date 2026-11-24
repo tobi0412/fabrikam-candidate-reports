@@ -20,6 +20,7 @@ import {
   type ReviewGroup,
   type TemplateCorrection,
 } from "../../lib/contract";
+import { useToast, type ToastAction } from "../../lib/toast";
 import {
   ConfirmAction,
   DateLabel,
@@ -208,8 +209,8 @@ export function ProposalReview({
   proposalDeleted: (id: string) => void;
 }) {
   const transaction = useSubmit();
+  const showToast = useToast();
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
   const [progress, setProgress] = useState("");
   const [needsReload, setNeedsReload] = useState(false);
   const [viewLocation, setViewLocation] = useState<DocumentLocation>();
@@ -325,16 +326,16 @@ export function ProposalReview({
   function act(
     pendingLabel: string,
     success: string,
-    operation: () => Promise<unknown>
+    operation: () => Promise<void>,
+    action?: ToastAction
   ) {
     void transaction.run(async () => {
       heading.current?.focus();
       setError("");
-      setNotice("");
       setProgress(pendingLabel);
       try {
-        const result = await operation();
-        setNotice(typeof result === "string" ? result : success);
+        await operation();
+        if (success) showToast(success, action);
       } catch (failure) {
         const actionError =
           failure instanceof PortalError && reviewErrors.get(failure.code);
@@ -582,25 +583,12 @@ export function ProposalReview({
             setFieldEdit(undefined);
             updateProposal(updated);
             setError("");
-            setNotice(confirmation);
+            showToast(confirmation);
             requestAnimationFrame(() => heading.current?.focus());
           }}
         />
       )}
-      <div role="status">
-        {progress ? (
-          <p className="muted">{progress}</p>
-        ) : (
-          notice && (
-            <p className="notice info">
-              {notice}{" "}
-              {review.review_state === "confirmed" && (
-                <a href="#version-history">View version history</a>
-              )}
-            </p>
-          )
-        )}
-      </div>
+      <div role="status">{progress && <p className="muted">{progress}</p>}</div>
       {review.next_attempt_at && (
         <p className="muted">
           Next attempt <DateLabel value={review.next_attempt_at} withTime />
@@ -876,6 +864,10 @@ export function ProposalReview({
                         body: { expected_revision: review.revision },
                       });
                       await reload();
+                    },
+                    {
+                      label: "View version history",
+                      href: "/templates#version-history",
                     }
                   )
                 }
@@ -897,7 +889,7 @@ export function ProposalReview({
               }}
               afterConfirm={() => {
                 heading.current?.focus();
-                setNotice("Proposal canceled.");
+                showToast("Proposal canceled.");
               }}
             />
           )}

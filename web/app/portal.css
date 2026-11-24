@@ -811,20 +811,77 @@ progress {
   background: var(--warning-bg);
   border-color: #ecd8aa;
 }
-.notice.success {
-  color: var(--success);
-  background: var(--success-bg);
-  border-color: #caded0;
-}
 .candidate-error.notice,
 .issues .notice {
   border: 0;
   border-radius: 0;
 }
-.notice.info {
-  color: var(--processing);
-  background: var(--processing-bg);
-  border-color: #d4dcf2;
+.toast-stack {
+  position: fixed;
+  z-index: 5;
+  inset-inline: max(1rem, env(safe-area-inset-left))
+    max(1rem, env(safe-area-inset-right));
+  inset-block-end: max(1rem, env(safe-area-inset-bottom));
+  max-inline-size: 24rem;
+  margin-block-start: 0;
+  margin-inline-start: auto;
+  display: grid;
+  gap: 0.5rem;
+  pointer-events: none;
+}
+.toast {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 0.65rem;
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  border-inline-start: 3px solid var(--success);
+  border-radius: 8px;
+  background: var(--paper);
+  box-shadow: 0 6px 22px #12323324;
+  font-size: 0.875rem;
+  pointer-events: auto;
+}
+.toast p {
+  padding-block-start: 0.1rem;
+}
+.toast a {
+  display: inline-block;
+  margin-block-start: 0.25rem;
+  font-weight: 650;
+}
+.toast-mark {
+  display: grid;
+  inline-size: 1.5rem;
+  block-size: 1.5rem;
+  place-items: center;
+  border-radius: 4px;
+  color: var(--success);
+  background: var(--success-bg);
+  font-weight: 700;
+}
+.toast-dismiss {
+  min-inline-size: 2rem;
+  min-block-size: 2rem;
+  margin: -0.25rem -0.25rem -0.25rem 0;
+  padding: 0;
+  border-color: transparent;
+  color: var(--muted);
+  font-size: 1.25rem;
+  font-weight: 400;
+  line-height: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .toast {
+    animation: toast-in 150ms ease-out;
+  }
+}
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(0.35rem);
+  }
 }
 
 .template-workspace {
@@ -1265,7 +1322,6 @@ details > summary:hover {
   font-size: 0.75rem;
 }
 .upload-footer,
-.created-position,
 .active-template {
   display: flex;
   align-items: center;
@@ -1273,10 +1329,6 @@ details > summary:hover {
   flex-wrap: wrap;
   gap: 0.65rem 1rem;
 }
-.created-position svg {
-  margin-inline-end: 0.35rem;
-}
-.created-position a,
 .active-template a {
   font-weight: 650;
 }

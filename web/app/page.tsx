@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { message, mutate, read } from "../lib/api";
 import { positionList, positionSummary } from "../lib/contract";
 import { PageSkeleton } from "../lib/page-skeleton";
+import { useToast } from "../lib/toast";
 import { DateLabel, ErrorMessage, Icon, Workflow } from "../lib/ui";
 import { useSubmit } from "../lib/use-submit";
 
@@ -27,13 +28,12 @@ export default function Positions() {
   const [search, setSearch] = useState(
     () => new URLSearchParams(window.location.search).get("q") ?? ""
   );
-  const [created, setCreated] =
-    useState<ReturnType<typeof positionSummary.parse>>();
   const [invalid, setInvalid] = useState<string[]>([]);
   const createButton = useRef<HTMLButtonElement>(null);
   const firstField = useRef<HTMLInputElement>(null);
   const returnFocus = useRef(false);
   const submission = useSubmit();
+  const showToast = useToast();
 
   useEffect(() => {
     const controller = new AbortController();
@@ -104,7 +104,10 @@ export default function Positions() {
           ),
         ]);
         changeSearch("");
-        setCreated(saved);
+        showToast(`${saved.job_title} created.`, {
+          label: "Open shortlist",
+          href: `/positions/${saved.position_id}`,
+        });
         closeForm();
       } catch (failure) {
         setSaveError(message(failure));
@@ -140,10 +143,7 @@ export default function Positions() {
           aria-controls={creating ? "position-create" : undefined}
           onClick={() => {
             if (creating) closeForm();
-            else {
-              setCreated(undefined);
-              setCreating(true);
-            }
+            else setCreating(true);
           }}
           disabled={!list || submission.busy}
         >
@@ -167,14 +167,6 @@ export default function Positions() {
           },
         ]}
       />
-      {created && (
-        <div className="notice success created-position">
-          <p role="status">
-            <Icon name="check" /> <strong>{created.job_title}</strong> created.
-          </p>
-          <Link href={`/positions/${created.position_id}`}>Open shortlist</Link>
-        </div>
-      )}
       {creating && (
         <section
           id="position-create"

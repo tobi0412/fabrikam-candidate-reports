@@ -11,6 +11,7 @@ import {
   type TemplateList,
 } from "../../lib/contract";
 import { PageSkeleton } from "../../lib/page-skeleton";
+import { useToast } from "../../lib/toast";
 import {
   DateLabel,
   ErrorMessage,
@@ -27,9 +28,9 @@ function Templates() {
   const [library, setLibrary] = useState<TemplateList>();
   const [file, setFile] = useState<File>();
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
   const sequence = useRef(0);
   const transaction = useSubmit();
+  const showToast = useToast();
 
   async function refresh(signal?: AbortSignal) {
     const request = ++sequence.current;
@@ -74,7 +75,7 @@ function Templates() {
         }
     );
     document.getElementById("proposals-title")?.focus();
-    setNotice("Proposal deleted.");
+    showToast("Proposal deleted.");
     void refresh();
   }
 
@@ -98,7 +99,6 @@ function Templates() {
     const form = event.currentTarget;
     void transaction.run(async () => {
       setError("");
-      setNotice("");
       try {
         await mutate("/templates", proposal, {
           method: "POST",
@@ -108,7 +108,7 @@ function Templates() {
         transaction.reset("template");
         form.reset();
         setFile(undefined);
-        setNotice("Template analysis queued.");
+        showToast("Template analysis queued.");
         await refresh();
       } catch (failure) {
         setError(message(failure));
@@ -167,11 +167,7 @@ function Templates() {
       )}
       <ErrorMessage>{error}</ErrorMessage>
       <div className="template-updates" role="status">
-        {transaction.busy ? (
-          <p className="muted">Saving template changes…</p>
-        ) : (
-          notice && <p className="notice success">{notice}</p>
-        )}
+        {transaction.busy && <p className="muted">Saving template changes…</p>}
       </div>
       {!library && (
         <button onClick={() => void refresh()}>Reload Templates</button>
@@ -272,7 +268,6 @@ function Templates() {
                         onClick={() =>
                           void transaction.run(async () => {
                             setError("");
-                            setNotice("");
                             try {
                               await mutate(
                                 `/templates/${item.template_version_id}/draft`,
@@ -283,7 +278,7 @@ function Templates() {
                               document
                                 .getElementById("proposals-title")
                                 ?.focus();
-                              setNotice(
+                              showToast(
                                 "Draft created from the saved Word template."
                               );
                             } catch (failure) {
@@ -301,7 +296,6 @@ function Templates() {
                           onClick={() =>
                             void transaction.run(async () => {
                               setError("");
-                              setNotice("");
                               versionHeading.current?.focus();
                               try {
                                 await mutate(
@@ -310,7 +304,7 @@ function Templates() {
                                   { method: "POST" }
                                 );
                                 await refresh();
-                                setNotice(
+                                showToast(
                                   rollback
                                     ? "Earlier template restored."
                                     : "Template activated."

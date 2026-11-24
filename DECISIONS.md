@@ -691,3 +691,11 @@ Choosing a field updates the displayed name immediately and saves and validates 
 Offer Keep original text when the location contains template wording. Display the preserved words in place with a subtle dotted underline. Selecting those words reopens the picker with Keep original text checked. Generated reports preserve the original wording. The picker omits Leave blank.
 
 - Selecting a Word mapping row reveals its saved location in the preview. Editing keeps that location fixed. New fields and mapping issues retain their location controls.
+
+### Portal action confirmations
+
+Show action confirmations in a shared, lower-right toast stack in the signed-in
+portal. Dismiss confirmations after five seconds, or eight seconds when they
+include a shortcut. Restart the timer when the toast loses both pointer hover
+and keyboard focus. Keep validation errors, rejected file details, and job
+progress visible where the user can address or follow them.

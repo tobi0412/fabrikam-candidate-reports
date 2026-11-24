@@ -202,7 +202,19 @@ test("a Consultant can retry a mixed batch across activation and replace a rejec
   await expect(attention).toHaveAttribute("aria-pressed", "true");
   await expect(cvCard).toHaveCount(0);
   await expect(letterCard).toBeVisible();
-  await progress.getByRole("button", { name: "All candidates 2" }).click();
+  const notifications = page.getByRole("region", { name: "Notifications" });
+  await expect(
+    notifications.getByText("2 CVs uploaded. Review the rejected PDFs.")
+  ).toBeVisible();
+  const viewShortlist = notifications.getByRole("link", {
+    name: "View shortlist",
+  });
+  await viewShortlist.click();
+  await expect(page).toHaveURL(/#shortlist-title$/);
+  await expect(
+    progress.getByRole("button", { name: "All candidates 2" })
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(viewShortlist).toHaveCount(0);
   expect(batchKeys[1]).toBe(batchKeys[0]);
   await expect(page.getByText("This PDF could not be read.")).toBeVisible();
   await expect(page.getByText("Exceeds 10 pages.")).toBeVisible();
@@ -218,6 +230,12 @@ test("a Consultant can retry a mixed batch across activation and replace a rejec
   await page.getByLabel("Replace broken.pdf").setInputFiles(file("fixed.pdf"));
   await submit.click();
   await expect(candidateCard(page, "fixed.pdf")).toBeVisible();
+  await expect(notifications.getByText("1 CV uploaded.")).toBeVisible();
+  await notifications
+    .getByRole("button", { name: "Dismiss notification" })
+    .click();
+  await expect(notifications.getByText("1 CV uploaded.")).toHaveCount(0);
+  await expect(page.getByText("Exceeds 10 pages.")).toBeVisible();
   expect(batchKeys[2]).not.toBe(batchKeys[1]);
   await expect(
     page.getByRole("button", { name: "Remove fixed.pdf" })
@@ -633,15 +651,31 @@ test("a Consultant creates and searches Positions with keyboard focus and inline
 
   await title.fill("  Design Lead ");
   await page.getByLabel("Hiring company").fill(" Contoso  ");
+  await page.clock.install();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("link", { name: "Design Lead" })).toBeVisible();
-  await expect(
-    page.getByRole("link", { name: "Open shortlist" })
-  ).toHaveAttribute("href", "/positions/new");
+  const notifications = page.getByRole("region", { name: "Notifications" });
+  const toast = notifications.getByText("Design Lead created.");
+  const openShortlist = notifications.getByRole("link", {
+    name: "Open shortlist",
+  });
+  await expect(notifications).toHaveCSS("position", "fixed");
+  await expect(toast).toBeVisible();
+  await expect(openShortlist).toHaveAttribute("href", "/positions/new");
   await expect(createButton).toBeFocused();
+  await toast.hover();
+  await page.clock.fastForward(9_000);
+  await expect(toast).toBeVisible();
+  await openShortlist.focus();
+  await page.mouse.move(0, 0);
+  await page.clock.fastForward(9_000);
+  await expect(toast).toBeVisible();
   await page
     .getByRole("searchbox", { name: "Search Positions" })
     .fill("contoso");
+  await page.clock.fastForward(9_000);
+  await expect(toast).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Design Lead" })).toBeVisible();
   await expect(page).toHaveURL(/q=contoso(?:#main-content)?$/);
   await expect(page.getByRole("link", { name: "Platform Lead" })).toHaveCount(
     0
@@ -1154,12 +1188,16 @@ test("a Manager recovers the same proposal, corrects its nested fields, and prev
     page.locator("html").evaluate((html) => html.scrollWidth)
   ).resolves.toBe(375);
   const save = card.getByRole("button", { name: "Save and check" });
+  await page.clock.install();
   await save.focus();
   await page.keyboard.press("Enter");
   await expect(title).toBeFocused();
-  await expect(
-    card.getByText("Mapping correction saved and checked.")
-  ).toBeVisible();
+  const savedToast = page
+    .getByRole("region", { name: "Notifications" })
+    .getByText("Mapping correction saved and checked.");
+  await expect(savedToast).toBeVisible();
+  await page.clock.fastForward(5_001);
+  await expect(savedToast).toHaveCount(0);
   await expect(preview).toBeEnabled();
   expect(writes).toEqual(["mapping"]);
 

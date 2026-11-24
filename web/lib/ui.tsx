@@ -18,6 +18,7 @@ import {
 import { message, mutate, PortalError, read, remove } from "./api";
 import { session, type JobState, type Session } from "./contract";
 import { PageSkeleton, workspacePage } from "./page-skeleton";
+import { ToastProvider } from "./toast";
 import { useSubmit } from "./use-submit";
 
 export const jobLabel: Record<JobState, string> = {
@@ -559,7 +560,7 @@ export function PortalShell({
         <ErrorMessage>{error}</ErrorMessage>
         {account ? (
           <AccountContext.Provider value={account}>
-            {children}
+            <ToastProvider>{children}</ToastProvider>
           </AccountContext.Provider>
         ) : (
           <PageSkeleton page={page} />

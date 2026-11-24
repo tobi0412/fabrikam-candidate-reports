@@ -17,6 +17,7 @@ test("a Manager adds, edits and removes fields against saved Word", async ({
   const card = page.getByRole("article").filter({
     has: page.getByRole("heading", { name: "Synthetic field editor.docx" }),
   });
+  const notifications = page.getByRole("region", { name: "Notifications" });
   const dialog = page.getByRole("dialog");
   const section = dialog.getByLabel("Belongs to section");
   const location = dialog.getByLabel("Word location");
@@ -279,7 +280,7 @@ test("a Manager adds, edits and removes fields against saved Word", async ({
   await dialog
     .getByRole("button", { name: "Remove field", exact: true })
     .click();
-  await expect(card.getByText("Hiring diary removed.")).toBeVisible();
+  await expect(notifications.getByText("Hiring diary removed.")).toBeVisible();
   await page.reload();
   await expect(
     card.getByRole("button", { name: "Edit field Hiring diary" })
@@ -301,7 +302,7 @@ test("a Manager adds, edits and removes fields against saved Word", async ({
   ).toHaveCount(0);
   await history.getByRole("button", { name: "Create draft" }).click();
   await expect(
-    page.getByText("Draft created from the saved Word template.")
+    notifications.getByText("Draft created from the saved Word template.")
   ).toBeVisible();
   await expect(history.getByText("Active", { exact: true })).toBeVisible();
   await expect(
