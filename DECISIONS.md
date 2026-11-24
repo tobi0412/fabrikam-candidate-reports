@@ -638,6 +638,26 @@ or achievements as a fillable CV field in the owning role. When that prompt
 occupies an entire plain paragraph, offer removal of the line when its value is
 missing. Keep the existing approval and structural checks for that placement.
 
+Recognize standalone italic prose following a tab-separated example row before
+selecting repeat boundaries. Give the analyzer the Word locations of these lines
+and their relationship to the example row. Use the normal field or guidance
+classification. A repeat may identify adjacent alternate examples to omit
+when rendering. Validate that those ranges are in the same contiguous example
+sequence, use safe paragraph structure, and do not overlap the retained
+prototype, protected wording, or fields. Record the ranges in the mapping
+against the original Word bytes. When the same multi-row example with the same
+prose occurs at both ends of a contiguous sequence, use the first complete
+example as the prototype and omit the rest of that sequence in generated copies.
+When a saved mapping missed a recognized prose slot, drafting a new version
+triggers fresh analysis of its existing Word source.
+
+A trailing Word tab remains part of the layout when detecting headings. Identical
+unlabeled placeholder rows under an education or training heading are examples of
+one repeated record, with separate fields for the institution or provider and the
+qualification or course. Explicit column headings take precedence. An earlier
+mapping that treated those rows as independent fields triggers fresh analysis on
+**Create draft**.
+
 Worker failures carry allowlisted public codes from the failing operation to the
 saved job, API response and portal. A failed corrected mapping records the final
 validation reason on the job. The worker logs each rejected proposal by code

@@ -281,7 +281,7 @@ def _is_heading(paragraph: Paragraph) -> bool:
     return (
         paragraph.element.getparent().tag == W + "body"
         and 0 < len(value) <= 80
-        and not any(char in value for char in ":.\t\n[]{}")
+        and not any(char in paragraph.visible for char in ":.\t\n[]{}")
     )
 
 

@@ -24,6 +24,7 @@ class SlotGroup(ContractModel):
     last_slot: int
     groups: tuple["SlotGroup", ...] = ()
     repeats: bool = True
+    alternate_examples: tuple[tuple[int, int], ...] = ()
 
 
 class SlotProposal(ContractModel):
@@ -31,6 +32,7 @@ class SlotProposal(ContractModel):
     groups: tuple[SlotGroup, ...] = ()
     candidate_name_slot: int | None = None
     fixed_samples: tuple[int, ...] = ()
+    unused_slots: tuple[int, ...] = ()
 
 
 class RepeatChoice(ContractModel):
