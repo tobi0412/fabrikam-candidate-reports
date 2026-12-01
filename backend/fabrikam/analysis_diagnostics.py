@@ -19,6 +19,7 @@ type Stage = Literal[
     "word_summary",
     "word_targets",
     "azure",
+    "openai",
     "slot_validation",
 ]
 
@@ -30,6 +31,7 @@ _STAGES = frozenset(
         "word_summary",
         "word_targets",
         "azure",
+        "openai",
         "slot_validation",
     )
 )

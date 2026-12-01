@@ -1774,6 +1774,26 @@ def test_provider_configuration_and_stub_injection(
     assert capsys.readouterr() == ("", "")
 
 
+def test_worker_selects_openai_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fabrikam import model
+    from fabrikam.worker.__main__ import load_provider
+
+    provider = Provider()
+
+    def configured(*, model: str, api_key: str) -> Provider:
+        assert model == "synthetic-model"
+        assert api_key == "synthetic-openai-credential"
+        return provider
+
+    monkeypatch.setenv("FABRIKAM_MODEL_PROVIDER", "openai")
+    monkeypatch.setenv("OPENAI_MODEL", "synthetic-model")
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-openai-credential")
+    monkeypatch.setenv("AZURE_OPENAI_API_KEY", "synthetic-azure-credential")
+    monkeypatch.setattr(model, "OpenAIProvider", configured)
+
+    assert load_provider() is provider
+
+
 async def test_lock_connection_loss_during_provider_call(app: PortalTest) -> None:
     from psycopg import OperationalError
 

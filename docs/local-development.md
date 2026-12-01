@@ -2,7 +2,7 @@
 
 Run these commands from the repository root.
 
-Install Node.js, uv, and PostgreSQL. If you need an `.env` file, copy `.env.example`. Set the database password in `DATABASE_URL`. Use the provisioned Azure OpenAI settings for actual model calls.
+Install Node.js, uv, and PostgreSQL. If you need an `.env` file, copy `.env.example`. Set the database password in `DATABASE_URL` and configure a [model provider](#model-provider).
 
 Start PostgreSQL. For Homebrew PostgreSQL 17, run `brew services start postgresql@17`.
 
@@ -35,4 +35,19 @@ npm --prefix web run dev
 
 Open http://localhost:3000 to sign in. If you use a different browser origin, set `PORTAL_ORIGIN` on the API to its exact scheme, host, and port. Next.js connects to `http://127.0.0.1:8000` by default. Set `API_UPSTREAM` on the Next.js process to change that address.
 
-Set `FABRIKAM_MODEL_PROVIDER` to a server-side `module:factory` for a stub model. The worker calls the factory without arguments and uses the integrated Word and extraction engines. Generate the API specification with `uv run python -m fabrikam.api.openapi`.
+Generate the API specification with `uv run python -m fabrikam.api.openapi`.
+
+## Model provider
+
+Set the provider and its credentials in `.env` for either Docker Compose or native development.
+
+| Provider     | `FABRIKAM_MODEL_PROVIDER` | Settings                                                                       |
+| ------------ | ------------------------- | ------------------------------------------------------------------------------ |
+| Azure OpenAI | `azure` or unset          | `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`, and `AZURE_OPENAI_API_KEY` |
+| OpenAI       | `openai`                  | `OPENAI_MODEL` and `OPENAI_API_KEY`                                            |
+
+For OpenAI, use a model ID that supports Chat Completions, image input, JSON mode, and function calling. For Azure OpenAI, use your deployment name and Azure resource key. [OpenAI model catalog](https://developers.openai.com/api/docs/models) · [Azure and OpenAI configuration](https://learn.microsoft.com/en-us/azure/developer/ai/how-to/switching-endpoints)
+
+Set `FABRIKAM_MODEL_PROVIDER` to a server-side `module:factory` to inject a stub or another provider in a native worker. The worker calls the factory without arguments.
+
+Select Azure OpenAI to reproduce the recorded live evaluations. [Evaluation commands](../evals/README.md)

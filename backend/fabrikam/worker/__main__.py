@@ -3,6 +3,7 @@ from importlib import import_module
 from os import environ
 from sys import stderr
 
+from fabrikam import model
 from fabrikam.contracts.model import ModelProvider
 from fabrikam.database import database_url
 from fabrikam.engines import default_pdf, default_word
@@ -12,16 +13,22 @@ from fabrikam.worker.queue import Queue, worker_lease
 
 def load_provider() -> ModelProvider:
     location = environ.get("FABRIKAM_MODEL_PROVIDER")
-    if location is None:
-        azure_provider = import_module("fabrikam.model").AzureOpenAIProvider
-        return azure_provider(
+    if location is None or location == "azure":
+        return model.AzureOpenAIProvider(
             endpoint=environ["AZURE_OPENAI_ENDPOINT"],
             deployment=environ["AZURE_OPENAI_DEPLOYMENT"],
             api_key=environ["AZURE_OPENAI_API_KEY"],
         )
+    if location == "openai":
+        return model.OpenAIProvider(
+            model=environ["OPENAI_MODEL"],
+            api_key=environ["OPENAI_API_KEY"],
+        )
     module, separator, name = location.partition(":")
     if not separator or not module or not name:
-        raise ValueError("FABRIKAM_MODEL_PROVIDER must be module:factory")
+        raise ValueError(
+            "FABRIKAM_MODEL_PROVIDER must be azure, openai, or module:factory"
+        )
     return getattr(import_module(module), name)()
 
 

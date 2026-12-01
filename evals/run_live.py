@@ -242,7 +242,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     try:
-        if "FABRIKAM_MODEL_PROVIDER" in os.environ:
+        if os.environ.get("FABRIKAM_MODEL_PROVIDER") not in (None, "azure"):
             raise ValueError
         executor = LiveExecutor(load_provider())
     except Exception:  # noqa: BLE001

@@ -62,6 +62,9 @@ services:
     command: ["python", "-m", "fabrikam.worker"]
     environment:
       <<: *database
+      FABRIKAM_MODEL_PROVIDER:
+      OPENAI_MODEL:
+      OPENAI_API_KEY:
       AZURE_OPENAI_ENDPOINT:
       AZURE_OPENAI_DEPLOYMENT:
       AZURE_OPENAI_API_KEY:

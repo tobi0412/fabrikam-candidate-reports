@@ -111,13 +111,18 @@ def test_configuration_failure_is_redacted(
     assert not report.err
 
 
+@pytest.mark.parametrize("configured_provider", [None, "azure"])
 def test_live_selection_runs_only_requested_case(
+    configured_provider: str | None,
     case_catalog: None,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     provider = ScriptedModelProvider(selection_response(cv_response("letter")))
-    monkeypatch.delenv("FABRIKAM_MODEL_PROVIDER", raising=False)
+    if configured_provider is None:
+        monkeypatch.delenv("FABRIKAM_MODEL_PROVIDER", raising=False)
+    else:
+        monkeypatch.setenv("FABRIKAM_MODEL_PROVIDER", configured_provider)
     monkeypatch.setattr(run_live, "load_provider", lambda: provider)
     assert run_live.main(["--live", "--case", "letter"]) == 0
     case, summary = map(json.loads, capsys.readouterr().out.splitlines())

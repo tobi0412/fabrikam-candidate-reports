@@ -1,11 +1,13 @@
 import json
 
 import httpx
+import pytest
+from fabrikam.contracts.model import ModelProvider
 from fabrikam.contracts.word import MappingReview, TextTarget
 from fabrikam.database import fetch
 from fabrikam.docx import validate_approved_mapping
 from fabrikam.engines import default_pdf, default_word
-from fabrikam.model import AzureOpenAIProvider
+from fabrikam.model import AzureOpenAIProvider, OpenAIProvider
 from fabrikam.worker.pipeline import Worker
 from fabrikam.worker.queue import Queue, worker_lease
 
@@ -16,8 +18,10 @@ from tests.test_template_reflection import _source
 analysis_database = workflow.analysis_db
 
 
-async def test_tool_edit_survives_azure_rate_limit_and_worker_restart(
+@pytest.mark.parametrize("provider_name", ["azure", "openai"])
+async def test_tool_edit_survives_rate_limit_and_worker_restart(
     analysis_database: tuple[str, Clock, bytes],
+    provider_name: str,
 ) -> None:
     url, clock, _ = analysis_database
     missed = "Commissioning Organization"
@@ -75,13 +79,23 @@ async def test_tool_edit_survives_azure_rate_limit_and_worker_restart(
             },
         )
 
-    provider = AzureOpenAIProvider(
-        endpoint="https://azure-model.example.test",
-        deployment="synthetic",
-        api_key="example-test-key",
-        clock=clock,
-        transport=httpx.MockTransport(completion),
-    )
+    transport = httpx.MockTransport(completion)
+    provider: ModelProvider
+    if provider_name == "openai":
+        provider = OpenAIProvider(
+            model="synthetic",
+            api_key="example-test-key",
+            clock=clock,
+            transport=transport,
+        )
+    else:
+        provider = AzureOpenAIProvider(
+            endpoint="https://azure-model.example.test",
+            deployment="synthetic",
+            api_key="example-test-key",
+            clock=clock,
+            transport=transport,
+        )
     async with worker_lease(url) as connection:
         assert connection is not None
         await connection.execute("UPDATE template_proposals SET docx = %s", (source,))

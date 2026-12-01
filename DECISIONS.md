@@ -207,6 +207,12 @@ of session tokens. The API and worker accept injected engines for isolated
 tests. The worker entry point accepts a model-provider factory for tests
 using both integrated engines.
 
+### Model provider selection
+
+Keep model credentials in the worker. Azure OpenAI remains the default so existing Azure deployments can use their current settings. Opt into the OpenAI API with `FABRIKAM_MODEL_PROVIDER=openai`, a model ID, and an OpenAI API key. The two providers use separate endpoints and credentials and share the Chat Completions client. A custom `module:factory` remains available for tests and integrations.
+
+Keep the existing job queue, rolling 9,000-token budget, and HTTP 429 retry policy for both providers. The budget was sized for the original Azure quota. [Provider configuration](docs/local-development.md#model-provider)
+
 ### Q15 · Verification strategy
 
 **Decision**

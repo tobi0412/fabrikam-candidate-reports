@@ -17,7 +17,7 @@ from fabrikam.contracts.model import (
     ModelTool,
     ModelToolCall,
 )
-from fabrikam.model import AzureOpenAIProvider
+from fabrikam.model import AzureOpenAIProvider, OpenAIProvider
 
 _NOW = datetime(2026, 11, 20, 19, 30, tzinfo=UTC)
 
@@ -177,6 +177,38 @@ def test_estimate_counts_schema_prompt_and_all_images() -> None:
     )
     assert with_image - text_tokens >= 85 + 170 * 4
     assert multi_image - with_image == with_image - text_tokens
+
+
+async def test_openai_sends_bearer_credentials_to_official_endpoint() -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.url == "https://api.openai.com/v1/chat/completions"
+        assert request.headers["Authorization"] == "Bearer synthetic-openai-credential"
+        azure_header = "-".join(("api", "key"))  # noqa: FLY002
+        assert azure_header not in request.headers
+        payload = json.loads(request.content)
+        assert payload["model"] == "synthetic-model"
+        assert payload["response_format"] == {"type": "json_object"}
+        content = payload["messages"][1]["content"]
+        assert content[2]["type"] == "image_url"
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"content": '{"synthetic_field":"value"}'},
+                    }
+                ]
+            },
+        )
+
+    provider = OpenAIProvider(
+        model="synthetic-model",
+        api_key="synthetic-openai-credential",
+        transport=httpx.MockTransport(handle),
+    )
+    result = await provider.send(_request(images=(_image(),)))
+    assert json.loads(result.output_json) == {"synthetic_field": "value"}
 
 
 @pytest.mark.parametrize(
@@ -393,6 +425,8 @@ async def test_rejects_incomplete_and_unoffered_calls(
             )
         )
     )
-    expected = "model_output_truncated" if finish == "length" else "model_response_invalid"
+    expected = (
+        "model_output_truncated" if finish == "length" else "model_response_invalid"
+    )
     with pytest.raises(ModelExecutionError, match=f"^{expected}$"):
         await provider.send(reflection)
